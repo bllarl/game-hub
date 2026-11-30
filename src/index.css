@@ -1,13 +1,19 @@
 @import "tailwindcss";
+@custom-variant dark (&:where(.dark, .dark *, .dark-theme, .dark-theme *));
 
 @layer base {
   body {
     font-family: 'Inter', system-ui, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
-    background-color: #09090b;
-    color: #fafafa;
     margin: 0;
     -webkit-font-smoothing: antialiased;
   }
+}
+
+.theme-transition,
+.theme-transition * {
+  transition-property: background-color, border-color, color, fill, stroke, box-shadow;
+  transition-duration: 280ms;
+  transition-timing-function: cubic-bezier(0.22, 1, 0.36, 1);
 }
 
 @keyframes fadeInUp {
@@ -35,6 +41,18 @@
   }
 }
 
+@keyframes themeSpinPop {
+  0% {
+    transform: rotate(-35deg) scale(0.8);
+  }
+  65% {
+    transform: rotate(12deg) scale(1.08);
+  }
+  100% {
+    transform: rotate(0deg) scale(1);
+  }
+}
+
 .animate-fade-in-up {
   animation: fadeInUp 0.32s cubic-bezier(0.16, 1, 0.3, 1) forwards;
 }
@@ -43,20 +61,8 @@
   animation: popIn 0.28s cubic-bezier(0.16, 1, 0.3, 1) forwards;
 }
 
-/* Bento Party dokunsal (3D alt kenarlı) buton stili */
-.bento-card-indigo {
-  background: linear-gradient(145deg, #4f46e5, #3730a3);
-  box-shadow: 0 5px 0 #1e1b4b, 0 12px 24px -6px rgba(79, 70, 229, 0.35);
-}
-
-.bento-card-emerald {
-  background: linear-gradient(145deg, #10b981, #047857);
-  box-shadow: 0 5px 0 #064e3b, 0 12px 24px -6px rgba(16, 185, 129, 0.3);
-}
-
-.bento-card-amber {
-  background: linear-gradient(145deg, #f59e0b, #c2410c);
-  box-shadow: 0 5px 0 #7c2d12, 0 12px 24px -6px rgba(245, 158, 11, 0.32);
+.animate-theme-icon {
+  animation: themeSpinPop 0.36s cubic-bezier(0.22, 1, 0.36, 1);
 }
 
 .bento-press {
