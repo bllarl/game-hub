@@ -105,10 +105,15 @@ export function useRoom() {
   async function startGame(gameId: string) {
     if (!roomCode) return;
     await updateDoc(doc(db, 'rooms', roomCode), {
-      gameId,
-      status: 'PLAYING',
-      gameState: {},
+    gameId,
+    status: 'PLAYING',
+    gameState: {},
     });
+}
+
+  async function updateRoomStatus(status: Room['status']) {
+    if (!roomCode) return;
+    await updateDoc(doc(db, 'rooms', roomCode), { status });
   }
 
   async function updateGameState(patch: Record<string, unknown>) {
@@ -126,4 +131,16 @@ export function useRoom() {
     setError(null);
   }
 
-return { room, uid, error, loading, createRoom, joinRoom, leaveRoom, startGame, updateGameState };}
+return {
+    room,
+    uid,
+    error,
+    loading,
+    createRoom,
+    joinRoom,
+    leaveRoom,
+    startGame,
+    updateGameState,
+    updateRoomStatus,
+  };
+}

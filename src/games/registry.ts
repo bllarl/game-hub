@@ -1,15 +1,17 @@
 import type { GamePlugin } from '../core/types';
-import { TestGame } from './test-game/TestGame';
+import { EverythingQuiz } from './everything-quiz/EverythingQuiz';
 
-export const GAMES: GamePlugin[] = [
+export const GAME_REGISTRY: GamePlugin[] = [
   {
-    id: 'test-game',
-    name: 'Altyapı Testi',
-    description: 'Firebase senkronizasyonu ve Gemini API bağlantı testi.',
-    component: TestGame,
+    id: 'everything-quiz',
+    name: 'Her Şeyden Quiz',
+    description: 'İstediğin konuyu yaz, AI anında 5 soruluk yarışma üretsin.',
+    minPlayers: 1,
+    maxPlayers: 12,
+    component: EverythingQuiz,
   },
 ];
 
 export function getGameById(id: string): GamePlugin | undefined {
-  return GAMES.find((g) => g.id === id);
+  return GAME_REGISTRY.find((g) => g.id === id);
 }

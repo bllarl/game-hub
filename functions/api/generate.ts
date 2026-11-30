@@ -62,8 +62,8 @@ export const onRequestPost: PagesFunction<Env> = async (context) => {
         lastError = data.error?.message || 'Gemini API hatası';
         lastStatus = response.status;
 
-        // 503 (yoğunluk) veya 429 (limit) değilse bu modeli tekrar deneme
-        if (response.status !== 503 && response.status !== 429) break;
+        // Sadece 503 (geçici yoğunluk) ise tekrar dene, 429'da kotayı harcama
+        if (response.status !== 503) break;
 
         await new Promise((r) => setTimeout(r, 1000));
       }

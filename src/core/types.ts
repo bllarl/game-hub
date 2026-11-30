@@ -30,5 +30,15 @@ export interface GamePlugin {
   id: string;
   name: string;
   description: string;
-  component: ComponentType<GameViewProps>;
+  minPlayers: number;
+  maxPlayers: number;
+  component: ComponentType<GameComponentProps>;
+}
+
+export interface GameComponentProps {
+  room: Room;
+  uid: string;
+  isHost: boolean;
+  updateGameState: (newState: Record<string, unknown>) => Promise<void>;
+  updateRoomStatus: (status: Room['status']) => Promise<void>;
 }
