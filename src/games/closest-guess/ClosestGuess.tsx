@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
 import { generateGameContent } from '../../core/ai';
+import { buildDiversityPrompt, saveAskedQuestions } from '../../core/questionHistory';
 import { getMuted, setMuted, sound } from '../../core/sound';
 import type { GameComponentProps } from '../../core/types';
 
@@ -89,7 +90,6 @@ export function ClosestGuess({
     setMutedState(next);
   }
 
-  // Yeni soruya geçince tahmin kutusunu temizle
   useEffect(() => {
     setGuessInput('');
   }, [state.currentIndex, state.phase === 'setup']);
@@ -175,14 +175,21 @@ Sadece şu JSON formatında yanıt ver:
   ]
 }`;
 
+      const diversityHint = buildDiversityPrompt('closest-guess', cleanTopic);
       const result = await generateGameContent<{ questions: NumericQuestion[] }>(
         systemPrompt,
-        `Konu: ${cleanTopic}`
+        `Konu: ${cleanTopic}\n${diversityHint}`
       );
 
       if (!result.questions || result.questions.length === 0) {
         throw new Error('Sorular üretilemedi.');
       }
+
+      saveAskedQuestions(
+        'closest-guess',
+        cleanTopic,
+        result.questions.map((q) => q.question)
+      );
 
       const actualMainCount = Math.min(targetCount, result.questions.length);
       const initialScores: Record<string, number> = {};
@@ -258,19 +265,16 @@ Sadece şu JSON formatında yanıt ver:
         .sort((a, b) => a.submittedAt - b.submittedAt);
 
       if (minDiff === 0) {
-        // Tam doğru bilenler: En hızlı 20, diğer tam bilenler 15
         winners.forEach((w, idx) => {
           const pts = idx === 0 ? 20 : 15;
           roundPoints[w.playerUid] = pts;
           updatedScores[w.playerUid] = (updatedScores[w.playerUid] || 0) + pts;
         });
       } else if (winners.length === 1) {
-        // Tek en yakın kişi: 10 puan
         const w = winners[0];
         roundPoints[w.playerUid] = 10;
         updatedScores[w.playerUid] = (updatedScores[w.playerUid] || 0) + 10;
       } else {
-        // Birden fazla aynı yakınlıkta kişi: En hızlı 15, diğerleri 10
         winners.forEach((w, idx) => {
           const pts = idx === 0 ? 15 : 10;
           roundPoints[w.playerUid] = pts;
@@ -322,7 +326,6 @@ Sadece şu JSON formatında yanıt ver:
           return;
         }
 
-        // Yedekler bittiyse 3 yeni sayısal soru çek
         await updateGameState({
           ...state,
           phase: 'loading',
@@ -354,6 +357,12 @@ Sadece şu JSON formatında yanıt ver:
           if (!result.questions || result.questions.length === 0) {
             throw new Error('Uzatma soruları üretilemedi.');
           }
+
+          saveAskedQuestions(
+            'closest-guess',
+            state.topic,
+            result.questions.map((q) => q.question)
+          );
 
           const updatedQuestions = [...state.questions, ...result.questions];
 
@@ -533,7 +542,6 @@ Sadece şu JSON formatında yanıt ver:
   if ((state.phase === 'question' || state.phase === 'reveal') && currentQuestion) {
     const progressPct = (timeLeft / QUESTION_DURATION) * 100;
 
-    // Reveal ekranı için tahminleri yakınlığa ve hıza göre sırala
     const revealRows = eligiblePlayers
       .map((p) => {
         const g = state.answers?.[p.uid];
@@ -566,7 +574,6 @@ Sadece şu JSON formatında yanıt ver:
           </div>
         )}
 
-        {/* BAŞLIK & SAYAÇ */}
         <div className="space-y-2">
           <div className="flex justify-between items-center text-sm">
             <span className="font-semibold text-indigo-400 truncate max-w-[60%]">{state.topic}</span>
@@ -600,10 +607,8 @@ Sadece şu JSON formatında yanıt ver:
           )}
         </div>
 
-        {/* SORU */}
         <h3 className="text-xl font-bold text-white leading-snug">{currentQuestion.question}</h3>
 
-        {/* TAHMİN GİRİŞ ALANI (QUESTION FAZI) */}
         {state.phase === 'question' && (
           <form onSubmit={handleSubmitGuess} className="space-y-3">
             <div className="flex gap-2">
@@ -641,7 +646,6 @@ Sadece şu JSON formatında yanıt ver:
           </form>
         )}
 
-        {/* DOĞRU CEVAP VE TAHMİN SIRALAMASI (REVEAL FAZI) */}
         {state.phase === 'reveal' && (
           <div className="space-y-4 animate-fade-in-up">
             <div className="p-5 rounded-2xl bg-emerald-500/15 border border-emerald-500/40 text-center space-y-1 animate-pop-in">
@@ -712,7 +716,6 @@ Sadece şu JSON formatında yanıt ver:
           </div>
         )}
 
-        {/* KİMLER CEVAPLADI + HOST BUTONLARI */}
         <div className="pt-2 border-t border-slate-800/80 space-y-3">
           <div className="flex flex-wrap gap-2">
             {eligiblePlayers.map((p) => {

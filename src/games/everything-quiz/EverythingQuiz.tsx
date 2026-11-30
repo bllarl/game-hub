@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
 import { generateGameContent } from '../../core/ai';
+import { buildDiversityPrompt, saveAskedQuestions } from '../../core/questionHistory';
 import { getMuted, setMuted, sound } from '../../core/sound';
 import type { GameComponentProps } from '../../core/types';
 
@@ -20,11 +21,11 @@ interface QuizState {
   questionStartedAt: number;
   answers: Record<string, number>;
   scores: Record<string, number>;
-  tiedPlayerIds: string[]; // Boşsa normal tur, doluysa sadece bu oyuncular cevaplar
+  tiedPlayerIds: string[];
   error?: string;
 }
 
-const QUESTION_DURATION = 20; // saniye
+const QUESTION_DURATION = 20;
 
 const DEFAULT_STATE: QuizState = {
   phase: 'setup',
@@ -158,14 +159,21 @@ Sadece şu JSON formatında yanıt ver:
   ]
 }`;
 
+      const diversityHint = buildDiversityPrompt('everything-quiz', cleanTopic);
       const result = await generateGameContent<{ questions: QuizQuestion[] }>(
         systemPrompt,
-        `Konu: ${cleanTopic}`
+        `Konu: ${cleanTopic}\n${diversityHint}`
       );
 
       if (!result.questions || result.questions.length === 0) {
         throw new Error('Sorular üretilemedi.');
       }
+
+      saveAskedQuestions(
+        'everything-quiz',
+        cleanTopic,
+        result.questions.map((q) => q.question)
+      );
 
       const actualMainCount = Math.min(targetCount, result.questions.length);
       const initialScores: Record<string, number> = {};
@@ -236,7 +244,6 @@ Sadece şu JSON formatında yanıt ver:
 
     const nextIndex = state.currentIndex + 1;
 
-    // Turun sonuna geldiysek (normal tur veya 3 soruluk uzatma turu)
     if (nextIndex >= state.roundEndIndex) {
       const checkList = isTieBreaker
         ? players.filter((p) => state.tiedPlayerIds.includes(p.uid))
@@ -245,12 +252,10 @@ Sadece şu JSON formatında yanıt ver:
       const maxScore = Math.max(...checkList.map((p) => state.scores?.[p.uid] || 0));
       const leaders = checkList.filter((p) => (state.scores?.[p.uid] || 0) === maxScore);
 
-      // 1'den fazla lider varsa uzatma turu başlat
       if (leaders.length > 1) {
         const leaderIds = leaders.map((l) => l.uid);
         sound.tieBreaker();
 
-        // Elimizde hâlâ kullanılmamış yedek soru varsa doğrudan onlardan 3 tane aç
         if (nextIndex < state.questions.length) {
           const nextRoundEnd = Math.min(nextIndex + 3, state.questions.length);
           await updateGameState({
@@ -266,7 +271,6 @@ Sadece şu JSON formatında yanıt ver:
           return;
         }
 
-        // Yedek sorular bittiyse AI'dan 3 yeni uzatma sorusu çek (eşitlik bozulana kadar tekrar eder)
         await updateGameState({
           ...state,
           phase: 'loading',
@@ -299,6 +303,12 @@ Sadece şu JSON formatında yanıt ver:
             throw new Error('Uzatma soruları üretilemedi.');
           }
 
+          saveAskedQuestions(
+            'everything-quiz',
+            state.topic,
+            result.questions.map((q) => q.question)
+          );
+
           const updatedQuestions = [...state.questions, ...result.questions];
 
           await updateGameState({
@@ -314,7 +324,6 @@ Sadece şu JSON formatında yanıt ver:
           });
           return;
         } catch (err) {
-          // Hata olursa oyunu sıfırlama, reveal ekranında tekrar denemeye izin ver
           await updateGameState({
             ...state,
             phase: 'reveal',
@@ -324,7 +333,6 @@ Sadece şu JSON formatında yanıt ver:
         }
       }
 
-      // Tek kazanan çıktı -> Oyun Bitti
       await updateGameState({
         ...state,
         phase: 'finished',
@@ -332,7 +340,6 @@ Sadece şu JSON formatında yanıt ver:
       return;
     }
 
-    // Normal sonraki soru
     await updateGameState({
       ...state,
       phase: 'question',
@@ -347,7 +354,6 @@ Sadece şu JSON formatında yanıt ver:
     (a, b) => (state.scores?.[b.uid] || 0) - (state.scores?.[a.uid] || 0)
   );
 
-  // --- ÜST KÜÇÜK BAR (SES & ANLIK PUAN) ---
   const TopStatusBar = (
     <div className="flex items-center justify-between pb-3 mb-4 border-b border-slate-800">
       <div className="flex items-center gap-2">
@@ -370,7 +376,7 @@ Sadece şu JSON formatında yanıt ver:
     return (
       <div className="space-y-5 animate-fade-in-up">
         <div className="flex justify-between items-center">
-          <h2 className="text-2xl font-bold text-white">🎯 Her Şeyden Quiz</h2>
+          <h2 className="text-2xl font-bold text-white">🎯 Konu Sende</h2>
           <button
             onClick={toggleMute}
             className="text-xs px-3 py-1 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-300"
@@ -456,7 +462,7 @@ Sadece şu JSON formatında yanıt ver:
     );
   }
 
-  // --- EKRAN 2: YÜKLENİYOR (NORMAL VEYA UZATMA PAKETİ) ---
+  // --- EKRAN 2: YÜKLENİYOR ---
   if (state.phase === 'loading') {
     return (
       <div className="text-center py-14 space-y-4 animate-fade-in-up">

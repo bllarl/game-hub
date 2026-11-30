@@ -32,7 +32,7 @@ export const onRequestPost: PagesFunction<Env> = async (context) => {
           { role: 'user', content: body.userPrompt },
         ],
         response_format: { type: 'json_object' },
-        temperature: 0.7,
+        temperature: 0.85,
       }),
     });
 
