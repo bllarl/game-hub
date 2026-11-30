@@ -1,5 +1,5 @@
 interface Env {
-  GEMINI_API_KEY: string;
+  GROQ_API_KEY: string;
 }
 
 interface GenerateRequest {
@@ -7,13 +7,11 @@ interface GenerateRequest {
   userPrompt: string;
 }
 
-const MODELS = ['gemini-3.8-flash', 'gemini-flash-latest'];
-
 export const onRequestPost: PagesFunction<Env> = async (context) => {
   try {
-    const apiKey = context.env.GEMINI_API_KEY;
+    const apiKey = context.env.GROQ_API_KEY;
     if (!apiKey) {
-      return new Response(JSON.stringify({ error: 'GEMINI_API_KEY tanımlı değil.' }), {
+      return new Response(JSON.stringify({ error: 'GROQ_API_KEY tanımlı değil.' }), {
         status: 500,
         headers: { 'Content-Type': 'application/json' },
       });
@@ -21,56 +19,36 @@ export const onRequestPost: PagesFunction<Env> = async (context) => {
 
     const body = (await context.request.json()) as GenerateRequest;
 
-    let lastError = 'Gemini API yanıt vermedi.';
-    let lastStatus = 500;
+    const response = await fetch('https://api.groq.com/openai/v1/chat/completions', {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${apiKey}`,
+      },
+      body: JSON.stringify({
+        model: 'llama-3.3-70b-versatile',
+        messages: [
+          { role: 'system', content: body.systemPrompt },
+          { role: 'user', content: body.userPrompt },
+        ],
+        response_format: { type: 'json_object' },
+        temperature: 0.7,
+      }),
+    });
 
-    for (const model of MODELS) {
-      for (let attempt = 0; attempt < 2; attempt++) {
-        const response = await fetch(
-          `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent?key=${apiKey}`,
-          {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({
-              system_instruction: {
-                parts: [{ text: body.systemPrompt }],
-              },
-              contents: [
-                {
-                  role: 'user',
-                  parts: [{ text: body.userPrompt }],
-                },
-              ],
-              generationConfig: {
-                responseMimeType: 'application/json',
-                temperature: 0.8,
-              },
-            }),
-          }
-        );
+    const data = (await response.json()) as any;
 
-        const data = (await response.json()) as any;
-
-        if (response.ok) {
-          const rawText = data.candidates?.[0]?.content?.parts?.[0]?.text ?? '{}';
-          return new Response(rawText, {
-            status: 200,
-            headers: { 'Content-Type': 'application/json' },
-          });
-        }
-
-        lastError = data.error?.message || 'Gemini API hatası';
-        lastStatus = response.status;
-
-        // Sadece 503 (geçici yoğunluk) ise tekrar dene, 429'da kotayı harcama
-        if (response.status !== 503) break;
-
-        await new Promise((r) => setTimeout(r, 1000));
-      }
+    if (!response.ok) {
+      return new Response(JSON.stringify({ error: data.error?.message || 'Groq API hatası' }), {
+        status: response.status,
+        headers: { 'Content-Type': 'application/json' },
+      });
     }
 
-    return new Response(JSON.stringify({ error: lastError }), {
-      status: lastStatus,
+    const rawText = data.choices?.[0]?.message?.content ?? '{}';
+
+    return new Response(rawText, {
+      status: 200,
       headers: { 'Content-Type': 'application/json' },
     });
   } catch (err) {
