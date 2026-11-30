@@ -1,6 +1,7 @@
 import type { GamePlugin } from '../core/types';
 import { EverythingQuiz } from './everything-quiz/EverythingQuiz';
 import { ClosestGuess } from './closest-guess/ClosestGuess';
+import { TrueOrBluff } from './true-or-bluff/TrueOrBluff';
 
 export const GAME_REGISTRY: GamePlugin[] = [
   {
@@ -18,6 +19,14 @@ export const GAME_REGISTRY: GamePlugin[] = [
     minPlayers: 2,
     maxPlayers: 12,
     component: ClosestGuess,
+  },
+  {
+    id: 'true-or-bluff',
+    name: '🎭 Gerçek mi, Blöf mü?',
+    description: 'AI’ın getirdiği şaşırtıcı bilgilerin gerçek mi yoksa uydurma mı olduğunu tahmin et.',
+    minPlayers: 2,
+    maxPlayers: 12,
+    component: TrueOrBluff,
   },
 ];
 
