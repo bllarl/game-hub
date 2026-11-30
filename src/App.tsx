@@ -165,9 +165,12 @@ export default function App() {
                     {isHost && (
                       <button
                         onClick={() => startGame(game.id)}
-                        className="px-5 py-2.5 rounded-xl bg-indigo-600 hover:bg-indigo-500 text-white font-semibold text-sm shrink-0 transition"
+                        disabled={players.length < game.minPlayers}
+                        className="px-5 py-2.5 rounded-xl bg-indigo-600 hover:bg-indigo-500 disabled:opacity-40 disabled:cursor-not-allowed text-white font-semibold text-sm shrink-0 transition"
                       >
-                        Başlat
+                        {players.length < game.minPlayers
+                          ? `En az ${game.minPlayers} kişi gerekli`
+                          : 'Başlat'}
                       </button>
                     )}
                   </div>

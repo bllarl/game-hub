@@ -5,8 +5,8 @@ export const GAME_REGISTRY: GamePlugin[] = [
   {
     id: 'everything-quiz',
     name: 'Her Şeyden Quiz',
-    description: 'İstediğin konuyu yaz, AI anında 5 soruluk yarışma üretsin.',
-    minPlayers: 1,
+    description: 'İstediğin konuyu yaz, AI anında istediğin soruluk yarışma üretsin.',
+    minPlayers: 2,
     maxPlayers: 12,
     component: EverythingQuiz,
   },
