@@ -36,12 +36,16 @@ export function EverythingQuiz({
   updateRoomStatus,
 }: GameComponentProps) {
   const [topicInput, setTopicInput] = useState('');
-  const state: QuizState = (room.gameState as unknown as QuizState) || DEFAULT_STATE;
+  const [questionCount, setQuestionCount] = useState<number>(5);
+
+  const rawState = room.gameState as Partial<QuizState> | undefined;
+  const state: QuizState = rawState?.phase ? (rawState as QuizState) : DEFAULT_STATE;
+
   const players = Object.values(room.players || {}) as Array<{ uid: string; name: string }>;
   const currentQuestion = state.questions?.[state.currentIndex];
   const myAnswer = state.answers?.[uid];
 
-  // 1. Host: Konuyu alıp Gemini'den 5 soru üretir (Tek API isteği)
+  // 1. Host: Konuyu ve soru sayısını alıp Gemini'den tek seferde soruları üretir
   async function handleStartQuiz() {
     const cleanTopic = topicInput.trim();
     if (!cleanTopic || !isHost) return;
@@ -54,7 +58,7 @@ export function EverythingQuiz({
 
     try {
       const systemPrompt = `Sen eğlenceli bir Türkçe bilgi yarışması sunucususun.
-Verilen konu hakkında tam 5 adet, 4 şıklı, orta zorlukta ve ilginç soru üret.
+Verilen konu hakkında tam ${questionCount} adet, 4 şıklı, orta zorlukta ve ilginç soru üret.
 Sadece şu JSON formatında yanıt ver:
 {
   "questions": [
@@ -149,33 +153,58 @@ Sadece şu JSON formatında yanıt ver:
     }
   }
 
-  // --- EKRAN 1: KONU SEÇİMİ ---
+  // --- EKRAN 1: KONU VE SORU SAYISI SEÇİMİ ---
   if (state.phase === 'setup') {
     return (
-      <div className="space-y-4">
+      <div className="space-y-5">
         <h2 className="text-2xl font-bold text-white">🎯 Her Şeyden Quiz</h2>
+
         {state.error && (
-          <div className="p-3 bg-red-500/20 border border-red-500/50 rounded-lg text-red-200 text-sm">
+          <div className="p-3 bg-red-500/20 border border-red-500/50 rounded-xl text-red-200 text-sm">
             Hata: {state.error}
           </div>
         )}
 
         {isHost ? (
-          <div className="space-y-3">
+          <div className="space-y-4">
             <p className="text-slate-300 text-sm">
-              Aklına gelen herhangi bir konuyu yaz; yapay zeka anında 5 soru hazırlasın.
+              Aklına gelen herhangi bir konuyu yaz; yapay zeka anında soruları hazırlasın.
             </p>
+
             <input
               type="text"
               value={topicInput}
               onChange={(e) => setTopicInput(e.target.value)}
               placeholder="Örn: 90'lar Türkçe Pop, Anime, İstanbul Trafiği..."
-              className="w-full p-3 rounded-lg bg-slate-800 border border-slate-700 text-white focus:outline-none focus:border-indigo-500"
+              className="w-full p-3.5 rounded-xl bg-slate-800 border border-slate-700 text-white placeholder-slate-500 focus:outline-none focus:border-indigo-500"
             />
+
+            <div className="space-y-2">
+              <label className="block text-xs font-medium text-slate-400 uppercase tracking-wider">
+                Soru Sayısı
+              </label>
+              <div className="grid grid-cols-3 gap-2">
+                {[3, 5, 10].map((count) => (
+                  <button
+                    key={count}
+                    type="button"
+                    onClick={() => setQuestionCount(count)}
+                    className={`py-2.5 rounded-xl font-semibold text-sm border transition ${
+                      questionCount === count
+                        ? 'bg-indigo-600 border-indigo-500 text-white'
+                        : 'bg-slate-800 border-slate-700 text-slate-300 hover:border-slate-500'
+                    }`}
+                  >
+                    {count} Soru
+                  </button>
+                ))}
+              </div>
+            </div>
+
             <button
               onClick={handleStartQuiz}
               disabled={!topicInput.trim()}
-              className="w-full py-3 rounded-lg bg-indigo-600 hover:bg-indigo-500 disabled:opacity-50 font-semibold text-white transition"
+              className="w-full py-3.5 rounded-xl bg-indigo-600 hover:bg-indigo-500 disabled:opacity-50 font-semibold text-white transition"
             >
               Soruları Üret ve Başla
             </button>
@@ -262,7 +291,7 @@ Sadece şu JSON formatında yanıt ver:
           {isHost && state.phase === 'question' && (
             <button
               onClick={handleReveal}
-              className="px-5 py-2.5 rounded-lg bg-amber-500 hover:bg-amber-400 text-slate-950 font-semibold transition"
+              className="px-5 py-2.5 rounded-xl bg-amber-500 hover:bg-amber-400 text-slate-950 font-semibold transition"
             >
               Cevabı Açıkla
             </button>
@@ -271,7 +300,7 @@ Sadece şu JSON formatında yanıt ver:
           {isHost && state.phase === 'reveal' && (
             <button
               onClick={handleNext}
-              className="px-5 py-2.5 rounded-lg bg-indigo-600 hover:bg-indigo-500 text-white font-semibold transition"
+              className="px-5 py-2.5 rounded-xl bg-indigo-600 hover:bg-indigo-500 text-white font-semibold transition"
             >
               {state.currentIndex + 1 >= state.questions.length ? 'Sonuçları Gör' : 'Sonraki Soru →'}
             </button>
@@ -295,7 +324,7 @@ Sadece şu JSON formatında yanıt ver:
         {sortedPlayers.map((p, idx) => (
           <div
             key={p.uid}
-            className="flex justify-between items-center p-3 rounded-lg bg-slate-800 border border-slate-700"
+            className="flex justify-between items-center p-3.5 rounded-xl bg-slate-800 border border-slate-700"
           >
             <span className="font-medium text-white">
               {idx === 0 ? '🥇 ' : idx === 1 ? '🥈 ' : idx === 2 ? '🥉 ' : `${idx + 1}. `}
@@ -310,13 +339,13 @@ Sadece şu JSON formatında yanıt ver:
         <div className="flex gap-3 pt-2">
           <button
             onClick={() => updateGameState(DEFAULT_STATE as unknown as Record<string, unknown>)}
-            className="flex-1 py-3 rounded-lg bg-indigo-600 hover:bg-indigo-500 text-white font-semibold transition"
+            className="flex-1 py-3 rounded-xl bg-indigo-600 hover:bg-indigo-500 text-white font-semibold transition"
           >
             Yeni Konuyla Oyna
           </button>
           <button
             onClick={() => updateRoomStatus('LOBBY')}
-            className="flex-1 py-3 rounded-lg bg-slate-700 hover:bg-slate-600 text-white font-semibold transition"
+            className="flex-1 py-3 rounded-xl bg-slate-700 hover:bg-slate-600 text-white font-semibold transition"
           >
             Lobiye Dön
           </button>
