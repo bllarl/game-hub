@@ -97,12 +97,22 @@ export default function App() {
               {room.roomCode}
             </span>
           </div>
-          <button
-            onClick={leaveRoom}
-            className="text-sm text-slate-400 hover:text-red-400 transition"
-          >
-            Odadan Çık
-          </button>
+          <div className="flex items-center gap-3">
+            {isHost && room.status === 'PLAYING' && (
+              <button
+                onClick={() => updateRoomStatus('LOBBY')}
+                className="text-xs sm:text-sm px-3 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-200 font-medium transition"
+              >
+                ← Lobiye Dön
+              </button>
+            )}
+            <button
+              onClick={leaveRoom}
+              className="text-sm text-slate-400 hover:text-red-400 transition"
+            >
+              Odadan Çık
+            </button>
+          </div>
         </header>
 
         {/* --- 2. EKRAN: AKTİF OYUN --- */}
