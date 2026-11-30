@@ -202,7 +202,7 @@ Sadece şu JSON formatında yanıt ver:
 
   // 2. Oyuncu: Şık seçer
   async function handleSelectOption(optionIndex: number) {
-    if (state.phase !== 'question' || !canIAnswer || myAnswer !== undefined) return;
+    if (state.phase !== 'question' || !canIAnswer || myAnswer === optionIndex) return;
     sound.select();
 
     await updateGameState({
@@ -487,7 +487,7 @@ Sadece şu JSON formatında yanıt ver:
               <button
                 key={idx}
                 onClick={() => handleSelectOption(idx)}
-                disabled={state.phase !== 'question' || !canIAnswer || myAnswer !== undefined}
+                disabled={state.phase !== 'question' || !canIAnswer}
                 className={`p-4 rounded-xl border text-left font-medium transition-all duration-200 ${btnStyle}`}
               >
                 {opt}
