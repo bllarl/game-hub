@@ -1,3 +1,5 @@
+import type { ComponentType } from 'react';
+
 export type RoomStatus = 'LOBBY' | 'PLAYING' | 'SCORING' | 'FINISHED';
 
 export interface Player {
@@ -15,4 +17,18 @@ export interface Room {
   createdAt: number;
   players: Record<string, Player>;
   gameState: Record<string, unknown>;
+}
+
+export interface GameViewProps {
+  room: Room;
+  uid: string;
+  isHost: boolean;
+  updateGameState: (patch: Record<string, unknown>) => Promise<void>;
+}
+
+export interface GamePlugin {
+  id: string;
+  name: string;
+  description: string;
+  component: ComponentType<GameViewProps>;
 }

@@ -1,36 +1,56 @@
 import { useState } from 'react';
 import { useRoom } from './core/useRoom';
+import { getGameById, GAMES } from './games/registry';
 
 export default function App() {
-  const { room, uid, error, loading, createRoom, joinRoom, leaveRoom } = useRoom();
+  const { room, uid, error, loading, createRoom, joinRoom, leaveRoom, startGame, updateGameState } = useRoom();
   const [name, setName] = useState('');
   const [codeInput, setCodeInput] = useState('');
 
-  if (room) {
-    const players = Object.values(room.players);
-    const isHost = room.hostId === uid;
+if (room && uid) {
+  const players = Object.values(room.players);
+  const isHost = room.hostId === uid;
+  const activeGame = getGameById(room.gameId);
 
-    return (
-      <div style={{ maxWidth: 480, margin: '40px auto', fontFamily: 'sans-serif', padding: 16 }}>
-        <h2>Oda Kodu: {room.roomCode}</h2>
-        <p>Durum: <strong>{room.status}</strong> {isHost ? '(Oda Kurucusu)' : ''}</p>
+  return (
+    <div style={{ maxWidth: 480, margin: '40px auto', fontFamily: 'sans-serif', padding: 16 }}>
+      <h2>Oda Kodu: {room.roomCode}</h2>
+      <p>Oyuncular: {players.map((p) => p.name + (p.uid === room.hostId ? ' 👑' : '')).join(', ')}</p>
 
-        <h3>Oyuncular ({players.length})</h3>
-        <ul>
-          {players.map((p) => (
-            <li key={p.uid}>
-              {p.name} {p.uid === room.hostId ? '👑' : ''} — {p.score} puan
-            </li>
+      {room.status === 'LOBBY' && isHost && (
+        <div style={{ marginTop: 20 }}>
+          <h3>Oyun Seç ve Başlat</h3>
+          {GAMES.map((game) => (
+            <button
+              key={game.id}
+              onClick={() => startGame(game.id)}
+              style={{ display: 'block', width: '100%', padding: 12, marginBottom: 8, cursor: 'pointer' }}
+            >
+              ▶ {game.name}
+            </button>
           ))}
-        </ul>
+        </div>
+      )}
 
-        <button onClick={leaveRoom} style={{ marginTop: 16, padding: '8px 16px' }}>
-          Odadan Çık
-        </button>
-      </div>
-    );
-  }
+      {room.status === 'LOBBY' && !isHost && (
+        <p style={{ marginTop: 20 }}>Oda kurucusunun oyunu başlatması bekleniyor...</p>
+      )}
 
+      {room.status === 'PLAYING' && activeGame && (
+        <activeGame.component
+          room={room}
+          uid={uid}
+          isHost={isHost}
+          updateGameState={updateGameState}
+        />
+      )}
+
+      <button onClick={leaveRoom} style={{ marginTop: 24, padding: '8px 16px' }}>
+        Odadan Çık
+      </button>
+    </div>
+  );
+}
   return (
     <div style={{ maxWidth: 400, margin: '40px auto', fontFamily: 'sans-serif', padding: 16 }}>
       <h1>Game Hub</h1>

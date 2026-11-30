@@ -102,11 +102,28 @@ export function useRoom() {
     }
   }
 
+  async function startGame(gameId: string) {
+    if (!roomCode) return;
+    await updateDoc(doc(db, 'rooms', roomCode), {
+      gameId,
+      status: 'PLAYING',
+      gameState: {},
+    });
+  }
+
+  async function updateGameState(patch: Record<string, unknown>) {
+    if (!roomCode) return;
+    const updates: Record<string, unknown> = {};
+    for (const [key, value] of Object.entries(patch)) {
+      updates[`gameState.${key}`] = value;
+    }
+    await updateDoc(doc(db, 'rooms', roomCode), updates);
+  }
+
   function leaveRoom() {
     setRoomCode(null);
     setRoom(null);
     setError(null);
   }
 
-  return { room, uid, error, loading, createRoom, joinRoom, leaveRoom };
-}
+return { room, uid, error, loading, createRoom, joinRoom, leaveRoom, startGame, updateGameState };}
