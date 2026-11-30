@@ -350,16 +350,18 @@ Sadece şu JSON formatında yanıt ver:
   );
 
   const TopStatusBar = (
-    <div className="flex items-center justify-between pb-3.5 mb-5 border-b border-zinc-800/90">
+    <div className="flex items-center justify-between pb-3.5 mb-5 border-b border-zinc-200 dark:border-zinc-800/90">
       <div className="flex items-center gap-2">
-        <span className="text-xs font-semibold uppercase tracking-wider text-zinc-400">Puanın</span>
-        <span className="px-3 py-1 rounded-full bg-indigo-500/20 border border-indigo-400/35 text-indigo-200 font-extrabold text-sm">
+        <span className="text-xs font-bold uppercase tracking-wider text-zinc-600 dark:text-zinc-400">
+          Puanın
+        </span>
+        <span className="px-3 py-1 rounded-full bg-indigo-100 dark:bg-indigo-500/20 border border-indigo-300 dark:border-indigo-400/35 text-indigo-800 dark:text-indigo-200 font-extrabold text-sm">
           {state.scores?.[uid] || 0} pts
         </span>
       </div>
       <button
         onClick={toggleMute}
-        className="text-xs font-semibold px-3.5 py-1.5 rounded-full bg-[#27272a] hover:bg-zinc-700 border border-zinc-700/80 text-zinc-200 transition"
+        className="text-xs font-bold px-3.5 py-1.5 rounded-full bg-zinc-100 dark:bg-[#27272a] hover:bg-zinc-200 dark:hover:bg-zinc-700 border border-zinc-300 dark:border-zinc-700/80 text-zinc-800 dark:text-zinc-200 transition"
       >
         {muted ? '🔇 Ses Kapalı' : '🔊 Ses Açık'}
       </button>
@@ -371,28 +373,28 @@ Sadece şu JSON formatında yanıt ver:
       <div className="space-y-5 animate-fade-in-up">
         <div className="flex justify-between items-center">
           <div>
-            <span className="text-[11px] font-bold uppercase tracking-wider text-indigo-400">
+            <span className="text-[11px] font-extrabold uppercase tracking-wider text-indigo-700 dark:text-indigo-400">
               Hızlı Bilgi Yarışması
             </span>
-            <h2 className="text-2xl font-black text-white">🎯 Konu Sende</h2>
+            <h2 className="text-2xl font-black text-zinc-900 dark:text-white">🎯 Konu Sende</h2>
           </div>
           <button
             onClick={toggleMute}
-            className="text-xs font-semibold px-3.5 py-1.5 rounded-full bg-[#27272a] hover:bg-zinc-700 border border-zinc-700 text-zinc-200"
+            className="text-xs font-bold px-3.5 py-1.5 rounded-full bg-zinc-100 dark:bg-[#27272a] hover:bg-zinc-200 dark:hover:bg-zinc-700 border border-zinc-300 dark:border-zinc-700 text-zinc-800 dark:text-zinc-200"
           >
             {muted ? '🔇' : '🔊'}
           </button>
         </div>
 
         {state.error && (
-          <div className="p-3.5 rounded-2xl bg-rose-500/15 border border-rose-500/40 text-rose-200 text-sm">
+          <div className="p-3.5 rounded-2xl bg-rose-100 dark:bg-rose-500/15 border border-rose-300 dark:border-rose-500/40 text-rose-800 dark:text-rose-200 text-sm font-medium">
             Hata: {state.error}
           </div>
         )}
 
         {isHost ? (
           <div className="space-y-4">
-            <p className="text-zinc-300 text-sm">
+            <p className="text-zinc-700 dark:text-zinc-300 text-sm font-medium">
               Konuyu yaz, soru sayısını seç; yapay zeka eşitlik bozma soruları dahil tüm paketi tek seferde hazırlasın.
             </p>
 
@@ -401,11 +403,11 @@ Sadece şu JSON formatında yanıt ver:
               value={topicInput}
               onChange={(e) => setTopicInput(e.target.value)}
               placeholder="Örn: 90'lar Türkçe Pop, Anime, İstanbul Trafiği..."
-              className="w-full p-4 rounded-2xl bg-[#27272a] border border-zinc-700/80 text-white placeholder-zinc-500 focus:outline-none focus:border-indigo-400 transition"
+              className="w-full p-4 rounded-2xl bg-zinc-100 dark:bg-[#27272a] border border-zinc-300 dark:border-zinc-700/80 text-zinc-900 dark:text-white placeholder-zinc-500 focus:outline-none focus:border-indigo-600 dark:focus:border-indigo-400 transition"
             />
 
             <div className="space-y-2">
-              <label className="block text-xs font-bold text-zinc-400 uppercase tracking-wider">
+              <label className="block text-xs font-bold text-zinc-600 dark:text-zinc-400 uppercase tracking-wider">
                 Soru Sayısı
               </label>
               <div className="grid grid-cols-4 gap-2.5">
@@ -418,10 +420,10 @@ Sadece şu JSON formatında yanıt ver:
                       setCustomCount('');
                       sound.select();
                     }}
-                    className={`py-2.5 rounded-full font-bold text-sm border transition bento-press ${
+                    className={`py-2.5 rounded-full font-extrabold text-sm border transition bento-press ${
                       !customCount && questionCount === count
-                        ? 'bg-indigo-500 border-indigo-400 text-white shadow-[0_3px_0_#312e81]'
-                        : 'bg-[#27272a] border-zinc-700 text-zinc-300 hover:border-zinc-500'
+                        ? 'bg-indigo-600 dark:bg-indigo-500 border-indigo-700 dark:border-indigo-400 text-white shadow-[0_3px_0_#312e81]'
+                        : 'bg-zinc-100 dark:bg-[#27272a] border-zinc-300 dark:border-zinc-700 text-zinc-800 dark:text-zinc-300 hover:border-zinc-400 dark:hover:border-zinc-500'
                     }`}
                   >
                     {count}
@@ -434,10 +436,10 @@ Sadece şu JSON formatında yanıt ver:
                   value={customCount}
                   onChange={(e) => setCustomCount(e.target.value)}
                   placeholder="Özel"
-                  className={`py-2.5 px-3 rounded-full text-center font-bold text-sm border bg-[#27272a] text-white focus:outline-none transition ${
+                  className={`py-2.5 px-3 rounded-full text-center font-bold text-sm border bg-zinc-100 dark:bg-[#27272a] text-zinc-900 dark:text-white focus:outline-none transition ${
                     customCount
-                      ? 'border-indigo-400 ring-2 ring-indigo-500/30'
-                      : 'border-zinc-700 placeholder-zinc-500'
+                      ? 'border-indigo-600 dark:border-indigo-400 ring-2 ring-indigo-500/30'
+                      : 'border-zinc-300 dark:border-zinc-700 placeholder-zinc-500'
                   }`}
                 />
               </div>
@@ -446,15 +448,17 @@ Sadece şu JSON formatında yanıt ver:
             <button
               onClick={() => handleStartQuiz()}
               disabled={!topicInput.trim()}
-              className="w-full py-3.5 rounded-full bg-indigo-500 hover:bg-indigo-400 disabled:opacity-40 disabled:cursor-not-allowed font-extrabold text-white shadow-[0_4px_0_#312e81] bento-press transition"
+              className="w-full py-3.5 rounded-full bg-indigo-600 hover:bg-indigo-500 dark:bg-indigo-500 dark:hover:bg-indigo-400 disabled:opacity-40 disabled:cursor-not-allowed font-extrabold text-white shadow-[0_4px_0_#312e81] bento-press transition"
             >
               Soruları Üret ve Başla →
             </button>
           </div>
         ) : (
-          <div className="py-10 text-center space-y-2.5 bg-[#27272a]/50 rounded-3xl border border-zinc-800">
+          <div className="py-10 text-center space-y-2.5 bg-zinc-100 dark:bg-[#27272a]/50 rounded-3xl border border-zinc-200 dark:border-zinc-800">
             <div className="text-3xl animate-bounce">⏳</div>
-            <p className="text-zinc-300 font-medium">Oda kurucusu quiz konusunu seçiyor...</p>
+            <p className="text-zinc-800 dark:text-zinc-300 font-semibold">
+              Oda kurucusu quiz konusunu seçiyor...
+            </p>
           </div>
         )}
       </div>
@@ -465,12 +469,12 @@ Sadece şu JSON formatında yanıt ver:
     return (
       <div className="text-center py-14 space-y-4 animate-fade-in-up">
         <div className="text-5xl animate-bounce">{isTieBreaker ? '🔥' : '🤖'}</div>
-        <p className="text-lg font-extrabold text-white">
+        <p className="text-lg font-extrabold text-zinc-900 dark:text-white">
           {isTieBreaker
             ? 'Eşitlik bozulmadı! 3 yeni uzatma sorusu hazırlanıyor...'
             : `"${state.topic}" hakkında sorular hazırlanıyor...`}
         </p>
-        <p className="text-sm text-zinc-400">
+        <p className="text-sm text-zinc-600 dark:text-zinc-400">
           {isTieBreaker
             ? 'Tek bir kazanan çıkana kadar devam!'
             : 'Ana sorular + uzatma yedekleri tek pakette çekiliyor.'}
@@ -487,35 +491,37 @@ Sadece şu JSON formatında yanıt ver:
         {TopStatusBar}
 
         {isTieBreaker && (
-          <div className="p-3.5 rounded-2xl bg-amber-500/15 border border-amber-400/40 text-amber-200 text-sm font-semibold flex items-center justify-between animate-pop-in">
+          <div className="p-3.5 rounded-2xl bg-amber-100 dark:bg-amber-500/15 border border-amber-300 dark:border-amber-400/40 text-amber-900 dark:text-amber-200 text-sm font-bold flex items-center justify-between animate-pop-in">
             <span>🔥 UZATMA TURU! Sadece eşit puandaki liderler yarışıyor.</span>
             {!canIAnswer && (
-              <span className="text-xs bg-zinc-900 px-2.5 py-0.5 rounded-full">İzleyici</span>
+              <span className="text-xs bg-white/80 dark:bg-zinc-900 text-zinc-800 dark:text-zinc-200 px-2.5 py-0.5 rounded-full">
+                İzleyici
+              </span>
             )}
           </div>
         )}
 
         {state.error && (
-          <div className="p-3.5 rounded-2xl bg-rose-500/15 border border-rose-500/40 text-rose-200 text-sm">
+          <div className="p-3.5 rounded-2xl bg-rose-100 dark:bg-rose-500/15 border border-rose-300 dark:border-rose-500/40 text-rose-800 dark:text-rose-200 text-sm font-medium">
             {state.error}
           </div>
         )}
 
         <div className="space-y-2.5">
           <div className="flex justify-between items-center text-sm">
-            <span className="px-3 py-1 rounded-full bg-indigo-500/15 text-indigo-300 font-bold text-xs truncate max-w-[55%]">
+            <span className="px-3 py-1 rounded-full bg-indigo-100 dark:bg-indigo-500/15 text-indigo-800 dark:text-indigo-300 font-bold text-xs truncate max-w-[55%]">
               {state.topic}
             </span>
             <div className="flex items-center gap-2.5">
-              <span className="text-xs font-semibold text-zinc-400">
+              <span className="text-xs font-bold text-zinc-600 dark:text-zinc-400">
                 Soru {state.currentIndex + 1} / {state.roundEndIndex}
               </span>
               {state.phase === 'question' && (
                 <span
                   className={`font-mono font-extrabold text-xs px-3 py-1 rounded-full ${
                     timeLeft <= 5
-                      ? 'bg-rose-500/20 text-rose-300 border border-rose-500/40 animate-pulse'
-                      : 'bg-[#27272a] text-zinc-100 border border-zinc-700'
+                      ? 'bg-rose-100 dark:bg-rose-500/20 text-rose-700 dark:text-rose-300 border border-rose-300 dark:border-rose-500/40 animate-pulse'
+                      : 'bg-zinc-100 dark:bg-[#27272a] text-zinc-900 dark:text-zinc-100 border border-zinc-300 dark:border-zinc-700'
                   }`}
                 >
                   ⏱ {timeLeft}s
@@ -525,10 +531,10 @@ Sadece şu JSON formatında yanıt ver:
           </div>
 
           {state.phase === 'question' && (
-            <div className="w-full h-2.5 bg-[#27272a] rounded-full overflow-hidden p-0.5">
+            <div className="w-full h-2.5 bg-zinc-200 dark:bg-[#27272a] rounded-full overflow-hidden p-0.5">
               <div
                 className={`h-full rounded-full transition-all duration-300 ease-linear ${
-                  timeLeft <= 5 ? 'bg-rose-500' : 'bg-gradient-to-r from-indigo-500 to-cyan-400'
+                  timeLeft <= 5 ? 'bg-rose-500' : 'bg-gradient-to-r from-indigo-600 to-cyan-500'
                 }`}
                 style={{ width: `${progressPct}%` }}
               />
@@ -536,8 +542,8 @@ Sadece şu JSON formatında yanıt ver:
           )}
         </div>
 
-        <div className="p-5 rounded-3xl bg-[#27272a]/70 border border-zinc-700/70">
-          <h3 className="text-xl font-extrabold text-white leading-snug">
+        <div className="p-5 rounded-3xl bg-zinc-100 dark:bg-[#27272a]/70 border border-zinc-200 dark:border-zinc-700/70">
+          <h3 className="text-xl font-extrabold text-zinc-900 dark:text-white leading-snug">
             {currentQuestion.question}
           </h3>
         </div>
@@ -545,25 +551,28 @@ Sadece şu JSON formatında yanıt ver:
         <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
           {currentQuestion.options.map((opt, idx) => {
             let cardStyle =
-              'bg-[#27272a] border-zinc-700/80 hover:border-indigo-400 text-zinc-100 shadow-[0_4px_0_#18181b]';
-            let badgeStyle = 'bg-zinc-900 text-indigo-300 border-zinc-700';
+              'bg-white dark:bg-[#27272a] border-zinc-300 dark:border-zinc-700/80 hover:border-indigo-600 dark:hover:border-indigo-400 text-zinc-900 dark:text-zinc-100 shadow-[0_4px_0_#d4d4d8] dark:shadow-[0_4px_0_#18181b]';
+            let badgeStyle =
+              'bg-indigo-100 dark:bg-zinc-900 text-indigo-800 dark:text-indigo-300 border-indigo-200 dark:border-zinc-700';
 
             if (state.phase === 'question' && myAnswer === idx) {
               cardStyle =
-                'bg-indigo-500/25 border-indigo-400 text-white ring-2 ring-indigo-400/40 shadow-[0_4px_0_#312e81]';
-              badgeStyle = 'bg-indigo-500 text-white border-indigo-300';
+                'bg-indigo-100 dark:bg-indigo-500/25 border-indigo-600 dark:border-indigo-400 text-indigo-950 dark:text-white ring-2 ring-indigo-500/30 shadow-[0_4px_0_#312e81]';
+              badgeStyle = 'bg-indigo-600 dark:bg-indigo-500 text-white border-indigo-600';
             } else if (state.phase === 'reveal') {
               if (idx === currentQuestion.correctIndex) {
                 cardStyle =
-                  'bg-emerald-500/25 border-emerald-400 text-emerald-100 ring-2 ring-emerald-400/40 shadow-[0_4px_0_#065f46] animate-pop-in';
-                badgeStyle = 'bg-emerald-500 text-zinc-950 border-emerald-300';
+                  'bg-emerald-100 dark:bg-emerald-500/25 border-emerald-600 dark:border-emerald-400 text-emerald-950 dark:text-emerald-100 ring-2 ring-emerald-500/30 shadow-[0_4px_0_#065f46] animate-pop-in';
+                badgeStyle = 'bg-emerald-600 dark:bg-emerald-500 text-white dark:text-zinc-950 border-emerald-600';
               } else if (myAnswer === idx) {
                 cardStyle =
-                  'bg-rose-500/25 border-rose-400 text-rose-100 shadow-[0_4px_0_#881337]';
-                badgeStyle = 'bg-rose-500 text-white border-rose-300';
+                  'bg-rose-100 dark:bg-rose-500/25 border-rose-600 dark:border-rose-400 text-rose-950 dark:text-rose-100 shadow-[0_4px_0_#881337]';
+                badgeStyle = 'bg-rose-600 dark:bg-rose-500 text-white border-rose-600';
               } else {
-                cardStyle = 'bg-[#27272a]/40 border-zinc-800 text-zinc-500 shadow-none';
-                badgeStyle = 'bg-zinc-900/60 text-zinc-500 border-zinc-800';
+                cardStyle =
+                  'bg-zinc-100/70 dark:bg-[#27272a]/40 border-zinc-200 dark:border-zinc-800 text-zinc-500 shadow-none';
+                badgeStyle =
+                  'bg-zinc-200 dark:bg-zinc-900/60 text-zinc-600 dark:text-zinc-500 border-zinc-300 dark:border-zinc-800';
               }
             }
 
@@ -572,7 +581,7 @@ Sadece şu JSON formatında yanıt ver:
                 key={idx}
                 onClick={() => handleSelectOption(idx)}
                 disabled={state.phase !== 'question' || !canIAnswer}
-                className={`p-4 rounded-2xl border text-left font-semibold flex items-center gap-3 bento-press transition ${cardStyle}`}
+                className={`p-4 rounded-2xl border text-left font-bold flex items-center gap-3 bento-press transition ${cardStyle}`}
               >
                 <span
                   className={`w-8 h-8 rounded-xl border flex items-center justify-center text-xs font-black shrink-0 ${badgeStyle}`}
@@ -587,23 +596,23 @@ Sadece şu JSON formatında yanıt ver:
 
         {state.phase === 'reveal' && (
           <div className="space-y-3 animate-fade-in-up">
-            <div className="p-4 rounded-2xl bg-[#27272a] border border-zinc-700/80 text-sm text-zinc-200">
+            <div className="p-4 rounded-2xl bg-zinc-100 dark:bg-[#27272a] border border-zinc-300 dark:border-zinc-700/80 text-sm font-medium text-zinc-900 dark:text-zinc-200">
               💡 {currentQuestion.explanation}
             </div>
 
-            <div className="p-4 rounded-2xl bg-[#09090b]/70 border border-zinc-800 space-y-2.5">
-              <div className="text-[11px] font-bold uppercase tracking-wider text-zinc-400">
+            <div className="p-4 rounded-2xl bg-zinc-100 dark:bg-[#09090b]/70 border border-zinc-200 dark:border-zinc-800 space-y-2.5">
+              <div className="text-[11px] font-extrabold uppercase tracking-wider text-zinc-600 dark:text-zinc-400">
                 Güncel Puan Durumu
               </div>
               <div className="flex flex-wrap gap-2">
                 {sortedPlayers.map((p, i) => (
                   <div
                     key={p.uid}
-                    className="px-3.5 py-1.5 rounded-full bg-[#27272a] border border-zinc-700 text-xs flex items-center gap-2"
+                    className="px-3.5 py-1.5 rounded-full bg-white dark:bg-[#27272a] border border-zinc-300 dark:border-zinc-700 text-xs flex items-center gap-2"
                   >
-                    <span className="text-zinc-400 font-bold">#{i + 1}</span>
-                    <span className="font-semibold text-white">{p.name}</span>
-                    <span className="font-extrabold text-indigo-300">
+                    <span className="text-zinc-600 dark:text-zinc-400 font-bold">#{i + 1}</span>
+                    <span className="font-bold text-zinc-900 dark:text-white">{p.name}</span>
+                    <span className="font-extrabold text-indigo-700 dark:text-indigo-300">
                       {state.scores?.[p.uid] || 0}
                     </span>
                   </div>
@@ -613,17 +622,17 @@ Sadece şu JSON formatında yanıt ver:
           </div>
         )}
 
-        <div className="pt-3 border-t border-zinc-800/90 space-y-3">
+        <div className="pt-3 border-t border-zinc-200 dark:border-zinc-800/90 space-y-3">
           <div className="flex flex-wrap gap-2">
             {eligiblePlayers.map((p) => {
               const hasAnswered = state.answers?.[p.uid] !== undefined;
               return (
                 <span
                   key={p.uid}
-                  className={`text-xs font-semibold px-3 py-1 rounded-full border transition ${
+                  className={`text-xs font-bold px-3 py-1 rounded-full border transition ${
                     hasAnswered
-                      ? 'bg-emerald-500/15 border-emerald-400/40 text-emerald-300'
-                      : 'bg-[#27272a] border-zinc-700 text-zinc-400'
+                      ? 'bg-emerald-100 dark:bg-emerald-500/15 border-emerald-400 dark:border-emerald-400/40 text-emerald-800 dark:text-emerald-300'
+                      : 'bg-zinc-100 dark:bg-[#27272a] border-zinc-300 dark:border-zinc-700 text-zinc-700 dark:text-zinc-400'
                   }`}
                 >
                   {hasAnswered ? '✓' : '⏳'} {p.name}
@@ -646,7 +655,7 @@ Sadece şu JSON formatında yanıt ver:
             {isHost && state.phase === 'reveal' && (
               <button
                 onClick={handleNext}
-                className="px-6 py-2.5 rounded-full bg-indigo-500 hover:bg-indigo-400 text-white font-extrabold text-sm shadow-[0_4px_0_#312e81] bento-press transition"
+                className="px-6 py-2.5 rounded-full bg-indigo-600 hover:bg-indigo-500 dark:bg-indigo-500 dark:hover:bg-indigo-400 text-white font-extrabold text-sm shadow-[0_4px_0_#312e81] bento-press transition"
               >
                 {state.currentIndex + 1 >= state.roundEndIndex
                   ? 'Sonuçları Kontrol Et →'
@@ -663,8 +672,8 @@ Sadece şu JSON formatında yanıt ver:
     <div className="space-y-6 text-center animate-pop-in">
       <div className="space-y-1.5">
         <div className="text-5xl">🏆</div>
-        <h2 className="text-2xl font-black text-white">Oyun Bitti!</h2>
-        <p className="text-zinc-400 text-sm">Konu: {state.topic}</p>
+        <h2 className="text-2xl font-black text-zinc-900 dark:text-white">Oyun Bitti!</h2>
+        <p className="text-zinc-600 dark:text-zinc-400 text-sm font-medium">Konu: {state.topic}</p>
       </div>
 
       <div className="space-y-2.5 text-left">
@@ -673,15 +682,15 @@ Sadece şu JSON formatında yanıt ver:
             key={p.uid}
             className={`flex justify-between items-center p-4 rounded-2xl border ${
               idx === 0
-                ? 'bg-amber-500/15 border-amber-400/40'
-                : 'bg-[#27272a] border-zinc-700/80'
+                ? 'bg-amber-100 dark:bg-amber-500/15 border-amber-400 dark:border-amber-400/40'
+                : 'bg-zinc-100 dark:bg-[#27272a] border-zinc-300 dark:border-zinc-700/80'
             }`}
           >
-            <span className="font-bold text-white">
+            <span className="font-bold text-zinc-900 dark:text-white">
               {idx === 0 ? '🥇 ' : idx === 1 ? '🥈 ' : idx === 2 ? '🥉 ' : `${idx + 1}. `}
               {p.name}
             </span>
-            <span className="font-extrabold text-indigo-300">
+            <span className="font-extrabold text-indigo-700 dark:text-indigo-300">
               {state.scores?.[p.uid] || 0} puan
             </span>
           </div>
@@ -698,19 +707,21 @@ Sadece şu JSON formatında yanıt ver:
           </button>
           <button
             onClick={() => updateGameState(DEFAULT_STATE as unknown as Record<string, unknown>)}
-            className="py-3 px-4 rounded-full bg-indigo-500 hover:bg-indigo-400 text-white font-extrabold text-xs shadow-[0_4px_0_#312e81] bento-press transition"
+            className="py-3 px-4 rounded-full bg-indigo-600 hover:bg-indigo-500 dark:bg-indigo-500 dark:hover:bg-indigo-400 text-white font-extrabold text-xs shadow-[0_4px_0_#312e81] bento-press transition"
           >
             Yeni Konu Seç
           </button>
           <button
             onClick={() => updateRoomStatus('LOBBY')}
-            className="py-3 px-4 rounded-full bg-zinc-700 hover:bg-zinc-600 text-white font-extrabold text-xs shadow-[0_4px_0_#27272a] bento-press transition"
+            className="py-3 px-4 rounded-full bg-zinc-200 dark:bg-zinc-700 hover:bg-zinc-300 dark:hover:bg-zinc-600 text-zinc-900 dark:text-white font-extrabold text-xs shadow-[0_4px_0_#a1a1aa] dark:shadow-[0_4px_0_#27272a] bento-press transition"
           >
             Lobiye Dön
           </button>
         </div>
       ) : (
-        <p className="text-xs text-zinc-400">Oda kurucusunun yeni hamlesi bekleniyor...</p>
+        <p className="text-xs text-zinc-600 dark:text-zinc-400">
+          Oda kurucusunun yeni hamlesi bekleniyor...
+        </p>
       )}
     </div>
   );
