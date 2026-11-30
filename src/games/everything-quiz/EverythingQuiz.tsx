@@ -60,7 +60,6 @@ export function EverythingQuiz({
   const myAnswer = state.answers?.[uid];
   const isTieBreaker = (state.tiedPlayerIds?.length || 0) > 0;
 
-  // Bu turda cevap verebilecek aktif oyuncular
   const eligiblePlayers = isTieBreaker
     ? players.filter((p) => state.tiedPlayerIds.includes(p.uid))
     : players;
@@ -74,7 +73,6 @@ export function EverythingQuiz({
   const lastTickSecRef = useRef<number>(QUESTION_DURATION);
   const autoRevealedRef = useRef<number>(-1);
 
-  // Ses aç/kapat
   function toggleMute() {
     const next = !muted;
     setMuted(next);
@@ -95,7 +93,6 @@ export function EverythingQuiz({
       const remaining = Math.max(0, QUESTION_DURATION - elapsed);
       setTimeLeft(remaining);
 
-      // Son 5 saniyede geri sayım sesi
       if (remaining !== lastTickSecRef.current) {
         lastTickSecRef.current = remaining;
         if (remaining > 0 && remaining <= 5) {
@@ -103,7 +100,6 @@ export function EverythingQuiz({
         }
       }
 
-      // Süre bittiyse Host otomatik olarak cevabı açıklar
       if (remaining === 0 && isHost && autoRevealedRef.current !== state.currentIndex) {
         autoRevealedRef.current = state.currentIndex;
         handleReveal();
@@ -137,7 +133,7 @@ export function EverythingQuiz({
     const targetCount = customCount ? Math.min(30, Math.max(1, Number(customCount))) : questionCount;
     if (!cleanTopic || !isHost) return;
 
-    const totalToFetch = targetCount + 6; // Eşitlik bozma (uzatma) turları için +6 yedek soru
+    const totalToFetch = targetCount + 6;
 
     await updateGameState({
       ...DEFAULT_STATE,
@@ -190,6 +186,7 @@ Sadece şu JSON formatında yanıt ver:
         answers: {},
         scores: initialScores,
         tiedPlayerIds: [],
+        error: '',
       });
     } catch (err) {
       await updateGameState({
@@ -200,7 +197,7 @@ Sadece şu JSON formatında yanıt ver:
     }
   }
 
-  // 2. Oyuncu: Şık seçer
+  // 2. Oyuncu: Şık seçer veya süreden önce fikrini değiştirir
   async function handleSelectOption(optionIndex: number) {
     if (state.phase !== 'question' || !canIAnswer || myAnswer === optionIndex) return;
     sound.select();
@@ -229,10 +226,11 @@ Sadece şu JSON formatında yanıt ver:
       ...state,
       phase: 'reveal',
       scores: updatedScores,
+      error: '',
     });
   }
 
-  // 4. Host: Sonraki soruya geçer veya Eşitlik Bozma (Uzatma) kontrolü yapar
+  // 4. Host: Sonraki soruya geçer veya Sınırsız Eşitlik Bozma (Uzatma) kontrolü yapar
   async function handleNext() {
     if (!isHost) return;
 
@@ -247,23 +245,86 @@ Sadece şu JSON formatında yanıt ver:
       const maxScore = Math.max(...checkList.map((p) => state.scores?.[p.uid] || 0));
       const leaders = checkList.filter((p) => (state.scores?.[p.uid] || 0) === maxScore);
 
-      // 1'den fazla lider varsa ve yedek sorumuz kaldıysa 3 soruluk Uzatma Turu başlat!
-      if (leaders.length > 1 && nextIndex < state.questions.length) {
+      // 1'den fazla lider varsa uzatma turu başlat
+      if (leaders.length > 1) {
+        const leaderIds = leaders.map((l) => l.uid);
         sound.tieBreaker();
-        const nextRoundEnd = Math.min(nextIndex + 3, state.questions.length);
+
+        // Elimizde hâlâ kullanılmamış yedek soru varsa doğrudan onlardan 3 tane aç
+        if (nextIndex < state.questions.length) {
+          const nextRoundEnd = Math.min(nextIndex + 3, state.questions.length);
+          await updateGameState({
+            ...state,
+            phase: 'question',
+            currentIndex: nextIndex,
+            roundEndIndex: nextRoundEnd,
+            tiedPlayerIds: leaderIds,
+            questionStartedAt: Date.now(),
+            answers: {},
+            error: '',
+          });
+          return;
+        }
+
+        // Yedek sorular bittiyse AI'dan 3 yeni uzatma sorusu çek (eşitlik bozulana kadar tekrar eder)
         await updateGameState({
           ...state,
-          phase: 'question',
-          currentIndex: nextIndex,
-          roundEndIndex: nextRoundEnd,
-          tiedPlayerIds: leaders.map((l) => l.uid),
-          questionStartedAt: Date.now(),
-          answers: {},
+          phase: 'loading',
+          tiedPlayerIds: leaderIds,
+          error: '',
         });
-        return;
+
+        try {
+          const askedQuestions = state.questions.map((q) => q.question).join(' | ');
+          const systemPrompt = `Sen eğlenceli bir Türkçe bilgi yarışması sunucususun.
+Oyunda eşitlik bozulmadı! Verilen konu hakkında tam 3 adet, öncekilerden tamamen farklı, biraz daha zorlayıcı, 4 şıklı uzatma sorusu üret.
+Sadece şu JSON formatında yanıt ver:
+{
+  "questions": [
+    {
+      "question": "Soru metni",
+      "options": ["Şık A", "Şık B", "Şık C", "Şık D"],
+      "correctIndex": 0,
+      "explanation": "1 cümlelik kısa açıklama"
+    }
+  ]
+}`;
+
+          const result = await generateGameContent<{ questions: QuizQuestion[] }>(
+            systemPrompt,
+            `Konu: ${state.topic}\nDaha önce sorulanlar (bunları tekrar etme): ${askedQuestions}`
+          );
+
+          if (!result.questions || result.questions.length === 0) {
+            throw new Error('Uzatma soruları üretilemedi.');
+          }
+
+          const updatedQuestions = [...state.questions, ...result.questions];
+
+          await updateGameState({
+            ...state,
+            phase: 'question',
+            questions: updatedQuestions,
+            currentIndex: nextIndex,
+            roundEndIndex: nextIndex + result.questions.length,
+            tiedPlayerIds: leaderIds,
+            questionStartedAt: Date.now(),
+            answers: {},
+            error: '',
+          });
+          return;
+        } catch (err) {
+          // Hata olursa oyunu sıfırlama, reveal ekranında tekrar denemeye izin ver
+          await updateGameState({
+            ...state,
+            phase: 'reveal',
+            error: `Uzatma soruları çekilemedi, tekrar dene: ${(err as Error).message}`,
+          });
+          return;
+        }
       }
 
-      // Tek kazanan var (veya yedek sorular bitti) -> Oyun Bitti
+      // Tek kazanan çıktı -> Oyun Bitti
       await updateGameState({
         ...state,
         phase: 'finished',
@@ -278,6 +339,7 @@ Sadece şu JSON formatında yanıt ver:
       currentIndex: nextIndex,
       questionStartedAt: Date.now(),
       answers: {},
+      error: '',
     });
   }
 
@@ -394,16 +456,20 @@ Sadece şu JSON formatında yanıt ver:
     );
   }
 
-  // --- EKRAN 2: YÜKLENİYOR ---
+  // --- EKRAN 2: YÜKLENİYOR (NORMAL VEYA UZATMA PAKETİ) ---
   if (state.phase === 'loading') {
     return (
       <div className="text-center py-14 space-y-4 animate-fade-in-up">
-        <div className="text-5xl animate-bounce">🤖</div>
+        <div className="text-5xl animate-bounce">{isTieBreaker ? '🔥' : '🤖'}</div>
         <p className="text-lg font-semibold text-white">
-          "{state.topic}" hakkında sorular hazırlanıyor...
+          {isTieBreaker
+            ? 'Eşitlik bozulmadı! 3 yeni uzatma sorusu hazırlanıyor...'
+            : `"${state.topic}" hakkında sorular hazırlanıyor...`}
         </p>
         <p className="text-sm text-slate-400">
-          Ana sorular + uzatma yedekleri tek pakette çekiliyor.
+          {isTieBreaker
+            ? 'Tek bir kazanan çıkana kadar devam!'
+            : 'Ana sorular + uzatma yedekleri tek pakette çekiliyor.'}
         </p>
       </div>
     );
@@ -417,7 +483,6 @@ Sadece şu JSON formatında yanıt ver:
       <div key={state.currentIndex} className="space-y-5 animate-fade-in-up">
         {TopStatusBar}
 
-        {/* UZATMA TURU UYARISI */}
         {isTieBreaker && (
           <div className="p-3 rounded-xl bg-amber-500/20 border border-amber-500/50 text-amber-200 text-sm font-medium flex items-center justify-between animate-pop-in">
             <span>🔥 UZATMA TURU! Sadece eşit puandaki liderler yarışıyor.</span>
@@ -425,7 +490,12 @@ Sadece şu JSON formatında yanıt ver:
           </div>
         )}
 
-        {/* BAŞLIK & SAYAÇ */}
+        {state.error && (
+          <div className="p-3 bg-red-500/20 border border-red-500/50 rounded-xl text-red-200 text-sm">
+            {state.error}
+          </div>
+        )}
+
         <div className="space-y-2">
           <div className="flex justify-between items-center text-sm">
             <span className="font-semibold text-indigo-400 truncate max-w-[60%]">{state.topic}</span>
@@ -447,7 +517,6 @@ Sadece şu JSON formatında yanıt ver:
             </div>
           </div>
 
-          {/* SÜRE ÇUBUĞU */}
           {state.phase === 'question' && (
             <div className="w-full h-2 bg-slate-800 rounded-full overflow-hidden">
               <div
@@ -460,10 +529,8 @@ Sadece şu JSON formatında yanıt ver:
           )}
         </div>
 
-        {/* SORU METNİ */}
         <h3 className="text-xl font-bold text-white leading-snug">{currentQuestion.question}</h3>
 
-        {/* ŞIKLAR */}
         <div className="grid grid-cols-1 gap-3">
           {currentQuestion.options.map((opt, idx) => {
             let btnStyle =
@@ -496,7 +563,6 @@ Sadece şu JSON formatında yanıt ver:
           })}
         </div>
 
-        {/* AÇIKLAMA + ANLIK PUAN DURUMU (REVEAL FAZINDA) */}
         {state.phase === 'reveal' && (
           <div className="space-y-3 animate-fade-in-up">
             <div className="p-4 rounded-xl bg-slate-800/80 border border-slate-700 text-sm text-slate-200">
@@ -523,7 +589,6 @@ Sadece şu JSON formatında yanıt ver:
           </div>
         )}
 
-        {/* KİMLER CEVAPLADI ROZETLERİ */}
         <div className="pt-2 border-t border-slate-800/80 space-y-3">
           <div className="flex flex-wrap gap-2">
             {eligiblePlayers.map((p) => {
@@ -543,7 +608,6 @@ Sadece şu JSON formatında yanıt ver:
             })}
           </div>
 
-          {/* HOST KONTROL BUTONLARI */}
           <div className="flex justify-end">
             {isHost && state.phase === 'question' && (
               <button
