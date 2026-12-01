@@ -4,6 +4,7 @@ import { ClosestGuess } from './closest-guess/ClosestGuess';
 import { TrueOrBluff } from './true-or-bluff/TrueOrBluff';
 import { HotCold } from './hot-cold/HotCold';
 import { BoxDuel } from './box-duel/BoxDuel';
+import { MemoryMatch } from './memory-match/MemoryMatch';
 
 export const GAME_REGISTRY: GamePlugin[] = [
   {
@@ -45,7 +46,7 @@ export const GAME_REGISTRY: GamePlugin[] = [
     maxPlayers: 12,
     component: TrueOrBluff,
   },
-{
+  {
     id: 'hot-cold',
     name: '💣 Mayına Bastın!',
     description: 'Daralan aralıkta mayına basmadan sıranı sav; sıkışınca Yön Değiştir veya Pas Geç kartını yak!',
@@ -70,6 +71,19 @@ export const GAME_REGISTRY: GamePlugin[] = [
     minPlayers: 2,
     maxPlayers: 12,
     component: BoxDuel,
+  },
+  {
+    id: 'memory-match',
+    name: '🃏 Eşini Bul!',
+    description: 'Kapalı kartların yerini aklında tut, çiftleri yakala ve seri bonusuyla farkı aç!',
+    howToPlay: [
+      'Sırası gelen oyuncu 15 saniye içinde iki kapalı kart açar; eşleşmezse kartlar kapanır ve sıra geçer.',
+      'Eşleşen çifti bulursan puanı kapar ve bir hamle hakkı daha kazanırsın; üst üste bulmak 🔥 seri bonusu verir.',
+      'Masa bittiğinde 1. sırada eşitlik varsa liderler arasında 3×4 uzatma masası açılır.',
+    ],
+    minPlayers: 2,
+    maxPlayers: 12,
+    component: MemoryMatch,
   },
 ];
 
