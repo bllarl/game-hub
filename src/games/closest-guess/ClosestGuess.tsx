@@ -5,6 +5,7 @@ import {
   buildMixedTopicInstruction,
   isMixedTopic,
   MIXED_TOPIC_LABEL,
+  stripCategoryPrefix,
 } from '../../core/randomTopics';
 import { getMuted, setMuted, sound } from '../../core/sound';
 import type { GameComponentProps } from '../../core/types';
@@ -38,13 +39,15 @@ interface ClosestGuessState {
 
 const QUESTION_DURATION = 20;
 
-const POSITIVE_NUMERIC_RULES = `KRİTİK KURALLAR — KESİN DOĞRULUK VE POZİTİF CEVAP:
-1. SADECE %100 kesin, resmi, ansiklopedik ve sabit tam sayıları sor (ör. resmi çıkış/kuruluş yılı, sabit yükseklik/uzunluk, toplam bölüm/madalya/gezegen sayısı).
-2. Yıldan yıla değişen veya tahmini sayıları (güncel nüfus, anlık takipçi, güncel servet/fiyat vb.) ve emin olmadığın sayıları ASLA sorma.
-3. "explanation" içindeki sayı ile "answer" alanı BİREBİR aynı olmalıdır.
-4. Tüm "answer" değerleri KESİNLİKLE 0 veya POZİTİF (answer >= 0) tam sayı olmalıdır; asla eksi (-) işaretli sayı döndürme.
-5. Eksi sıcaklık, M.Ö. tarih veya derinlik soracaksan soruyu cevabı POZİTİF olacak şekilde çerçevele:
-   * DOĞRU: "Plüton'un ortalama yüzey sıcaklığı sıfırın altında (eksi) kaç derecedir?" -> answer: 229, unit: "eksi °C"
+const POSITIVE_NUMERIC_RULES = `KRİTİK KURALLAR — KESİN DOĞRULUK, CEVAP GİZLİLİĞİ VE POZİTİF TAM SAYI:
+1. SADECE %100 kesin, resmi, ansiklopedik ve sabit TAM SAYILARI sor (resmi çıkış/kuruluş yılı, sabit yükseklik/uzunluk, toplam bölüm/madalya/gezegen sayısı).
+2. SORUNUN İÇİNDE CEVABI ASLA GEÇİRME! (Örn: "1810 yılında bağımsızlığını ilan eden Venezuela'nın bağımsızlık yılı kaçtır?" gibi cevabı soruda veren cümleler KESİNLİKLE YASAKTIR.)
+3. SORU METNİNİN BAŞINA KATEGORİ/KONU ADI YAZMA! Doğrudan soruyu yaz.
+4. "genellikle", "yaklaşık", "ortalama" gibi muğlak ifadeler veya uydurma teknik detaylar (ör. "kaç dakikada bir çark değiştirir") ASLA sorma.
+5. Cevap ondalıklı olacaksa (ör. 5.89 km) soruyu tam sayı çıkacak birimle sor (ör. metre) ya da başka bir net tam sayı olgusu seç.
+6. "explanation" içindeki sayı ile "answer" alanı BİREBİR aynı olmalıdır.
+7. Tüm "answer" değerleri KESİNLİKLE 0 veya POZİTİF (answer >= 0) tam sayı olmalıdır; eksi sıcaklık, M.Ö. tarih veya derinlik için soruyu pozitif çerçevele:
+   * DOĞRU: "Plüton'un yüzey sıcaklığı sıfırın altında (eksi) kaç derecedir?" -> answer: 229, unit: "eksi °C"
    * DOĞRU: "Büyük İskender M.Ö. kaç yılında doğmuştur?" -> answer: 356, unit: "M.Ö. yıl"
    * DOĞRU: "Mariana Çukuru deniz seviyesinin kaç metre altındadır?" -> answer: 10984, unit: "metre derinlik"`;
 
@@ -66,38 +69,73 @@ const DEFAULT_STATE: ClosestGuessState = {
 };
 
 /**
- * Tüm soruları kontrol eder:
- * - Negatif cevap gelirse ve soru metni zaten "eksi/M.Ö./sıfırın altında" çerçevesindeyse mutlak değere çevirir.
- * - Belirsiz/hatalı negatif veya geçersiz cevapları sessizce eler.
+ * Cevap sayısı (10 ve üzeri) soru metninin içinde açıkça geçiyorsa sızıntı yakalar.
+ */
+function containsAnswerInQuestion(question: string, answer: number): boolean {
+  const abs = Math.abs(answer);
+  if (abs < 10) return false;
+
+  const candidates = Array.from(
+    new Set([String(abs), abs.toLocaleString('tr-TR'), abs.toLocaleString('en-US')])
+  );
+
+  return candidates.some((numStr) => {
+    const escaped = numStr.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+    const regex = new RegExp(`(^|[^\\d.,])${escaped}($|[^\\d.,])`);
+    return regex.test(question);
+  });
+}
+
+/**
+ * Tüm sayısal soruları temizler ve denetler:
+ * - Başta kalmış kategori önekini siler.
+ * - Cevabı soru metninde geçen (sızdıran) soruları eler.
+ * - Negatif cevapları yalnızca soru pozitif çerçevedeyse mutlak değere çevirir, yoksa eler.
+ * - Tam sayı cevapları önceliklendirir.
  */
 function sanitizeNumericQuestions(questions: NumericQuestion[]): NumericQuestion[] {
-  const clean: NumericQuestion[] = [];
+  const cleanIntegers: NumericQuestion[] = [];
+  const cleanDecimalsFallback: NumericQuestion[] = [];
 
   for (const q of questions) {
     if (!q || typeof q.question !== 'string') continue;
+
+    const cleanQuestion = stripCategoryPrefix(q.question);
+    if (!cleanQuestion) continue;
+
     const rawNum = typeof q.answer === 'number' ? q.answer : Number(q.answer);
     if (!Number.isFinite(rawNum)) continue;
 
+    let finalAnswer = rawNum;
     if (rawNum < 0) {
       if (
-        NEGATIVE_FRAMING_REGEX.test(q.question) ||
+        NEGATIVE_FRAMING_REGEX.test(cleanQuestion) ||
         NEGATIVE_FRAMING_REGEX.test(q.unit || '')
       ) {
-        clean.push({
-          ...q,
-          answer: Math.abs(rawNum),
-        });
+        finalAnswer = Math.abs(rawNum);
+      } else {
+        continue;
       }
+    }
+
+    if (containsAnswerInQuestion(cleanQuestion, finalAnswer)) {
       continue;
     }
 
-    clean.push({
+    const sanitized: NumericQuestion = {
       ...q,
-      answer: rawNum,
-    });
+      question: cleanQuestion,
+      answer: finalAnswer,
+    };
+
+    if (Number.isInteger(finalAnswer)) {
+      cleanIntegers.push(sanitized);
+    } else {
+      cleanDecimalsFallback.push(sanitized);
+    }
   }
 
-  return clean;
+  return cleanIntegers.length > 0 ? cleanIntegers : cleanDecimalsFallback;
 }
 
 export function ClosestGuess({

@@ -5,6 +5,7 @@ import {
   buildMixedTopicInstruction,
   isMixedTopic,
   MIXED_TOPIC_LABEL,
+  stripCategoryPrefix,
 } from '../../core/randomTopics';
 import { getMuted, setMuted, sound } from '../../core/sound';
 import type { GameComponentProps } from '../../core/types';
@@ -45,9 +46,15 @@ const DEFAULT_STATE: BluffState = {
 };
 
 function shuffleBluffItems(items: BluffItem[]): BluffItem[] {
-  const arr = items.filter(
-    (item) => item && typeof item.statement === 'string' && typeof item.isTrue === 'boolean'
-  );
+  const arr = items
+    .filter(
+      (item) => item && typeof item.statement === 'string' && typeof item.isTrue === 'boolean'
+    )
+    .map((item) => ({
+      ...item,
+      statement: stripCategoryPrefix(item.statement),
+    }))
+    .filter((item) => item.statement.length > 0);
 
   for (let i = arr.length - 1; i > 0; i--) {
     const j = Math.floor(Math.random() * (i + 1));

@@ -5,6 +5,7 @@ import {
   buildMixedTopicInstruction,
   isMixedTopic,
   MIXED_TOPIC_LABEL,
+  stripCategoryPrefix,
 } from '../../core/randomTopics';
 import { getMuted, setMuted, sound } from '../../core/sound';
 import type { GameComponentProps } from '../../core/types';
@@ -40,12 +41,14 @@ interface QuizState {
 const QUESTION_DURATION = 20;
 const OPTION_LETTERS = ['A', 'B', 'C', 'D'];
 
-const FACTUAL_QUIZ_RULES = `KESİN DOĞRULUK KURALLARI:
+const FACTUAL_QUIZ_RULES = `KESİN DOĞRULUK VE TEMİZ SORU KURALLARI:
 1. SADECE %100 kesin, ansiklopedik ve tartışmasız olarak doğru olan gerçek bilgilerle soru üret. Asla uydurma, tahmini veya emin olmadığın bilgi yazma.
-2. "correctAnswer" alanına KESİNLİKLE doğru cevabı yaz.
-3. "wrongAnswers" dizisine birbirinden ve doğru cevaptan tamamen farklı, kesinlikle YANLIŞ ama mantıklı 3 çeldirici yaz.
-4. "explanation" alanındaki açıklama mutlaka "correctAnswer" değerini doğrulamalı ve onunla birebir tutarlı olmalıdır.
-5. Şık indeks numarası (correctIndex) YAZMA; şıkları sistem kendisi karıştıracaktır.`;
+2. SORU METNİNİN BAŞINA KATEGORİ/KONU ADI YAZMA! Doğrudan soruyu yaz.
+3. SORUNUN İÇİNDE DOĞRU CEVABI (veya cevabı açıkça ele veren ifadeyi) ASLA GEÇİRME!
+4. "correctAnswer" alanına KESİNLİKLE doğru cevabı yaz.
+5. "wrongAnswers" dizisine birbirinden ve doğru cevaptan tamamen farklı, kesinlikle YANLIŞ ama mantıklı 3 çeldirici yaz.
+6. "explanation" alanındaki açıklama mutlaka "correctAnswer" değerini doğrulamalı ve onunla birebir tutarlı olmalıdır.
+7. Şık indeks numarası (correctIndex) YAZMA; şıkları sistem kendisi karıştıracaktır.`;
 
 const DEFAULT_STATE: QuizState = {
   phase: 'setup',
@@ -62,6 +65,15 @@ const DEFAULT_STATE: QuizState = {
 
 function normalizeOption(text: string): string {
   return text.trim().replace(/\s+/g, ' ').toLocaleLowerCase('tr-TR');
+}
+
+function containsCorrectAnswerInQuestion(question: string, correctText: string): boolean {
+  const normQ = normalizeOption(question);
+  const normA = normalizeOption(correctText);
+  if (normA.length < 4) return false;
+  const escaped = normA.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  const regex = new RegExp(`(^|[^a-zçğıöşü0-9])${escaped}($|[^a-zçğıöşü0-9])`, 'i');
+  return regex.test(normQ);
 }
 
 /**
@@ -86,9 +98,10 @@ function buildShuffledQuizQuestions(
       continue;
     }
 
-    const question = raw.question.trim();
+    const question = stripCategoryPrefix(raw.question);
     const correctText = raw.correctAnswer.trim();
     if (!question || !correctText) continue;
+    if (containsCorrectAnswerInQuestion(question, correctText)) continue;
 
     const seen = new Set<string>([normalizeOption(correctText)]);
     const uniqueWrongs: string[] = [];

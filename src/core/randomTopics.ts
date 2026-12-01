@@ -133,12 +133,41 @@ export function pickMixedCategories(count: number): string[] {
   return result;
 }
 
+/**
+ * AI'ın sorunun başına yanlışlıkla eklediği "Müzik Aletleri ve Orkestra: ..." veya
+ * "Soru 1: ..." gibi kategori öneklerini temizler (film/kitap adlarındaki ":" işaretine dokunmaz).
+ */
+export function stripCategoryPrefix(text: string): string {
+  let cleaned = text.trim();
+
+  cleaned = cleaned.replace(/^\[[^\]]{2,50}\]\s*[:\-–—]?\s*/u, '');
+  cleaned = cleaned.replace(/^(?:soru|ifade|tur|konu|kategori)\s*\d*\s*[:\-–—]\s*/iu, '');
+
+  const colonIdx = cleaned.indexOf(':');
+  if (colonIdx >= 3 && colonIdx <= 48) {
+    const prefixLower = cleaned.slice(0, colonIdx).trim().toLocaleLowerCase('tr-TR');
+    const isCategoryHeader = MICRO_CATEGORIES.some((cat) => {
+      const catLower = cat.toLocaleLowerCase('tr-TR');
+      return catLower === prefixLower || catLower.includes(prefixLower);
+    });
+    if (isCategoryHeader) {
+      cleaned = cleaned.slice(colonIdx + 1).trim();
+    }
+  }
+
+  return cleaned;
+}
+
 export function buildMixedTopicInstruction(count: number, itemWord = 'soru'): string {
-  const categories = pickMixedCategories(count);
-  const numbered = categories.map((cat, idx) => `${idx + 1}. ${itemWord}: ${cat}`).join('\n');
+  // Modeli zorlayıp bilgi uydurtmamak için istenenden 8 fazla aday kategori veriyoruz
+  const poolSize = Math.min(MICRO_CATEGORIES.length, count + 8);
+  const categories = pickMixedCategories(poolSize);
 
   return `MOD: ORTAYA KARIŞIK (Her ${itemWord} birbirinden tamamen bağımsız, farklı bir alandan olmalı!).
-Çok klişe ilkokul sorularından (Eyfel Kulesi nerede, suyun formülü nedir, Türkiye'nin başkenti vb.) kaçın ama kesin olarak bilinen, net ve güvenilir bilgiler seç.
-Her bir ${itemWord} için sırasıyla şu farklı alt konuyu kullan:
-${numbered}`;
+Aşağıdaki kategori havuzundan, %100 emin olduğun ve oyunun formatına en iyi uyan ${count} FARKLI kategori seç (aynı kategoriyi iki kez kullanma):
+${categories.join(' | ')}
+
+ÖNEMLİ KURALLAR:
+- ${itemWord.toUpperCase()} METNİNİN BAŞINA KATEGORİ VEYA KONU ADI ASLA YAZMA! (Örn: "Müzik Aletleri: ..." veya "Formula 1: ..." şeklinde başlık koyma, doğrudan cümleye gir.)
+- Çok klişe ilkokul sorularından (Eyfel Kulesi nerede, suyun formülü nedir, Türkiye'nin başkenti vb.) kaçın ama %100 kesin, net ve güvenilir bilgiler seç.`;
 }
