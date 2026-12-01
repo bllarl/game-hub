@@ -2,6 +2,7 @@ import type { GamePlugin } from '../core/types';
 import { EverythingQuiz } from './everything-quiz/EverythingQuiz';
 import { ClosestGuess } from './closest-guess/ClosestGuess';
 import { TrueOrBluff } from './true-or-bluff/TrueOrBluff';
+import { HotCold } from './hot-cold/HotCold';
 
 export const GAME_REGISTRY: GamePlugin[] = [
   {
@@ -27,6 +28,14 @@ export const GAME_REGISTRY: GamePlugin[] = [
     minPlayers: 2,
     maxPlayers: 12,
     component: TrueOrBluff,
+  },
+  {
+    id: 'hot-cold',
+    name: '🌡️ Sıcak / Soğuk',
+    description: 'Daralan aralıkta sırayla tahmin yap, rakibine pas vermeden gizli sayıyı vur.',
+    minPlayers: 2,
+    maxPlayers: 12,
+    component: HotCold,
   },
 ];
 

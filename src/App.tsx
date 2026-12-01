@@ -19,6 +19,11 @@ const GAME_CARD_THEMES = [
     glow: 'hover:border-amber-400/70',
     btn: 'bg-amber-500 hover:bg-amber-400 text-zinc-950 shadow-[0_4px_0_#9a3412]',
   },
+  {
+    badge: 'bg-sky-500/15 text-sky-700 dark:text-sky-200 border-sky-400/40',
+    glow: 'hover:border-sky-400/70',
+    btn: 'bg-sky-500 hover:bg-sky-400 text-zinc-950 shadow-[0_4px_0_#0369a1]',
+  },
 ];
 
 function ThemeToggleButton({
@@ -276,7 +281,7 @@ export default function App() {
                 )}
               </div>
 
-              <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
+              <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
                 {GAME_REGISTRY.map((game, index) => {
                   const themeStyle = GAME_CARD_THEMES[index % GAME_CARD_THEMES.length];
                   const canStart = players.length >= game.minPlayers;
