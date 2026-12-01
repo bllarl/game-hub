@@ -41,5 +41,6 @@ export interface GameComponentProps {
   uid: string;
   isHost: boolean;
   updateGameState: (newState: Record<string, unknown>) => Promise<void>;
-  updateRoomStatus: (status: Room['status']) => Promise<void>;
+  patchGameState: (path: string, value: unknown) => Promise<void>;
+  updateRoomStatus: (status: RoomStatus) => Promise<void>;
 }

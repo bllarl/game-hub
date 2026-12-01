@@ -131,6 +131,14 @@ export function useRoom() {
     setError(null);
   }
 
+  async function patchGameState(path: string, value: unknown) {
+    if (!room) return;
+    const roomRef = doc(db, 'rooms', room.roomCode);
+    await updateDoc(roomRef, {
+      [`gameState.${path}`]: value,
+    });
+  }
+
 return {
     room,
     uid,
@@ -141,6 +149,7 @@ return {
     leaveRoom,
     startGame,
     updateGameState,
+    patchGameState,
     updateRoomStatus,
   };
 }

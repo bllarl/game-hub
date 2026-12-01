@@ -85,6 +85,7 @@ export default function App() {
     leaveRoom,
     startGame,
     updateGameState,
+    patchGameState,
     updateRoomStatus,
   } = useRoom();
 
@@ -199,15 +200,9 @@ export default function App() {
   const amIReady = Boolean(readyMap[uid]);
   const allReady = players.length > 0 && players.every((p) => Boolean(readyMap[p.uid]));
 
-function handleToggleReady() {
+  function handleToggleReady() {
     if (!uid) return;
-    updateGameState({
-      ...gs,
-      readyPlayers: {
-        ...readyMap,
-        [uid]: !amIReady,
-      },
-    });
+    patchGameState(`readyPlayers.${uid}`, !amIReady);
   }
 
   function handlePassBriefing() {
@@ -344,6 +339,7 @@ function handleToggleReady() {
               uid={uid}
               isHost={isHost}
               updateGameState={updateGameState}
+              patchGameState={patchGameState}
               updateRoomStatus={updateRoomStatus}
             />
           </main>
