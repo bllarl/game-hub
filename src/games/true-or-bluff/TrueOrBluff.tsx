@@ -1,6 +1,11 @@
 import { useEffect, useRef, useState } from 'react';
 import { generateGameContent } from '../../core/ai';
 import { buildDiversityPrompt, saveAskedQuestions } from '../../core/questionHistory';
+import {
+  buildMixedTopicInstruction,
+  isMixedTopic,
+  MIXED_TOPIC_LABEL,
+} from '../../core/randomTopics';
 import { getMuted, setMuted, sound } from '../../core/sound';
 import type { GameComponentProps } from '../../core/types';
 
@@ -39,13 +44,38 @@ const DEFAULT_STATE: BluffState = {
   tiedPlayerIds: [],
 };
 
+function shuffleBluffItems(items: BluffItem[]): BluffItem[] {
+  const arr = items.filter(
+    (item) => item && typeof item.statement === 'string' && typeof item.isTrue === 'boolean'
+  );
+
+  for (let i = arr.length - 1; i > 0; i--) {
+    const j = Math.floor(Math.random() * (i + 1));
+    [arr[i], arr[j]] = [arr[j], arr[i]];
+  }
+
+  // Üst üste 3'ten fazla aynı sonucun (hep gerçek veya hep blöf) dizilmesini engelle
+  for (let i = 2; i < arr.length; i++) {
+    if (arr[i].isTrue === arr[i - 1].isTrue && arr[i].isTrue === arr[i - 2].isTrue) {
+      const swapIdx = arr.findIndex((item, idx) => idx > i && item.isTrue !== arr[i].isTrue);
+      if (swapIdx !== -1) {
+        [arr[i], arr[swapIdx]] = [arr[swapIdx], arr[i]];
+      }
+    }
+  }
+
+  return arr;
+}
+
 export function TrueOrBluff({
   room,
   uid,
   isHost,
   updateGameState,
+  patchGameState,
   updateRoomStatus,
 }: GameComponentProps) {
+  const [topicMode, setTopicMode] = useState<'custom' | 'mixed'>('custom');
   const [topicInput, setTopicInput] = useState('');
   const [questionCount, setQuestionCount] = useState<number>(10);
   const [customCount, setCustomCount] = useState<string>('');
@@ -126,10 +156,12 @@ export function TrueOrBluff({
   }, [state.phase]);
 
   async function handleStartGame(overrideTopic?: string) {
-    const cleanTopic = (overrideTopic ?? topicInput).trim();
+    const cleanTopic =
+      overrideTopic ?? (topicMode === 'mixed' ? MIXED_TOPIC_LABEL : topicInput.trim());
     const targetCount = customCount ? Math.min(30, Math.max(1, Number(customCount))) : questionCount;
     if (!cleanTopic || !isHost) return;
 
+    const mixed = isMixedTopic(cleanTopic);
     const totalToFetch = targetCount + 6;
 
     await updateGameState({
@@ -142,7 +174,7 @@ export function TrueOrBluff({
 
     try {
       const systemPrompt = `Sen eğlenceli bir "Gerçek mi, Blöf mü?" yarışması sunucususun.
-Verilen konu hakkında tam ${totalToFetch} adet şaşırtıcı ifade üret.
+Tam ${totalToFetch} adet şaşırtıcı ifade üret.
 Yarısı kulağa inanılmaz gelse de GERÇEK (isTrue: true), yarısı ise çok inandırıcı ama tamamen UYDURMA/BLÖF (isTrue: false) olsun ve rastgele sıralansın.
 Sadece şu JSON formatında yanıt ver:
 {
@@ -156,22 +188,28 @@ Sadece şu JSON formatında yanıt ver:
 }`;
 
       const diversityHint = buildDiversityPrompt('true-or-bluff', cleanTopic);
+      const userPrompt = mixed
+        ? `${buildMixedTopicInstruction(totalToFetch, 'ifade')}\n${diversityHint}`
+        : `Konu: ${cleanTopic}\n${diversityHint}`;
+
       const result = await generateGameContent<{ items: BluffItem[] }>(
         systemPrompt,
-        `Konu: ${cleanTopic}\n${diversityHint}`
+        userPrompt
       );
 
-      if (!result.items || result.items.length === 0) {
+      const preparedItems = shuffleBluffItems(result.items || []);
+
+      if (preparedItems.length === 0) {
         throw new Error('İfadeler üretilemedi.');
       }
 
       saveAskedQuestions(
         'true-or-bluff',
         cleanTopic,
-        result.items.map((item) => item.statement)
+        preparedItems.map((item) => item.statement)
       );
 
-      const actualMainCount = Math.min(targetCount, result.items.length);
+      const actualMainCount = Math.min(targetCount, preparedItems.length);
       const initialScores: Record<string, number> = {};
       players.forEach((p) => {
         initialScores[p.uid] = 0;
@@ -182,7 +220,7 @@ Sadece şu JSON formatında yanıt ver:
       await updateGameState({
         phase: 'question',
         topic: cleanTopic,
-        items: result.items,
+        items: preparedItems,
         mainQuestionCount: actualMainCount,
         roundEndIndex: actualMainCount,
         currentIndex: 0,
@@ -204,14 +242,7 @@ Sadece şu JSON formatında yanıt ver:
   async function handleSelectChoice(choice: boolean) {
     if (state.phase !== 'question' || !canIAnswer || myAnswer === choice) return;
     sound.select();
-
-    await updateGameState({
-      ...state,
-      answers: {
-        ...state.answers,
-        [uid]: choice,
-      },
-    });
+    await patchGameState(`answers.${uid}`, choice);
   }
 
   async function handleReveal() {
@@ -274,7 +305,7 @@ Sadece şu JSON formatında yanıt ver:
         try {
           const asked = state.items.map((i) => i.statement).join(' | ');
           const systemPrompt = `Sen eğlenceli bir "Gerçek mi, Blöf mü?" yarışması sunucususun.
-Eşitlik bozulmadı! Verilen konu hakkında tam 3 adet, öncekilerden tamamen farklı, çok zorlayıcı ifade üret (karışık olarak gerçek ve blöf olsun).
+Eşitlik bozulmadı! Tam 3 adet, öncekilerden tamamen farklı, çok zorlayıcı ifade üret (karışık olarak gerçek ve blöf olsun).
 Sadece şu JSON formatında yanıt ver:
 {
   "items": [
@@ -286,29 +317,35 @@ Sadece şu JSON formatında yanıt ver:
   ]
 }`;
 
+          const tieUserPrompt = isMixedTopic(state.topic)
+            ? `${buildMixedTopicInstruction(3, 'ifade')}\nDaha önce sorulanlar (bunları tekrar etme): ${asked}`
+            : `Konu: ${state.topic}\nDaha önce sorulanlar (bunları tekrar etme): ${asked}`;
+
           const result = await generateGameContent<{ items: BluffItem[] }>(
             systemPrompt,
-            `Konu: ${state.topic}\nDaha önce sorulanlar (bunları tekrar etme): ${asked}`
+            tieUserPrompt
           );
 
-          if (!result.items || result.items.length === 0) {
+          const preparedBonus = shuffleBluffItems(result.items || []);
+
+          if (preparedBonus.length === 0) {
             throw new Error('Uzatma ifadeleri üretilemedi.');
           }
 
           saveAskedQuestions(
             'true-or-bluff',
             state.topic,
-            result.items.map((i) => i.statement)
+            preparedBonus.map((i) => i.statement)
           );
 
-          const updatedItems = [...state.items, ...result.items];
+          const updatedItems = [...state.items, ...preparedBonus];
 
           await updateGameState({
             ...state,
             phase: 'question',
             items: updatedItems,
             currentIndex: nextIndex,
-            roundEndIndex: nextIndex + result.items.length,
+            roundEndIndex: nextIndex + preparedBonus.length,
             tiedPlayerIds: leaderIds,
             questionStartedAt: Date.now(),
             answers: {},
@@ -366,6 +403,8 @@ Sadece şu JSON formatında yanıt ver:
   );
 
   if (state.phase === 'setup') {
+    const canStart = topicMode === 'mixed' || Boolean(topicInput.trim());
+
     return (
       <div className="space-y-5 animate-fade-in-up">
         <div className="flex justify-between items-center">
@@ -397,13 +436,51 @@ Sadece şu JSON formatında yanıt ver:
               Yapay zeka şaşırtıcı bilgiler getirir. Hangisi gerçekten yaşanmış, hangisi ustaca bir blöf? 15 saniyede karar ver!
             </p>
 
-            <input
-              type="text"
-              value={topicInput}
-              onChange={(e) => setTopicInput(e.target.value)}
-              placeholder="Örn: Uzay, İlginç Yasalar, Hayvanlar Alemi, Teknoloji..."
-              className="w-full p-4 rounded-2xl bg-zinc-100 dark:bg-[#27272a] border border-zinc-300 dark:border-zinc-700/80 text-zinc-900 dark:text-white placeholder-zinc-500 focus:outline-none focus:border-amber-600 dark:focus:border-amber-400 transition"
-            />
+            {/* KONU MODU SEÇİCİ */}
+            <div className="grid grid-cols-2 gap-2.5">
+              <button
+                type="button"
+                onClick={() => {
+                  setTopicMode('custom');
+                  sound.select();
+                }}
+                className={`py-3 px-4 rounded-2xl border font-extrabold text-sm transition bento-press ${
+                  topicMode === 'custom'
+                    ? 'bg-amber-500 border-amber-600 dark:border-amber-400 text-zinc-950 shadow-[0_3px_0_#9a3412]'
+                    : 'bg-zinc-100 dark:bg-[#27272a] border-zinc-300 dark:border-zinc-700 text-zinc-800 dark:text-zinc-300 hover:border-zinc-400'
+                }`}
+              >
+                ✍️ Konu Yaz
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setTopicMode('mixed');
+                  sound.select();
+                }}
+                className={`py-3 px-4 rounded-2xl border font-extrabold text-sm transition bento-press ${
+                  topicMode === 'mixed'
+                    ? 'bg-amber-500 border-amber-600 dark:border-amber-400 text-zinc-950 shadow-[0_3px_0_#9a3412]'
+                    : 'bg-zinc-100 dark:bg-[#27272a] border-zinc-300 dark:border-zinc-700 text-zinc-800 dark:text-zinc-300 hover:border-zinc-400'
+                }`}
+              >
+                {MIXED_TOPIC_LABEL}
+              </button>
+            </div>
+
+            {topicMode === 'custom' ? (
+              <input
+                type="text"
+                value={topicInput}
+                onChange={(e) => setTopicInput(e.target.value)}
+                placeholder="Örn: Uzay, İlginç Yasalar, Hayvanlar Alemi, Teknoloji..."
+                className="w-full p-4 rounded-2xl bg-zinc-100 dark:bg-[#27272a] border border-zinc-300 dark:border-zinc-700/80 text-zinc-900 dark:text-white placeholder-zinc-500 focus:outline-none focus:border-amber-600 dark:focus:border-amber-400 transition"
+              />
+            ) : (
+              <div className="p-4 rounded-2xl bg-amber-50 dark:bg-amber-500/10 border border-amber-300/70 dark:border-amber-400/30 text-xs sm:text-sm font-semibold text-amber-900 dark:text-amber-200 animate-fade-in-up">
+                🎲 Her turda tamamen bağımsız bir alandan akıl çelici gerçekler ve blöfler gelir.
+              </div>
+            )}
 
             <div className="space-y-2">
               <label className="block text-xs font-bold text-zinc-600 dark:text-zinc-400 uppercase tracking-wider">
@@ -446,7 +523,7 @@ Sadece şu JSON formatında yanıt ver:
 
             <button
               onClick={() => handleStartGame()}
-              disabled={!topicInput.trim()}
+              disabled={!canStart}
               className="w-full py-3.5 rounded-full bg-amber-500 hover:bg-amber-400 disabled:opacity-40 disabled:cursor-not-allowed font-extrabold text-zinc-950 shadow-[0_4px_0_#9a3412] bento-press transition"
             >
               İfadeleri Üret ve Başla →
@@ -471,6 +548,8 @@ Sadece şu JSON formatında yanıt ver:
         <p className="text-lg font-extrabold text-zinc-900 dark:text-white">
           {isTieBreaker
             ? 'Eşitlik bozulmadı! 3 yeni uzatma turu hazırlanıyor...'
+            : isMixedTopic(state.topic)
+            ? 'Birbirinden bağımsız gerçekler ve blöfler hazırlanıyor...'
             : `"${state.topic}" hakkında gerçekler ve blöfler hazırlanıyor...`}
         </p>
         <p className="text-sm text-zinc-600 dark:text-zinc-400">
@@ -704,7 +783,7 @@ Sadece şu JSON formatında yanıt ver:
             onClick={() => handleStartGame(state.topic)}
             className="py-3 px-4 rounded-full bg-emerald-500 hover:bg-emerald-400 text-zinc-950 font-extrabold text-xs shadow-[0_4px_0_#065f46] bento-press transition"
           >
-            Aynı Konudan Devam
+            {isMixedTopic(state.topic) ? 'Yeni Karışık Paket' : 'Aynı Konudan Devam'}
           </button>
           <button
             onClick={() => updateGameState(DEFAULT_STATE as unknown as Record<string, unknown>)}

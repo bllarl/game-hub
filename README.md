@@ -2,7 +2,7 @@
 
 Arkadaş grubunla tarayıcı üzerinden anında oda kurup oynayabileceğin, yapay zeka destekli ve gerçek zamanlı çok oyunculu parti oyun platformu.
 
-![Version](https://img.shields.io/badge/version-1.0.0-10b981?style=flat-square)
+![Version](https://img.shields.io/github/package-json/v/bllarl/game-hub?style=flat-square&color=10b981)
 ![React](https://img.shields.io/badge/React-TypeScript-3178c6?style=flat-square)
 ![Firebase](https://img.shields.io/badge/Firebase-Firestore%20EU-ffca28?style=flat-square)
 ![Cloudflare](https://img.shields.io/badge/Cloudflare-Pages%20%26%20Functions-f38020?style=flat-square)

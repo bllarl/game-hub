@@ -1,6 +1,11 @@
 import { useEffect, useRef, useState } from 'react';
 import { generateGameContent } from '../../core/ai';
 import { buildDiversityPrompt, saveAskedQuestions } from '../../core/questionHistory';
+import {
+  buildMixedTopicInstruction,
+  isMixedTopic,
+  MIXED_TOPIC_LABEL,
+} from '../../core/randomTopics';
 import { getMuted, setMuted, sound } from '../../core/sound';
 import type { GameComponentProps } from '../../core/types';
 
@@ -33,6 +38,18 @@ interface ClosestGuessState {
 
 const QUESTION_DURATION = 20;
 
+const POSITIVE_NUMERIC_RULES = `KRİTİK KURAL — NEGATİF CEVAP YASAĞI:
+- Tüm "answer" değerleri KESİNLİKLE 0 veya POZİTİF (answer >= 0) bir tam sayı olmalıdır; asla eksi (-) işaretli sayı döndürme.
+- Eksi sıcaklık, M.Ö. tarih veya deniz altı derinliği soracaksan soruyu cevabı POZİTİF olacak şekilde çerçevele:
+  * YANLIŞ: "Plüton'un ortalama sıcaklığı kaç °C'dir?" (-229)
+  * DOĞRU: "Plüton'un ortalama yüzey sıcaklığı sıfırın altında (eksi) kaç derecedir?" -> answer: 229, unit: "eksi °C"
+  * YANLIŞ: "Büyük İskender hangi yılda doğdu?" (-356)
+  * DOĞRU: "Büyük İskender M.Ö. kaç yılında doğmuştur?" -> answer: 356, unit: "M.Ö. yıl"
+  * DOĞRU: "Mariana Çukuru deniz seviyesinin kaç metre altındadır?" -> answer: 10984, unit: "metre derinlik"`;
+
+const NEGATIVE_FRAMING_REGEX =
+  /(eksi|sıfırın altında|m\.ö\.?|milattan önce|deniz seviyesinin altında|derinliğ|su altında)/i;
+
 const DEFAULT_STATE: ClosestGuessState = {
   phase: 'setup',
   topic: '',
@@ -47,13 +64,50 @@ const DEFAULT_STATE: ClosestGuessState = {
   tiedPlayerIds: [],
 };
 
+/**
+ * Tüm soruları kontrol eder:
+ * - Negatif cevap gelirse ve soru metni zaten "eksi/M.Ö./sıfırın altında" çerçevesindeyse mutlak değere çevirir.
+ * - Belirsiz/hatalı negatif veya geçersiz cevapları sessizce eler.
+ */
+function sanitizeNumericQuestions(questions: NumericQuestion[]): NumericQuestion[] {
+  const clean: NumericQuestion[] = [];
+
+  for (const q of questions) {
+    if (!q || typeof q.question !== 'string') continue;
+    const rawNum = typeof q.answer === 'number' ? q.answer : Number(q.answer);
+    if (!Number.isFinite(rawNum)) continue;
+
+    if (rawNum < 0) {
+      if (
+        NEGATIVE_FRAMING_REGEX.test(q.question) ||
+        NEGATIVE_FRAMING_REGEX.test(q.unit || '')
+      ) {
+        clean.push({
+          ...q,
+          answer: Math.abs(rawNum),
+        });
+      }
+      continue;
+    }
+
+    clean.push({
+      ...q,
+      answer: rawNum,
+    });
+  }
+
+  return clean;
+}
+
 export function ClosestGuess({
   room,
   uid,
   isHost,
   updateGameState,
+  patchGameState,
   updateRoomStatus,
 }: GameComponentProps) {
+  const [topicMode, setTopicMode] = useState<'custom' | 'mixed'>('custom');
   const [topicInput, setTopicInput] = useState('');
   const [questionCount, setQuestionCount] = useState<number>(10);
   const [customCount, setCustomCount] = useState<string>('');
@@ -142,11 +196,14 @@ export function ClosestGuess({
   }, [state.phase]);
 
   async function handleStartGame(overrideTopic?: string) {
-    const cleanTopic = (overrideTopic ?? topicInput).trim();
+    const cleanTopic =
+      overrideTopic ?? (topicMode === 'mixed' ? MIXED_TOPIC_LABEL : topicInput.trim());
     const targetCount = customCount ? Math.min(30, Math.max(1, Number(customCount))) : questionCount;
     if (!cleanTopic || !isHost) return;
 
-    const totalToFetch = targetCount + 6;
+    const mixed = isMixedTopic(cleanTopic);
+    // Negatif elenme ihtimaline karşı ekstra tamponla çek
+    const totalToFetch = targetCount + 8;
 
     await updateGameState({
       ...DEFAULT_STATE,
@@ -158,8 +215,9 @@ export function ClosestGuess({
 
     try {
       const systemPrompt = `Sen eğlenceli bir Türkçe sayısal tahmin yarışması sunucususun.
-Verilen konu hakkında tam ${totalToFetch} adet, cevabı KESİN BİR TAM SAYI olan ilginç sorular üret (ör. çıkış yılı, uzunluk, yükseklik, kişi sayısı, bölüm sayısı, rekor vb.).
+Tam ${totalToFetch} adet, cevabı KESİN BİR POZİTİF TAM SAYI olan ilginç sorular üret (ör. çıkış yılı, uzunluk, yükseklik, kişi sayısı, bölüm sayısı, rekor vb.).
 Sorunun içinde birimi açıkça belirt (ör. "kaç yılındadır?", "kaç metredir?").
+${POSITIVE_NUMERIC_RULES}
 Sadece şu JSON formatında yanıt ver:
 {
   "questions": [
@@ -173,22 +231,31 @@ Sadece şu JSON formatında yanıt ver:
 }`;
 
       const diversityHint = buildDiversityPrompt('closest-guess', cleanTopic);
+      const userPrompt = mixed
+        ? `${buildMixedTopicInstruction(totalToFetch, 'soru')}\n${diversityHint}`
+        : `Konu: ${cleanTopic}\n${diversityHint}`;
+
       const result = await generateGameContent<{ questions: NumericQuestion[] }>(
         systemPrompt,
-        `Konu: ${cleanTopic}\n${diversityHint}`
+        userPrompt
       );
 
-      if (!result.questions || result.questions.length === 0) {
-        throw new Error('Sorular üretilemedi.');
+      const cleanQuestions = sanitizeNumericQuestions(result.questions || []).slice(
+        0,
+        targetCount + 6
+      );
+
+      if (cleanQuestions.length === 0) {
+        throw new Error('Geçerli pozitif sayısal sorular üretilemedi.');
       }
 
       saveAskedQuestions(
         'closest-guess',
         cleanTopic,
-        result.questions.map((q) => q.question)
+        cleanQuestions.map((q) => q.question)
       );
 
-      const actualMainCount = Math.min(targetCount, result.questions.length);
+      const actualMainCount = Math.min(targetCount, cleanQuestions.length);
       const initialScores: Record<string, number> = {};
       players.forEach((p) => {
         initialScores[p.uid] = 0;
@@ -199,7 +266,7 @@ Sadece şu JSON formatında yanıt ver:
       await updateGameState({
         phase: 'question',
         topic: cleanTopic,
-        questions: result.questions,
+        questions: cleanQuestions,
         mainQuestionCount: actualMainCount,
         roundEndIndex: actualMainCount,
         currentIndex: 0,
@@ -224,19 +291,13 @@ Sadece şu JSON formatında yanıt ver:
     if (state.phase !== 'question' || !canIAnswer) return;
 
     const parsed = Number(guessInput.replace(',', '.'));
-    if (guessInput.trim() === '' || Number.isNaN(parsed)) return;
+    if (guessInput.trim() === '' || Number.isNaN(parsed) || parsed < 0) return;
 
     sound.select();
 
-    await updateGameState({
-      ...state,
-      answers: {
-        ...state.answers,
-        [uid]: {
-          value: parsed,
-          submittedAt: Date.now(),
-        },
-      },
+    await patchGameState(`answers.${uid}`, {
+      value: parsed,
+      submittedAt: Date.now(),
     });
   }
 
@@ -330,7 +391,8 @@ Sadece şu JSON formatında yanıt ver:
         try {
           const askedQuestions = state.questions.map((q) => q.question).join(' | ');
           const systemPrompt = `Sen eğlenceli bir Türkçe sayısal tahmin yarışması sunucususun.
-Eşitlik bozulmadı! Verilen konu hakkında tam 3 adet, öncekilerden tamamen farklı, cevabı KESİN BİR TAM SAYI olan uzatma sorusu üret.
+Eşitlik bozulmadı! Tam 5 adet, öncekilerden tamamen farklı, cevabı KESİN BİR POZİTİF TAM SAYI olan uzatma sorusu üret.
+${POSITIVE_NUMERIC_RULES}
 Sadece şu JSON formatında yanıt ver:
 {
   "questions": [
@@ -343,29 +405,35 @@ Sadece şu JSON formatında yanıt ver:
   ]
 }`;
 
+          const tieUserPrompt = isMixedTopic(state.topic)
+            ? `${buildMixedTopicInstruction(5, 'soru')}\nDaha önce sorulanlar (bunları tekrar etme): ${askedQuestions}`
+            : `Konu: ${state.topic}\nDaha önce sorulanlar (bunları tekrar etme): ${askedQuestions}`;
+
           const result = await generateGameContent<{ questions: NumericQuestion[] }>(
             systemPrompt,
-            `Konu: ${state.topic}\nDaha önce sorulanlar (bunları tekrar etme): ${askedQuestions}`
+            tieUserPrompt
           );
 
-          if (!result.questions || result.questions.length === 0) {
+          const cleanBonus = sanitizeNumericQuestions(result.questions || []).slice(0, 3);
+
+          if (cleanBonus.length === 0) {
             throw new Error('Uzatma soruları üretilemedi.');
           }
 
           saveAskedQuestions(
             'closest-guess',
             state.topic,
-            result.questions.map((q) => q.question)
+            cleanBonus.map((q) => q.question)
           );
 
-          const updatedQuestions = [...state.questions, ...result.questions];
+          const updatedQuestions = [...state.questions, ...cleanBonus];
 
           await updateGameState({
             ...state,
             phase: 'question',
             questions: updatedQuestions,
             currentIndex: nextIndex,
-            roundEndIndex: nextIndex + result.questions.length,
+            roundEndIndex: nextIndex + cleanBonus.length,
             tiedPlayerIds: leaderIds,
             questionStartedAt: Date.now(),
             answers: {},
@@ -425,6 +493,8 @@ Sadece şu JSON formatında yanıt ver:
   );
 
   if (state.phase === 'setup') {
+    const canStart = topicMode === 'mixed' || Boolean(topicInput.trim());
+
     return (
       <div className="space-y-5 animate-fade-in-up">
         <div className="flex justify-between items-center">
@@ -451,16 +521,54 @@ Sadece şu JSON formatında yanıt ver:
         {isHost ? (
           <div className="space-y-4">
             <p className="text-zinc-700 dark:text-zinc-300 text-sm font-medium">
-              Cevabı sayı olan sorular gelir. En yakın tahmin kazanır; eşitlikte hız konuşur, tam bilen 20 puanı kapar!
+              Cevabı pozitif bir sayı olan sorular gelir. En yakın tahmin kazanır; eşitlikte hız konuşur, tam bilen 20 puanı kapar!
             </p>
 
-            <input
-              type="text"
-              value={topicInput}
-              onChange={(e) => setTopicInput(e.target.value)}
-              placeholder="Örn: Sinema Tarihi, Coğrafya, Futbol, Teknoloji..."
-              className="w-full p-4 rounded-2xl bg-zinc-100 dark:bg-[#27272a] border border-zinc-300 dark:border-zinc-700/80 text-zinc-900 dark:text-white placeholder-zinc-500 focus:outline-none focus:border-emerald-600 dark:focus:border-emerald-400 transition"
-            />
+            {/* KONU MODU SEÇİCİ */}
+            <div className="grid grid-cols-2 gap-2.5">
+              <button
+                type="button"
+                onClick={() => {
+                  setTopicMode('custom');
+                  sound.select();
+                }}
+                className={`py-3 px-4 rounded-2xl border font-extrabold text-sm transition bento-press ${
+                  topicMode === 'custom'
+                    ? 'bg-emerald-500 border-emerald-600 dark:border-emerald-400 text-zinc-950 shadow-[0_3px_0_#065f46]'
+                    : 'bg-zinc-100 dark:bg-[#27272a] border-zinc-300 dark:border-zinc-700 text-zinc-800 dark:text-zinc-300 hover:border-zinc-400'
+                }`}
+              >
+                ✍️ Konu Yaz
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setTopicMode('mixed');
+                  sound.select();
+                }}
+                className={`py-3 px-4 rounded-2xl border font-extrabold text-sm transition bento-press ${
+                  topicMode === 'mixed'
+                    ? 'bg-emerald-500 border-emerald-600 dark:border-emerald-400 text-zinc-950 shadow-[0_3px_0_#065f46]'
+                    : 'bg-zinc-100 dark:bg-[#27272a] border-zinc-300 dark:border-zinc-700 text-zinc-800 dark:text-zinc-300 hover:border-zinc-400'
+                }`}
+              >
+                {MIXED_TOPIC_LABEL}
+              </button>
+            </div>
+
+            {topicMode === 'custom' ? (
+              <input
+                type="text"
+                value={topicInput}
+                onChange={(e) => setTopicInput(e.target.value)}
+                placeholder="Örn: Sinema Tarihi, Coğrafya, Futbol, Teknoloji..."
+                className="w-full p-4 rounded-2xl bg-zinc-100 dark:bg-[#27272a] border border-zinc-300 dark:border-zinc-700/80 text-zinc-900 dark:text-white placeholder-zinc-500 focus:outline-none focus:border-emerald-600 dark:focus:border-emerald-400 transition"
+              />
+            ) : (
+              <div className="p-4 rounded-2xl bg-emerald-50 dark:bg-emerald-500/10 border border-emerald-300/70 dark:border-emerald-400/30 text-xs sm:text-sm font-semibold text-emerald-900 dark:text-emerald-200 animate-fade-in-up">
+                🎲 Her soruda tamamen alakasız farklı bir alandan sayısal tahmin sorusu gelir.
+              </div>
+            )}
 
             <div className="space-y-2">
               <label className="block text-xs font-bold text-zinc-600 dark:text-zinc-400 uppercase tracking-wider">
@@ -503,7 +611,7 @@ Sadece şu JSON formatında yanıt ver:
 
             <button
               onClick={() => handleStartGame()}
-              disabled={!topicInput.trim()}
+              disabled={!canStart}
               className="w-full py-3.5 rounded-full bg-emerald-500 hover:bg-emerald-400 disabled:opacity-40 disabled:cursor-not-allowed font-extrabold text-zinc-950 shadow-[0_4px_0_#065f46] bento-press transition"
             >
               Soruları Üret ve Başla →
@@ -528,6 +636,8 @@ Sadece şu JSON formatında yanıt ver:
         <p className="text-lg font-extrabold text-zinc-900 dark:text-white">
           {isTieBreaker
             ? 'Eşitlik bozulmadı! 3 yeni uzatma sorusu hazırlanıyor...'
+            : isMixedTopic(state.topic)
+            ? 'Birbirinden bağımsız sayısal sorular hazırlanıyor...'
             : `"${state.topic}" hakkında sayısal sorular hazırlanıyor...`}
         </p>
         <p className="text-sm text-zinc-600 dark:text-zinc-400">
@@ -624,14 +734,21 @@ Sadece şu JSON formatında yanıt ver:
             <div className="flex gap-2.5">
               <input
                 type="number"
+                min={0}
                 step="any"
+                inputMode="decimal"
                 value={guessInput}
-                onChange={(e) => setGuessInput(e.target.value)}
+                onKeyDown={(e) => {
+                  if (e.key === '-' || e.key === 'e' || e.key === 'E') {
+                    e.preventDefault();
+                  }
+                }}
+                onChange={(e) => setGuessInput(e.target.value.replace(/-/g, ''))}
                 disabled={!canIAnswer}
                 placeholder={
                   currentQuestion.unit
                     ? `Tahminini yaz (${currentQuestion.unit})...`
-                    : 'Sayısal tahminini yaz...'
+                    : 'Pozitif sayısal tahminini yaz...'
                 }
                 className="flex-1 p-4 rounded-2xl bg-zinc-100 dark:bg-[#27272a] border border-zinc-300 dark:border-zinc-700/80 text-zinc-900 dark:text-white text-lg font-mono font-extrabold placeholder-zinc-500 focus:outline-none focus:border-emerald-600 dark:focus:border-emerald-400 disabled:opacity-40"
               />
@@ -812,7 +929,7 @@ Sadece şu JSON formatında yanıt ver:
             onClick={() => handleStartGame(state.topic)}
             className="py-3 px-4 rounded-full bg-emerald-500 hover:bg-emerald-400 text-zinc-950 font-extrabold text-xs shadow-[0_4px_0_#065f46] bento-press transition"
           >
-            Aynı Konudan Devam
+            {isMixedTopic(state.topic) ? 'Yeni Karışık Paket' : 'Aynı Konudan Devam'}
           </button>
           <button
             onClick={() => updateGameState(DEFAULT_STATE as unknown as Record<string, unknown>)}

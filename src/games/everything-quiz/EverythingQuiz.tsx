@@ -1,6 +1,11 @@
 import { useEffect, useRef, useState } from 'react';
 import { generateGameContent } from '../../core/ai';
 import { buildDiversityPrompt, saveAskedQuestions } from '../../core/questionHistory';
+import {
+  buildMixedTopicInstruction,
+  isMixedTopic,
+  MIXED_TOPIC_LABEL,
+} from '../../core/randomTopics';
 import { getMuted, setMuted, sound } from '../../core/sound';
 import type { GameComponentProps } from '../../core/types';
 
@@ -41,13 +46,69 @@ const DEFAULT_STATE: QuizState = {
   tiedPlayerIds: [],
 };
 
+/**
+ * Her sorunun 4 şıkkını Fisher-Yates ile karıştırır, doğru indeksi günceller
+ * ve arka arkaya iki sorunun doğru şıkkının aynı harfe (özellikle A'ya) denk gelmesini engeller.
+ */
+function shuffleQuizQuestions(
+  questions: QuizQuestion[],
+  initialPrevCorrectIndex?: number
+): QuizQuestion[] {
+  let prevCorrectIndex = initialPrevCorrectIndex;
+
+  return questions
+    .filter(
+      (q) =>
+        q &&
+        typeof q.question === 'string' &&
+        Array.isArray(q.options) &&
+        q.options.length === 4 &&
+        typeof q.correctIndex === 'number' &&
+        q.correctIndex >= 0 &&
+        q.correctIndex < 4
+    )
+    .map((q) => {
+      const tagged = q.options.map((text, idx) => ({
+        text,
+        isCorrect: idx === q.correctIndex,
+      }));
+
+      for (let i = tagged.length - 1; i > 0; i--) {
+        const j = Math.floor(Math.random() * (i + 1));
+        [tagged[i], tagged[j]] = [tagged[j], tagged[i]];
+      }
+
+      let newCorrectIndex = tagged.findIndex((item) => item.isCorrect);
+
+      if (prevCorrectIndex !== undefined && newCorrectIndex === prevCorrectIndex) {
+        const otherIndices = [0, 1, 2, 3].filter((idx) => idx !== newCorrectIndex);
+        const swapWith = otherIndices[Math.floor(Math.random() * otherIndices.length)];
+        [tagged[newCorrectIndex], tagged[swapWith]] = [
+          tagged[swapWith],
+          tagged[newCorrectIndex],
+        ];
+        newCorrectIndex = swapWith;
+      }
+
+      prevCorrectIndex = newCorrectIndex;
+
+      return {
+        ...q,
+        options: tagged.map((item) => item.text),
+        correctIndex: newCorrectIndex,
+      };
+    });
+}
+
 export function EverythingQuiz({
   room,
   uid,
   isHost,
   updateGameState,
+  patchGameState,
   updateRoomStatus,
 }: GameComponentProps) {
+  const [topicMode, setTopicMode] = useState<'custom' | 'mixed'>('custom');
   const [topicInput, setTopicInput] = useState('');
   const [questionCount, setQuestionCount] = useState<number>(10);
   const [customCount, setCustomCount] = useState<string>('');
@@ -128,10 +189,12 @@ export function EverythingQuiz({
   }, [state.phase]);
 
   async function handleStartQuiz(overrideTopic?: string) {
-    const cleanTopic = (overrideTopic ?? topicInput).trim();
+    const cleanTopic =
+      overrideTopic ?? (topicMode === 'mixed' ? MIXED_TOPIC_LABEL : topicInput.trim());
     const targetCount = customCount ? Math.min(30, Math.max(1, Number(customCount))) : questionCount;
     if (!cleanTopic || !isHost) return;
 
+    const mixed = isMixedTopic(cleanTopic);
     const totalToFetch = targetCount + 6;
 
     await updateGameState({
@@ -144,7 +207,8 @@ export function EverythingQuiz({
 
     try {
       const systemPrompt = `Sen eğlenceli bir Türkçe bilgi yarışması sunucususun.
-Verilen konu hakkında tam ${totalToFetch} adet, birbirinden farklı, 4 şıklı, orta zorlukta ve ilginç soru üret.
+Tam ${totalToFetch} adet, birbirinden farklı, 4 şıklı, orta zorlukta ve ilginç soru üret.
+Doğru cevabı tüm sorularda 0, 1, 2, 3 indekslerine dengeli ve karışık dağıt.
 Sadece şu JSON formatında yanıt ver:
 {
   "questions": [
@@ -158,22 +222,28 @@ Sadece şu JSON formatında yanıt ver:
 }`;
 
       const diversityHint = buildDiversityPrompt('everything-quiz', cleanTopic);
+      const userPrompt = mixed
+        ? `${buildMixedTopicInstruction(totalToFetch, 'soru')}\n${diversityHint}`
+        : `Konu: ${cleanTopic}\n${diversityHint}`;
+
       const result = await generateGameContent<{ questions: QuizQuestion[] }>(
         systemPrompt,
-        `Konu: ${cleanTopic}\n${diversityHint}`
+        userPrompt
       );
 
-      if (!result.questions || result.questions.length === 0) {
+      const preparedQuestions = shuffleQuizQuestions(result.questions || []);
+
+      if (preparedQuestions.length === 0) {
         throw new Error('Sorular üretilemedi.');
       }
 
       saveAskedQuestions(
         'everything-quiz',
         cleanTopic,
-        result.questions.map((q) => q.question)
+        preparedQuestions.map((q) => q.question)
       );
 
-      const actualMainCount = Math.min(targetCount, result.questions.length);
+      const actualMainCount = Math.min(targetCount, preparedQuestions.length);
       const initialScores: Record<string, number> = {};
       players.forEach((p) => {
         initialScores[p.uid] = 0;
@@ -184,7 +254,7 @@ Sadece şu JSON formatında yanıt ver:
       await updateGameState({
         phase: 'question',
         topic: cleanTopic,
-        questions: result.questions,
+        questions: preparedQuestions,
         mainQuestionCount: actualMainCount,
         roundEndIndex: actualMainCount,
         currentIndex: 0,
@@ -206,14 +276,7 @@ Sadece şu JSON formatında yanıt ver:
   async function handleSelectOption(optionIndex: number) {
     if (state.phase !== 'question' || !canIAnswer || myAnswer === optionIndex) return;
     sound.select();
-
-    await updateGameState({
-      ...state,
-      answers: {
-        ...state.answers,
-        [uid]: optionIndex,
-      },
-    });
+    await patchGameState(`answers.${uid}`, optionIndex);
   }
 
   async function handleReveal() {
@@ -276,7 +339,8 @@ Sadece şu JSON formatında yanıt ver:
         try {
           const askedQuestions = state.questions.map((q) => q.question).join(' | ');
           const systemPrompt = `Sen eğlenceli bir Türkçe bilgi yarışması sunucususun.
-Oyunda eşitlik bozulmadı! Verilen konu hakkında tam 3 adet, öncekilerden tamamen farklı, biraz daha zorlayıcı, 4 şıklı uzatma sorusu üret.
+Oyunda eşitlik bozulmadı! Tam 3 adet, öncekilerden tamamen farklı, biraz daha zorlayıcı, 4 şıklı uzatma sorusu üret.
+Doğru cevabı şıklara karışık yerleştir.
 Sadece şu JSON formatında yanıt ver:
 {
   "questions": [
@@ -289,29 +353,36 @@ Sadece şu JSON formatında yanıt ver:
   ]
 }`;
 
+          const tieUserPrompt = isMixedTopic(state.topic)
+            ? `${buildMixedTopicInstruction(3, 'soru')}\nDaha önce sorulanlar (bunları tekrar etme): ${askedQuestions}`
+            : `Konu: ${state.topic}\nDaha önce sorulanlar (bunları tekrar etme): ${askedQuestions}`;
+
           const result = await generateGameContent<{ questions: QuizQuestion[] }>(
             systemPrompt,
-            `Konu: ${state.topic}\nDaha önce sorulanlar (bunları tekrar etme): ${askedQuestions}`
+            tieUserPrompt
           );
 
-          if (!result.questions || result.questions.length === 0) {
+          const lastCorrectIdx = state.questions[state.questions.length - 1]?.correctIndex;
+          const preparedBonus = shuffleQuizQuestions(result.questions || [], lastCorrectIdx);
+
+          if (preparedBonus.length === 0) {
             throw new Error('Uzatma soruları üretilemedi.');
           }
 
           saveAskedQuestions(
             'everything-quiz',
             state.topic,
-            result.questions.map((q) => q.question)
+            preparedBonus.map((q) => q.question)
           );
 
-          const updatedQuestions = [...state.questions, ...result.questions];
+          const updatedQuestions = [...state.questions, ...preparedBonus];
 
           await updateGameState({
             ...state,
             phase: 'question',
             questions: updatedQuestions,
             currentIndex: nextIndex,
-            roundEndIndex: nextIndex + result.questions.length,
+            roundEndIndex: nextIndex + preparedBonus.length,
             tiedPlayerIds: leaderIds,
             questionStartedAt: Date.now(),
             answers: {},
@@ -369,6 +440,8 @@ Sadece şu JSON formatında yanıt ver:
   );
 
   if (state.phase === 'setup') {
+    const canStart = topicMode === 'mixed' || Boolean(topicInput.trim());
+
     return (
       <div className="space-y-5 animate-fade-in-up">
         <div className="flex justify-between items-center">
@@ -395,16 +468,54 @@ Sadece şu JSON formatında yanıt ver:
         {isHost ? (
           <div className="space-y-4">
             <p className="text-zinc-700 dark:text-zinc-300 text-sm font-medium">
-              Konuyu yaz, soru sayısını seç; yapay zeka eşitlik bozma soruları dahil tüm paketi tek seferde hazırlasın.
+              İster kendi konunu yaz, ister <b>Ortaya Karışık</b> seçerek her soruda bambaşka bir alandan sürpriz sorularla yarış!
             </p>
 
-            <input
-              type="text"
-              value={topicInput}
-              onChange={(e) => setTopicInput(e.target.value)}
-              placeholder="Örn: 90'lar Türkçe Pop, Anime, İstanbul Trafiği..."
-              className="w-full p-4 rounded-2xl bg-zinc-100 dark:bg-[#27272a] border border-zinc-300 dark:border-zinc-700/80 text-zinc-900 dark:text-white placeholder-zinc-500 focus:outline-none focus:border-indigo-600 dark:focus:border-indigo-400 transition"
-            />
+            {/* KONU MODU SEÇİCİ */}
+            <div className="grid grid-cols-2 gap-2.5">
+              <button
+                type="button"
+                onClick={() => {
+                  setTopicMode('custom');
+                  sound.select();
+                }}
+                className={`py-3 px-4 rounded-2xl border font-extrabold text-sm transition bento-press ${
+                  topicMode === 'custom'
+                    ? 'bg-indigo-600 dark:bg-indigo-500 border-indigo-700 dark:border-indigo-400 text-white shadow-[0_3px_0_#312e81]'
+                    : 'bg-zinc-100 dark:bg-[#27272a] border-zinc-300 dark:border-zinc-700 text-zinc-800 dark:text-zinc-300 hover:border-zinc-400'
+                }`}
+              >
+                ✍️ Konu Yaz
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setTopicMode('mixed');
+                  sound.select();
+                }}
+                className={`py-3 px-4 rounded-2xl border font-extrabold text-sm transition bento-press ${
+                  topicMode === 'mixed'
+                    ? 'bg-indigo-600 dark:bg-indigo-500 border-indigo-700 dark:border-indigo-400 text-white shadow-[0_3px_0_#312e81]'
+                    : 'bg-zinc-100 dark:bg-[#27272a] border-zinc-300 dark:border-zinc-700 text-zinc-800 dark:text-zinc-300 hover:border-zinc-400'
+                }`}
+              >
+                {MIXED_TOPIC_LABEL}
+              </button>
+            </div>
+
+            {topicMode === 'custom' ? (
+              <input
+                type="text"
+                value={topicInput}
+                onChange={(e) => setTopicInput(e.target.value)}
+                placeholder="Örn: 90'lar Türkçe Pop, Anime, İstanbul Trafiği..."
+                className="w-full p-4 rounded-2xl bg-zinc-100 dark:bg-[#27272a] border border-zinc-300 dark:border-zinc-700/80 text-zinc-900 dark:text-white placeholder-zinc-500 focus:outline-none focus:border-indigo-600 dark:focus:border-indigo-400 transition"
+              />
+            ) : (
+              <div className="p-4 rounded-2xl bg-indigo-50 dark:bg-indigo-500/10 border border-indigo-300/70 dark:border-indigo-400/30 text-xs sm:text-sm font-semibold text-indigo-900 dark:text-indigo-200 animate-fade-in-up">
+                🎲 70+ farklı alt alandan her soru için bağımsız konular seçilir; her oyunda bambaşka bir karışım gelir.
+              </div>
+            )}
 
             <div className="space-y-2">
               <label className="block text-xs font-bold text-zinc-600 dark:text-zinc-400 uppercase tracking-wider">
@@ -447,7 +558,7 @@ Sadece şu JSON formatında yanıt ver:
 
             <button
               onClick={() => handleStartQuiz()}
-              disabled={!topicInput.trim()}
+              disabled={!canStart}
               className="w-full py-3.5 rounded-full bg-indigo-600 hover:bg-indigo-500 dark:bg-indigo-500 dark:hover:bg-indigo-400 disabled:opacity-40 disabled:cursor-not-allowed font-extrabold text-white shadow-[0_4px_0_#312e81] bento-press transition"
             >
               Soruları Üret ve Başla →
@@ -472,6 +583,8 @@ Sadece şu JSON formatında yanıt ver:
         <p className="text-lg font-extrabold text-zinc-900 dark:text-white">
           {isTieBreaker
             ? 'Eşitlik bozulmadı! 3 yeni uzatma sorusu hazırlanıyor...'
+            : isMixedTopic(state.topic)
+            ? 'Birbirinden bağımsız sürpriz sorular hazırlanıyor...'
             : `"${state.topic}" hakkında sorular hazırlanıyor...`}
         </p>
         <p className="text-sm text-zinc-600 dark:text-zinc-400">
@@ -703,7 +816,7 @@ Sadece şu JSON formatında yanıt ver:
             onClick={() => handleStartQuiz(state.topic)}
             className="py-3 px-4 rounded-full bg-emerald-500 hover:bg-emerald-400 text-zinc-950 font-extrabold text-xs shadow-[0_4px_0_#065f46] bento-press transition"
           >
-            Aynı Konudan Devam
+            {isMixedTopic(state.topic) ? 'Yeni Karışık Paket' : 'Aynı Konudan Devam'}
           </button>
           <button
             onClick={() => updateGameState(DEFAULT_STATE as unknown as Record<string, unknown>)}
