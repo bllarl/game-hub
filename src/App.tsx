@@ -24,6 +24,11 @@ const GAME_CARD_THEMES = [
     glow: 'hover:border-sky-400/70',
     btn: 'bg-sky-500 hover:bg-sky-400 text-zinc-950 shadow-[0_4px_0_#0369a1]',
   },
+  {
+    badge: 'bg-violet-500/15 text-violet-700 dark:text-violet-200 border-violet-400/40',
+    glow: 'hover:border-violet-400/70',
+    btn: 'bg-violet-600 hover:bg-violet-500 dark:bg-violet-500 dark:hover:bg-violet-400 text-white shadow-[0_4px_0_#4c1d95]',
+  },
 ];
 
 function ThemeToggleButton({

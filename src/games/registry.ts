@@ -3,6 +3,7 @@ import { EverythingQuiz } from './everything-quiz/EverythingQuiz';
 import { ClosestGuess } from './closest-guess/ClosestGuess';
 import { TrueOrBluff } from './true-or-bluff/TrueOrBluff';
 import { HotCold } from './hot-cold/HotCold';
+import { BoxDuel } from './box-duel/BoxDuel';
 
 export const GAME_REGISTRY: GamePlugin[] = [
   {
@@ -36,6 +37,14 @@ export const GAME_REGISTRY: GamePlugin[] = [
     minPlayers: 2,
     maxPlayers: 12,
     component: HotCold,
+  },
+  {
+    id: 'box-duel',
+    name: '📦 Kutu Açma / Takas',
+    description: 'Kapalı kutunu seç, açılmadan önce takas pazarlığı yap; ödül mü tuzak mı şansına!',
+    minPlayers: 2,
+    maxPlayers: 12,
+    component: BoxDuel,
   },
 ];
 
