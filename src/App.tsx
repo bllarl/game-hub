@@ -33,7 +33,10 @@ const GAME_CARD_THEMES = [
 
 function PoweredByBadge() {
   return (
-    <div className="fixed bottom-3 right-4 z-40">
+    <div className="fixed bottom-3 right-4 z-40 flex items-center gap-1.5">
+      <span className="px-2.5 py-1.5 rounded-full bg-white/90 dark:bg-[#18181b]/90 backdrop-blur-md border border-zinc-200 dark:border-zinc-800 shadow-sm text-[11px] font-mono font-extrabold text-zinc-600 dark:text-zinc-400">
+        v{__APP_VERSION__}
+      </span>
       <div className="px-3.5 py-1.5 rounded-full bg-white/90 dark:bg-[#18181b]/90 backdrop-blur-md border border-zinc-200 dark:border-zinc-800 shadow-sm text-[11px] font-semibold text-zinc-600 dark:text-zinc-400">
         Powered by{' '}
         <a
@@ -180,9 +183,6 @@ export default function App() {
           </div>
         </div>
         <PoweredByBadge />
-        <span className="px-2.5 py-0.5 rounded-full text-[11px] font-mono font-extrabold bg-zinc-100 dark:bg-[#27272a] border border-zinc-300 dark:border-zinc-700 text-zinc-700 dark:text-zinc-300">
-          v{__APP_VERSION__}
-        </span>
       </div>
     );
   }
