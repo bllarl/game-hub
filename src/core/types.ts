@@ -30,9 +30,10 @@ export interface GamePlugin {
   id: string;
   name: string;
   description: string;
+  howToPlay?: string[];
   minPlayers: number;
   maxPlayers: number;
-  component: ComponentType<GameComponentProps>;
+  component: React.ComponentType<GameComponentProps>;
 }
 
 export interface GameComponentProps {
