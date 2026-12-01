@@ -73,4 +73,49 @@ export const sound = {
     playTone(554.37, 0.15, 'sawtooth', 0.12, 0.15);
     playTone(659.25, 0.3, 'sawtooth', 0.14, 0.3);
   },
+
+  spinTick() {
+    if (getMuted()) return;
+    try {
+      const AudioCtx = window.AudioContext || (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext;
+      const ctx = new AudioCtx();
+      const osc = ctx.createOscillator();
+      const gain = ctx.createGain();
+      osc.type = 'triangle';
+      osc.frequency.setValueAtTime(520 + Math.random() * 140, ctx.currentTime);
+      gain.gain.setValueAtTime(0.08, ctx.currentTime);
+      gain.gain.exponentialRampToValueAtTime(0.001, ctx.currentTime + 0.045);
+      osc.connect(gain);
+      gain.connect(ctx.destination);
+      osc.start();
+      osc.stop(ctx.currentTime + 0.05);
+      setTimeout(() => ctx.close().catch(() => {}), 80);
+    } catch {
+      // Ses kapalı veya tarayıcı izin vermedi
+    }
+  },
+
+  spinStop() {
+    if (getMuted()) return;
+    try {
+      const AudioCtx = window.AudioContext || (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext;
+      const ctx = new AudioCtx();
+      const now = ctx.currentTime;
+      [523.25, 659.25, 783.99].forEach((freq, i) => {
+        const osc = ctx.createOscillator();
+        const gain = ctx.createGain();
+        osc.type = 'sine';
+        osc.frequency.setValueAtTime(freq, now + i * 0.055);
+        gain.gain.setValueAtTime(0.11, now + i * 0.055);
+        gain.gain.exponentialRampToValueAtTime(0.001, now + i * 0.055 + 0.25);
+        osc.connect(gain);
+        gain.connect(ctx.destination);
+        osc.start(now + i * 0.055);
+        osc.stop(now + i * 0.055 + 0.26);
+      });
+      setTimeout(() => ctx.close().catch(() => {}), 450);
+    } catch {
+      // Ses kapalı veya tarayıcı izin vermedi
+    }
+  },
 };

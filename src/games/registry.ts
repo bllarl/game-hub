@@ -5,6 +5,7 @@ import { TrueOrBluff } from './true-or-bluff/TrueOrBluff';
 import { HotCold } from './hot-cold/HotCold';
 import { BoxDuel } from './box-duel/BoxDuel';
 import { MemoryMatch } from './memory-match/MemoryMatch';
+import { IsimSehir } from './isim-sehir/IsimSehir';
 
 export const GAME_REGISTRY: GamePlugin[] = [
   {
@@ -84,6 +85,19 @@ export const GAME_REGISTRY: GamePlugin[] = [
     minPlayers: 2,
     maxPlayers: 12,
     component: MemoryMatch,
+  },
+  {
+    id: 'isim-sehir',
+    name: '📝 İsim Şehir',
+    description: 'Çarktan çıkan Türkçe harfle 6 kategoriyi doldur; AI hakem cevapları kontrol edip puanlasın!',
+    howToPlay: [
+      'Her turda çarktan Ğ hariç bir Türkçe harf seçilir ve herkes aynı anda 6 alanı doldurur.',
+      '6 alanı bitirip ilk gönderen kişi kalan süreyi 10 saniyeye çeker; süre bitince AI hakem doğruluk kontrolü yapar.',
+      'Her geçerli ve benzersiz cevap +10 puan, başka biriyle aynı olan cevap +5 puan kazandırır.',
+    ],
+    minPlayers: 2,
+    maxPlayers: 12,
+    component: IsimSehir,
   },
 ];
 

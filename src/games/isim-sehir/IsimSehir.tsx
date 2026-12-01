@@ -1,0 +1,1135 @@
+import { useEffect, useRef, useState } from 'react';
+import { getMuted, setMuted, sound } from '../../core/sound';
+import type { GameComponentProps } from '../../core/types';
+
+type CategoryKey = 'isim' | 'sehir' | 'hayvan' | 'bitki' | 'esya' | 'unlu';
+
+interface CategoryDef {
+  key: CategoryKey;
+  label: string;
+  icon: string;
+  placeholder: string;
+}
+
+interface CellResult {
+  answer: string;
+  valid: boolean;
+  points: 0 | 5 | 10;
+  reason: string;
+  isDuplicate: boolean;
+}
+
+interface IsimSehirState {
+  phase: 'setup' | 'spinning' | 'writing' | 'evaluating' | 'round_result' | 'finished';
+  totalRounds: number;
+  currentRound: number;
+  roundDuration: number;
+  currentLetter: string;
+  usedLetters: string[];
+  spinStartedAt: number;
+  roundEndsAt: number;
+  hurryBy: string | null;
+  submissions: Record<string, Record<CategoryKey, string>>;
+  roundResults: Record<string, Record<CategoryKey, CellResult>>;
+  roundTotals: Record<string, number>;
+  scores: Record<string, number>;
+  judgeMode: 'ai' | 'fallback';
+  tiedPlayerIds: string[];
+}
+
+// Ğ hariç 28 Türkçe harf
+const TURKISH_LETTERS = [
+  'A', 'B', 'C', 'Ç', 'D', 'E', 'F', 'G', 'H', 'I', 'İ', 'J', 'K', 'L',
+  'M', 'N', 'O', 'Ö', 'P', 'R', 'S', 'Ş', 'T', 'U', 'Ü', 'V', 'Y', 'Z',
+];
+
+const CATEGORIES: CategoryDef[] = [
+  { key: 'isim', label: 'İsim', icon: '🧑', placeholder: 'Örn: Ahmet' },
+  { key: 'sehir', label: 'Şehir', icon: '🏙️', placeholder: 'Örn: Ankara' },
+  { key: 'hayvan', label: 'Hayvan', icon: '🐾', placeholder: 'Örn: Aslan' },
+  { key: 'bitki', label: 'Bitki', icon: '🌿', placeholder: 'Örn: Ayçiçeği' },
+  { key: 'esya', label: 'Eşya', icon: '🪑', placeholder: 'Örn: Ayna' },
+  { key: 'unlu', label: 'Ünlü', icon: '⭐', placeholder: 'Örn: Atatürk' },
+];
+
+const EMPTY_ANSWERS: Record<CategoryKey, string> = {
+  isim: '',
+  sehir: '',
+  hayvan: '',
+  bitki: '',
+  esya: '',
+  unlu: '',
+};
+
+const DEFAULT_STATE: IsimSehirState = {
+  phase: 'setup',
+  totalRounds: 5,
+  currentRound: 1,
+  roundDuration: 60,
+  currentLetter: 'A',
+  usedLetters: [],
+  spinStartedAt: 0,
+  roundEndsAt: 0,
+  hurryBy: null,
+  submissions: {},
+  roundResults: {},
+  roundTotals: {},
+  scores: {},
+  judgeMode: 'ai',
+  tiedPlayerIds: [],
+};
+
+function pickNextLetter(used: string[]): { letter: string; nextUsed: string[] } {
+  const available = TURKISH_LETTERS.filter((l) => !used.includes(l));
+  const pool = available.length > 0 ? available : TURKISH_LETTERS;
+  const letter = pool[Math.floor(Math.random() * pool.length)];
+  const nextUsed = available.length > 0 ? [...used, letter] : [letter];
+  return { letter, nextUsed };
+}
+
+function normalizeTr(text: string): string {
+  return text.trim().replace(/\s+/g, ' ').toLocaleLowerCase('tr-TR');
+}
+
+function startsWithLetterTr(text: string, letter: string): boolean {
+  const trimmed = text.trim();
+  if (!trimmed) return false;
+  return trimmed.charAt(0).toLocaleUpperCase('tr-TR') === letter.toLocaleUpperCase('tr-TR');
+}
+
+export function IsimSehir({
+  room,
+  uid,
+  isHost,
+  updateGameState,
+  patchGameState,
+  updateRoomStatus,
+}: GameComponentProps) {
+  const [roundMode, setRoundMode] = useState<'preset' | 'custom'>('preset');
+  const [selectedRounds, setSelectedRounds] = useState<number>(5);
+  const [customRoundsInput, setCustomRoundsInput] = useState<string>('8');
+  const [selectedDuration, setSelectedDuration] = useState<number>(60);
+  const [draft, setDraft] = useState<Record<CategoryKey, string>>({ ...EMPTY_ANSWERS });
+  const [displayLetter, setDisplayLetter] = useState<string>('A');
+  const [spinLanded, setSpinLanded] = useState<boolean>(false);
+  const [timeLeft, setTimeLeft] = useState<number>(60);
+  const [muted, setMutedState] = useState<boolean>(getMuted());
+
+  const rawState = room.gameState as Partial<IsimSehirState> | undefined;
+  const state: IsimSehirState = rawState?.phase
+    ? { ...DEFAULT_STATE, ...(rawState as IsimSehirState) }
+    : DEFAULT_STATE;
+
+  const players = Object.values(room.players || {}) as Array<{ uid: string; name: string }>;
+  const isTieBreaker = (state.tiedPlayerIds?.length || 0) > 0;
+  const activePlayers = isTieBreaker
+    ? players.filter((p) => state.tiedPlayerIds.includes(p.uid))
+    : players;
+  const amIActive = activePlayers.some((p) => p.uid === uid);
+  const hasSubmitted = Boolean(state.submissions?.[uid]);
+  const allSubmitted =
+    activePlayers.length > 0 &&
+    activePlayers.every((p) => state.submissions?.[p.uid] !== undefined);
+
+  const filledCount = CATEGORIES.filter((c) => draft[c.key].trim().length > 0).length;
+
+  // Güncel state ve taslak referansları (timer closure bayatlamasını önler)
+  const stateRef = useRef<IsimSehirState>(state);
+  stateRef.current = state;
+  const draftRef = useRef<Record<CategoryKey, string>>(draft);
+  draftRef.current = draft;
+  const activePlayersRef = useRef(activePlayers);
+  activePlayersRef.current = activePlayers;
+
+  const autoSubmitKeyRef = useRef<string>('');
+  const evalTriggeredKeyRef = useRef<string>('');
+  const lastTickSecRef = useRef<number>(60);
+  const prevPhaseRef = useRef<string>(state.phase);
+
+  function toggleMute() {
+    const next = !muted;
+    setMuted(next);
+    setMutedState(next);
+  }
+
+  // Yeni turda form taslağını temizle
+  useEffect(() => {
+    if (state.phase === 'spinning' || state.phase === 'setup') {
+      setDraft({ ...EMPTY_ANSWERS });
+    }
+  }, [state.currentRound, state.phase]);
+
+  // --- HARF ÇARKI ANİMASYONU & SESİ ---
+  useEffect(() => {
+    if (state.phase !== 'spinning') {
+      setSpinLanded(false);
+      return;
+    }
+
+    setSpinLanded(false);
+    const target = state.currentLetter;
+    // Hızlıdan yavaşa giden geçiş süreleri (~1.9 sn)
+    const delays = [45, 45, 50, 55, 60, 70, 80, 95, 110, 130, 155, 185, 220, 260, 310];
+    let step = 0;
+    let timerId: ReturnType<typeof setTimeout>;
+    let cancelled = false;
+
+    function runStep() {
+      if (cancelled) return;
+      if (step < delays.length) {
+        const randomChar =
+          TURKISH_LETTERS[Math.floor(Math.random() * TURKISH_LETTERS.length)];
+        setDisplayLetter(randomChar);
+        sound.spinTick();
+        const delay = delays[step];
+        step++;
+        timerId = setTimeout(runStep, delay);
+      } else {
+        setDisplayLetter(target);
+        setSpinLanded(true);
+        sound.spinStop();
+      }
+    }
+
+    runStep();
+
+    return () => {
+      cancelled = true;
+      clearTimeout(timerId);
+    };
+  }, [state.phase, state.currentLetter, state.spinStartedAt]);
+
+  // --- HOST: ÇARK BİTİNCE YAZMA FAZINA GEÇ ---
+  useEffect(() => {
+    if (!isHost || state.phase !== 'spinning') return;
+
+    const timer = setTimeout(() => {
+      const latest = stateRef.current;
+      if (latest.phase !== 'spinning') return;
+      updateGameState({
+        ...latest,
+        phase: 'writing',
+        roundEndsAt: Date.now() + latest.roundDuration * 1000,
+        hurryBy: null,
+        submissions: {},
+      });
+    }, 3100);
+
+    return () => clearTimeout(timer);
+  }, [isHost, state.phase, state.currentRound, state.spinStartedAt]);
+
+  // --- YAZMA SAYACI + OTOMATİK GÖNDERİM + HOST DEĞERLENDİRME TETİĞİ ---
+  useEffect(() => {
+    if (state.phase !== 'writing' || !state.roundEndsAt) {
+      return;
+    }
+
+    const roundKey = `r-${state.currentRound}`;
+    lastTickSecRef.current = state.roundDuration;
+    let bufferTimer: ReturnType<typeof setTimeout> | null = null;
+
+    const interval = setInterval(() => {
+      const latest = stateRef.current;
+      const remaining = Math.max(0, Math.ceil((latest.roundEndsAt - Date.now()) / 1000));
+      setTimeLeft(remaining);
+
+      if (remaining !== lastTickSecRef.current) {
+        lastTickSecRef.current = remaining;
+        if (remaining > 0 && remaining <= 5 && amIActive && !latest.submissions?.[uid]) {
+          sound.urgentTick();
+        }
+      }
+
+      if (remaining === 0) {
+        // Süre bitti: henüz göndermeyen aktif oyuncu elindekini otomatik yollasın
+        if (amIActive && !latest.submissions?.[uid] && autoSubmitKeyRef.current !== roundKey) {
+          autoSubmitKeyRef.current = roundKey;
+          patchGameState(`submissions.${uid}`, cleanDraft(draftRef.current));
+        }
+
+        // Host: son saniye paketlerinin Firestore'a inmesi için 1.5 sn tampon bekleyip kontrolü başlat
+        if (isHost && evalTriggeredKeyRef.current !== roundKey) {
+          evalTriggeredKeyRef.current = roundKey;
+          bufferTimer = setTimeout(() => {
+            handleEvaluateRound();
+          }, 1500);
+        }
+      }
+    }, 250);
+
+    return () => {
+      clearInterval(interval);
+      if (bufferTimer) clearTimeout(bufferTimer);
+    };
+  }, [state.phase, state.roundEndsAt, state.currentRound, isHost, amIActive, uid]);
+
+  // --- HOST: HERKES GÖNDERDİYSE SÜREYİ BEKLEMEDEN KONTROLE GEÇ ---
+  useEffect(() => {
+    if (!isHost || state.phase !== 'writing' || !allSubmitted) return;
+    const roundKey = `r-${state.currentRound}`;
+    if (evalTriggeredKeyRef.current === roundKey) return;
+    evalTriggeredKeyRef.current = roundKey;
+    handleEvaluateRound();
+  }, [isHost, state.phase, allSubmitted, state.currentRound]);
+
+  // --- FAZ SESLERİ ---
+  useEffect(() => {
+    const prev = prevPhaseRef.current;
+    prevPhaseRef.current = state.phase;
+
+    if (prev !== 'round_result' && state.phase === 'round_result') {
+      const myRoundPts = state.roundTotals?.[uid] || 0;
+      if (myRoundPts > 0) {
+        sound.correct();
+      } else {
+        sound.wrong();
+      }
+    }
+    if (prev !== 'finished' && state.phase === 'finished') {
+      sound.win();
+    }
+  }, [state.phase]);
+
+  function cleanDraft(raw: Record<CategoryKey, string>): Record<CategoryKey, string> {
+    const out = { ...EMPTY_ANSWERS };
+    CATEGORIES.forEach((c) => {
+      out[c.key] = (raw[c.key] || '').trim().slice(0, 40);
+    });
+    return out;
+  }
+
+  // Özel tur sayısı doğrulama
+  const parsedCustomRounds = parseInt(customRoundsInput, 10);
+  const activeTotalRounds = roundMode === 'custom' ? parsedCustomRounds : selectedRounds;
+  let customRoundError = '';
+  if (roundMode === 'custom') {
+    if (Number.isNaN(parsedCustomRounds)) {
+      customRoundError = 'Geçerli bir tur sayısı yaz.';
+    } else if (parsedCustomRounds < 1 || parsedCustomRounds > 28) {
+      customRoundError = 'Tur sayısı 1 ile 28 arasında olmalı.';
+    }
+  }
+
+  // 1. Host: Oyunu Başlat
+  async function handleStartGame(overrideRounds?: number, overrideDuration?: number) {
+    if (!isHost) return;
+    if (overrideRounds === undefined && customRoundError) return;
+
+    const rounds = overrideRounds ?? activeTotalRounds;
+    const duration = overrideDuration ?? selectedDuration;
+    const { letter, nextUsed } = pickNextLetter([]);
+
+    const initialScores: Record<string, number> = {};
+    players.forEach((p) => {
+      initialScores[p.uid] = 0;
+    });
+
+    autoSubmitKeyRef.current = '';
+    evalTriggeredKeyRef.current = '';
+
+    await updateGameState({
+      phase: 'spinning',
+      totalRounds: rounds,
+      currentRound: 1,
+      roundDuration: duration,
+      currentLetter: letter,
+      usedLetters: nextUsed,
+      spinStartedAt: Date.now(),
+      roundEndsAt: 0,
+      hurryBy: null,
+      submissions: {},
+      roundResults: {},
+      roundTotals: {},
+      scores: initialScores,
+      judgeMode: 'ai',
+      tiedPlayerIds: [],
+    });
+  }
+
+  // 2. Oyuncu: Cevapları Gönder (+ tüm alanlar doluysa kalan süreyi 10 sn'ye çek)
+  async function handleSubmitAnswers(e: React.FormEvent) {
+    e.preventDefault();
+    if (state.phase !== 'writing' || !amIActive || hasSubmitted) return;
+
+    sound.select();
+    const cleaned = cleanDraft(draft);
+    autoSubmitKeyRef.current = `r-${state.currentRound}`;
+
+    await patchGameState(`submissions.${uid}`, cleaned);
+
+    const allSixFilled = CATEGORIES.every((c) => cleaned[c.key].length > 0);
+    const remainingMs = state.roundEndsAt - Date.now();
+    if (allSixFilled && !state.hurryBy && remainingMs > 10500) {
+      const myName = players.find((p) => p.uid === uid)?.name || 'Oyuncu';
+      await patchGameState('hurryBy', myName);
+      await patchGameState('roundEndsAt', Date.now() + 10000);
+    }
+  }
+
+  // 3. Host: Tüm Cevapları AI Hakemle Kontrol Et ve Alan Bazlı Puanla (10 / 5 / 0)
+  async function handleEvaluateRound() {
+    if (!isHost) return;
+    const latest = stateRef.current;
+    if (latest.phase !== 'writing') return;
+
+    await updateGameState({
+      ...latest,
+      phase: 'evaluating',
+    });
+
+    const letter = latest.currentLetter;
+    const participants = activePlayersRef.current;
+
+    type Preliminary = {
+      id: string;
+      uid: string;
+      cat: CategoryKey;
+      answer: string;
+      preValid: boolean;
+      reason: string;
+      normalizedKey: string;
+    };
+
+    const prelimList: Preliminary[] = [];
+    const toVerify: Array<{ id: string; category: string; answer: string }> = [];
+
+    participants.forEach((p) => {
+      const sub = latest.submissions?.[p.uid] || EMPTY_ANSWERS;
+      CATEGORIES.forEach((c) => {
+        const answer = (sub[c.key] || '').trim();
+        const id = `${p.uid}__${c.key}`;
+
+        if (!answer) {
+          prelimList.push({
+            id,
+            uid: p.uid,
+            cat: c.key,
+            answer: '',
+            preValid: false,
+            reason: 'Boş bırakıldı',
+            normalizedKey: '',
+          });
+        } else if (!startsWithLetterTr(answer, letter)) {
+          prelimList.push({
+            id,
+            uid: p.uid,
+            cat: c.key,
+            answer,
+            preValid: false,
+            reason: `'${letter}' ile başlamıyor`,
+            normalizedKey: '',
+          });
+        } else {
+          prelimList.push({
+            id,
+            uid: p.uid,
+            cat: c.key,
+            answer,
+            preValid: true,
+            reason: 'Geçerli',
+            normalizedKey: normalizeTr(answer),
+          });
+          toVerify.push({ id, category: c.label, answer });
+        }
+      });
+    });
+
+    let judgeMode: 'ai' | 'fallback' = 'ai';
+    const aiMap = new Map<string, { valid: boolean; normalizedKey: string; reason: string }>();
+
+    if (toVerify.length > 0) {
+      try {
+        const res = await fetch('/api/evaluate-isim-sehir', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ letter, entries: toVerify }),
+        });
+
+        if (!res.ok) throw new Error('Judge HTTP error');
+        const data = (await res.json()) as {
+          results?: Array<{
+            id: string;
+            valid: boolean;
+            normalizedKey?: string;
+            reason?: string;
+          }>;
+        };
+
+        if (!Array.isArray(data.results)) throw new Error('Invalid judge payload');
+        data.results.forEach((r) => {
+          aiMap.set(r.id, {
+            valid: Boolean(r.valid),
+            normalizedKey: r.normalizedKey ? normalizeTr(r.normalizedKey) : '',
+            reason: r.reason || (r.valid ? 'Geçerli' : 'Geçersiz'),
+          });
+        });
+      } catch {
+        judgeMode = 'fallback';
+      }
+    }
+
+    // Son geçerlilik ve normalizedKey eşleştirmesi
+    const judged = prelimList.map((item) => {
+      if (!item.preValid) {
+        return { ...item, valid: false };
+      }
+      const aiVerdict = aiMap.get(item.id);
+      if (aiVerdict) {
+        return {
+          ...item,
+          valid: aiVerdict.valid,
+          normalizedKey: aiVerdict.normalizedKey || item.normalizedKey,
+          reason: aiVerdict.reason,
+        };
+      }
+      return {
+        ...item,
+        valid: true,
+        reason: judgeMode === 'fallback' ? 'Harf doğrulandı' : 'Geçerli',
+      };
+    });
+
+    // Kategori bazlı aynı cevap sayımı
+    const keyCountsByCat: Record<CategoryKey, Record<string, number>> = {
+      isim: {},
+      sehir: {},
+      hayvan: {},
+      bitki: {},
+      esya: {},
+      unlu: {},
+    };
+
+    judged.forEach((item) => {
+      if (item.valid && item.normalizedKey) {
+        const bucket = keyCountsByCat[item.cat];
+        bucket[item.normalizedKey] = (bucket[item.normalizedKey] || 0) + 1;
+      }
+    });
+
+    // Alan bazlı puanlama: benzersiz 10, aynı cevap 5, geçersiz 0
+    const roundResults: Record<string, Record<CategoryKey, CellResult>> = {};
+    const roundTotals: Record<string, number> = {};
+    const nextScores: Record<string, number> = { ...latest.scores };
+
+    participants.forEach((p) => {
+      roundResults[p.uid] = {} as Record<CategoryKey, CellResult>;
+      roundTotals[p.uid] = 0;
+    });
+
+    judged.forEach((item) => {
+      const dupCount =
+        item.valid && item.normalizedKey
+          ? keyCountsByCat[item.cat][item.normalizedKey] || 0
+          : 0;
+      const isDuplicate = item.valid && dupCount > 1;
+      const points: 0 | 5 | 10 = !item.valid ? 0 : isDuplicate ? 5 : 10;
+
+      roundResults[item.uid][item.cat] = {
+        answer: item.answer,
+        valid: item.valid,
+        points,
+        reason: isDuplicate ? 'Aynı cevap (yarı puan)' : item.reason,
+        isDuplicate,
+      };
+      roundTotals[item.uid] = (roundTotals[item.uid] || 0) + points;
+    });
+
+    participants.forEach((p) => {
+      nextScores[p.uid] = (nextScores[p.uid] || 0) + (roundTotals[p.uid] || 0);
+    });
+
+    await updateGameState({
+      ...latest,
+      phase: 'round_result',
+      roundResults,
+      roundTotals,
+      scores: nextScores,
+      judgeMode,
+    });
+  }
+
+  // 4. Host: Sonraki Tur, Uzatma veya Oyun Sonu
+  async function handleNextRound() {
+    if (!isHost) return;
+
+    if (state.currentRound >= state.totalRounds) {
+      const maxScore = Math.max(...activePlayers.map((p) => state.scores?.[p.uid] || 0));
+      const leaders = activePlayers.filter((p) => (state.scores?.[p.uid] || 0) === maxScore);
+
+      if (leaders.length > 1) {
+        sound.tieBreaker();
+        const { letter, nextUsed } = pickNextLetter(state.usedLetters || []);
+        autoSubmitKeyRef.current = '';
+        evalTriggeredKeyRef.current = '';
+
+        await updateGameState({
+          ...state,
+          phase: 'spinning',
+          currentRound: state.currentRound + 1,
+          currentLetter: letter,
+          usedLetters: nextUsed,
+          spinStartedAt: Date.now(),
+          roundEndsAt: 0,
+          hurryBy: null,
+          submissions: {},
+          roundResults: {},
+          roundTotals: {},
+          tiedPlayerIds: leaders.map((l) => l.uid),
+        });
+        return;
+      }
+
+      await updateGameState({
+        ...state,
+        phase: 'finished',
+      });
+      return;
+    }
+
+    const { letter, nextUsed } = pickNextLetter(state.usedLetters || []);
+    autoSubmitKeyRef.current = '';
+    evalTriggeredKeyRef.current = '';
+
+    await updateGameState({
+      ...state,
+      phase: 'spinning',
+      currentRound: state.currentRound + 1,
+      currentLetter: letter,
+      usedLetters: nextUsed,
+      spinStartedAt: Date.now(),
+      roundEndsAt: 0,
+      hurryBy: null,
+      submissions: {},
+      roundResults: {},
+      roundTotals: {},
+      tiedPlayerIds: [],
+    });
+  }
+
+  const sortedPlayers = [...players].sort(
+    (a, b) => (state.scores?.[b.uid] || 0) - (state.scores?.[a.uid] || 0)
+  );
+
+  const TopStatusBar = (
+    <div className="flex items-center justify-between pb-3.5 mb-5 border-b border-zinc-200 dark:border-zinc-800/90">
+      <div className="flex items-center gap-2">
+        <span className="px-3 py-1 rounded-full bg-amber-100 dark:bg-amber-500/20 border border-amber-300 dark:border-amber-400/35 text-amber-900 dark:text-amber-200 font-extrabold text-sm">
+          {state.scores?.[uid] || 0} pts
+        </span>
+        <span className="px-2.5 py-1 rounded-full bg-zinc-100 dark:bg-[#27272a] border border-zinc-300 dark:border-zinc-700 text-zinc-800 dark:text-zinc-200 font-bold text-xs">
+          {isTieBreaker ? '🔥 Uzatma' : `Tur ${state.currentRound} / ${state.totalRounds}`}
+        </span>
+      </div>
+      <button
+        onClick={toggleMute}
+        className="text-xs font-bold px-3.5 py-1.5 rounded-full bg-zinc-100 dark:bg-[#27272a] hover:bg-zinc-200 dark:hover:bg-zinc-700 border border-zinc-300 dark:border-zinc-700/80 text-zinc-800 dark:text-zinc-200 transition"
+      >
+        {muted ? '🔇 Ses Kapalı' : '🔊 Ses Açık'}
+      </button>
+    </div>
+  );
+
+  // --- EKRAN 1: KURULUM ---
+  if (state.phase === 'setup') {
+    return (
+      <div className="space-y-5 animate-fade-in-up">
+        <div className="flex justify-between items-center">
+          <div>
+            <span className="text-[11px] font-extrabold uppercase tracking-wider text-amber-700 dark:text-amber-400">
+              AI Hakemli Klasik Kelime Yarışı
+            </span>
+            <h2 className="text-2xl font-black text-zinc-900 dark:text-white">
+              📝 İsim Şehir
+            </h2>
+          </div>
+          <button
+            onClick={toggleMute}
+            className="text-xs font-bold px-3.5 py-1.5 rounded-full bg-zinc-100 dark:bg-[#27272a] hover:bg-zinc-200 dark:hover:bg-zinc-700 border border-zinc-300 dark:border-zinc-700 text-zinc-800 dark:text-zinc-200"
+          >
+            {muted ? '🔇' : '🔊'}
+          </button>
+        </div>
+
+        {isHost ? (
+          <div className="space-y-5">
+            <p className="text-zinc-700 dark:text-zinc-300 text-sm font-medium">
+              Her turda çarktan <b>Ğ hariç</b> bir Türkçe harf gelir. 6 alanı en hızlı ve özgün şekilde doldur! Benzersiz doğru cevap <b>+10</b>, aynı doğru cevap <b>+5</b> puan getirir.
+            </p>
+
+            {/* TUR SAYISI */}
+            <div className="space-y-2.5">
+              <label className="block text-xs font-bold text-zinc-600 dark:text-zinc-400 uppercase tracking-wider">
+                Tur Sayısı
+              </label>
+              <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5">
+                {[5, 10, 15].map((rnd) => {
+                  const active = roundMode === 'preset' && selectedRounds === rnd;
+                  return (
+                    <button
+                      key={rnd}
+                      type="button"
+                      onClick={() => {
+                        setRoundMode('preset');
+                        setSelectedRounds(rnd);
+                        sound.select();
+                      }}
+                      className={`py-2.5 rounded-full font-extrabold text-sm border transition bento-press ${
+                        active
+                          ? 'bg-amber-500 border-amber-600 text-zinc-950 shadow-[0_3px_0_#9a3412]'
+                          : 'bg-zinc-100 dark:bg-[#27272a] border-zinc-300 dark:border-zinc-700 text-zinc-800 dark:text-zinc-300 hover:border-zinc-400'
+                      }`}
+                    >
+                      {rnd} Tur
+                    </button>
+                  );
+                })}
+                <button
+                  type="button"
+                  onClick={() => {
+                    setRoundMode('custom');
+                    sound.select();
+                  }}
+                  className={`py-2.5 rounded-full font-extrabold text-sm border transition bento-press ${
+                    roundMode === 'custom'
+                      ? 'bg-amber-500 border-amber-600 text-zinc-950 shadow-[0_3px_0_#9a3412]'
+                      : 'bg-zinc-100 dark:bg-[#27272a] border-zinc-300 dark:border-zinc-700 text-zinc-800 dark:text-zinc-300 hover:border-zinc-400'
+                  }`}
+                >
+                  ✏️ Özel
+                </button>
+              </div>
+
+              {roundMode === 'custom' && (
+                <div className="p-3.5 rounded-2xl bg-zinc-100 dark:bg-[#27272a]/70 border border-zinc-300 dark:border-zinc-700 space-y-2 animate-fade-in-up">
+                  <div className="flex items-center gap-3">
+                    <label className="text-xs font-bold text-zinc-700 dark:text-zinc-300 whitespace-nowrap">
+                      Tur Sayısı (1–28):
+                    </label>
+                    <input
+                      type="number"
+                      min={1}
+                      max={28}
+                      value={customRoundsInput}
+                      onChange={(e) => setCustomRoundsInput(e.target.value)}
+                      className="w-24 p-2 rounded-xl bg-white dark:bg-zinc-900 border border-zinc-300 dark:border-zinc-700 text-center font-mono font-black text-zinc-900 dark:text-white focus:outline-none focus:border-amber-500"
+                    />
+                  </div>
+                  {customRoundError && (
+                    <p className="text-xs font-bold text-rose-600 dark:text-rose-400">
+                      ⚠️ {customRoundError}
+                    </p>
+                  )}
+                </div>
+              )}
+            </div>
+
+            {/* TUR SÜRESİ */}
+            <div className="space-y-2">
+              <label className="block text-xs font-bold text-zinc-600 dark:text-zinc-400 uppercase tracking-wider">
+                Tur Süresi
+              </label>
+              <div className="grid grid-cols-3 gap-2.5">
+                {[45, 60, 90].map((sec) => (
+                  <button
+                    key={sec}
+                    type="button"
+                    onClick={() => {
+                      setSelectedDuration(sec);
+                      sound.select();
+                    }}
+                    className={`py-2.5 rounded-full font-extrabold text-sm border transition bento-press ${
+                      selectedDuration === sec
+                        ? 'bg-amber-500 border-amber-600 text-zinc-950 shadow-[0_3px_0_#9a3412]'
+                        : 'bg-zinc-100 dark:bg-[#27272a] border-zinc-300 dark:border-zinc-700 text-zinc-800 dark:text-zinc-300 hover:border-zinc-400'
+                    }`}
+                  >
+                    ⏱ {sec} sn
+                  </button>
+                ))}
+              </div>
+            </div>
+
+            <button
+              onClick={() => handleStartGame()}
+              disabled={Boolean(customRoundError)}
+              className="w-full py-3.5 rounded-full bg-amber-500 hover:bg-amber-400 disabled:opacity-40 disabled:cursor-not-allowed font-extrabold text-zinc-950 shadow-[0_4px_0_#9a3412] bento-press transition"
+            >
+              Harf Çarkını Çevir ve Başla →
+            </button>
+          </div>
+        ) : (
+          <div className="py-10 text-center space-y-2.5 bg-zinc-100 dark:bg-[#27272a]/50 rounded-3xl border border-zinc-200 dark:border-zinc-800">
+            <div className="text-3xl animate-bounce">📝</div>
+            <p className="text-zinc-800 dark:text-zinc-300 font-semibold">
+              Oda kurucusu tur sayısını ve süreyi seçiyor...
+            </p>
+          </div>
+        )}
+      </div>
+    );
+  }
+
+  // --- EKRAN 2: HARF ÇARKI ANİMASYONU ---
+  if (state.phase === 'spinning') {
+    return (
+      <div className="space-y-6 py-6 text-center animate-fade-in-up">
+        {TopStatusBar}
+
+        <div className="space-y-2">
+          <span className="text-xs font-extrabold uppercase tracking-widest text-amber-700 dark:text-amber-400">
+            {isTieBreaker
+              ? '🔥 Uzatma Turu Harfi Seçiliyor'
+              : `Tur ${state.currentRound} / ${state.totalRounds} — Harf Çarkı`}
+          </span>
+          <h3 className="text-xl font-black text-zinc-900 dark:text-white">
+            {spinLanded ? 'Hazır Ol, Başlıyoruz!' : 'Harf Seçiliyor...'}
+          </h3>
+        </div>
+
+        <div className="flex justify-center">
+          <div
+            className={`w-36 h-36 rounded-3xl border-4 flex items-center justify-center text-7xl font-black transition-all duration-200 select-none ${
+              spinLanded
+                ? 'bg-amber-400 border-amber-600 text-zinc-950 scale-110 shadow-[0_0_40px_rgba(245,158,11,0.55)]'
+                : 'bg-zinc-100 dark:bg-[#27272a] border-amber-500/60 text-amber-600 dark:text-amber-300 scale-95'
+            }`}
+          >
+            {displayLetter}
+          </div>
+        </div>
+
+        <p className="text-xs font-semibold text-zinc-500 dark:text-zinc-400">
+          {spinLanded
+            ? `"${state.currentLetter}" harfiyle 6 alanı dolduracaksın!`
+            : 'Türkçe harfler dönüyor (Ğ hariç)...'}
+        </p>
+      </div>
+    );
+  }
+
+  // --- EKRAN 3: YAZMA FAZI ---
+  if (state.phase === 'writing') {
+    const progressPct = Math.min(100, (timeLeft / state.roundDuration) * 100);
+
+    return (
+      <div className="space-y-5 animate-fade-in-up">
+        {TopStatusBar}
+
+        {state.hurryBy && (
+          <div className="p-3 rounded-2xl bg-rose-100 dark:bg-rose-500/15 border border-rose-400/70 text-rose-900 dark:text-rose-200 text-xs sm:text-sm font-extrabold animate-pop-in">
+            ⚡ {state.hurryBy} tüm alanları bitirdi — son saniyeler!
+          </div>
+        )}
+
+        {/* HARF + SAYAÇ BAŞLIĞI */}
+        <div className="flex items-center justify-between gap-4 p-4 rounded-3xl bg-amber-100 dark:bg-amber-500/15 border border-amber-300 dark:border-amber-500/40">
+          <div className="flex items-center gap-3.5">
+            <div className="w-14 h-14 rounded-2xl bg-amber-500 text-zinc-950 flex items-center justify-center text-3xl font-black shadow-[0_3px_0_#9a3412]">
+              {state.currentLetter}
+            </div>
+            <div>
+              <div className="text-[11px] font-extrabold uppercase tracking-wider text-amber-900 dark:text-amber-300">
+                Bu Turun Harfi
+              </div>
+              <div className="text-sm font-bold text-zinc-800 dark:text-zinc-200">
+                "{state.currentLetter}" ile başlayan kelimeler yaz ({filledCount}/6)
+              </div>
+            </div>
+          </div>
+
+          <span
+            className={`font-mono font-black text-base px-3.5 py-1.5 rounded-full border ${
+              timeLeft <= 10
+                ? 'bg-rose-100 dark:bg-rose-500/25 text-rose-700 dark:text-rose-200 border-rose-400 animate-pulse'
+                : 'bg-white dark:bg-zinc-900 text-zinc-900 dark:text-white border-amber-300 dark:border-zinc-700'
+            }`}
+          >
+            ⏱ {timeLeft}s
+          </span>
+        </div>
+
+        <div className="w-full h-2.5 bg-zinc-200 dark:bg-[#27272a] rounded-full overflow-hidden p-0.5">
+          <div
+            className={`h-full rounded-full transition-all duration-300 ease-linear ${
+              timeLeft <= 10 ? 'bg-rose-500' : 'bg-gradient-to-r from-amber-500 to-orange-500'
+            }`}
+            style={{ width: `${progressPct}%` }}
+          />
+        </div>
+
+        {/* 6 KATEGORİ FORMU */}
+        {amIActive ? (
+          <form onSubmit={handleSubmitAnswers} className="space-y-4">
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+              {CATEGORIES.map((cat) => {
+                const val = draft[cat.key];
+                const wrongStart = val.trim().length > 0 && !startsWithLetterTr(val, state.currentLetter);
+
+                return (
+                  <div key={cat.key} className="space-y-1">
+                    <label className="flex items-center justify-between text-xs font-extrabold text-zinc-700 dark:text-zinc-300 px-1">
+                      <span>
+                        {cat.icon} {cat.label}
+                      </span>
+                      {wrongStart && (
+                        <span className="text-[10px] text-rose-600 dark:text-rose-400">
+                          "{state.currentLetter}" ile başlamalı!
+                        </span>
+                      )}
+                    </label>
+                    <input
+                      type="text"
+                      maxLength={40}
+                      disabled={hasSubmitted}
+                      value={val}
+                      onChange={(e) =>
+                        setDraft((prev) => ({ ...prev, [cat.key]: e.target.value }))
+                      }
+                      placeholder={`${state.currentLetter}... (${cat.label})`}
+                      className={`w-full px-4 py-3 rounded-2xl border text-sm font-bold text-zinc-900 dark:text-white placeholder-zinc-400 focus:outline-none transition disabled:opacity-55 ${
+                        wrongStart
+                          ? 'bg-rose-50 dark:bg-rose-500/10 border-rose-400 focus:border-rose-500'
+                          : 'bg-zinc-100 dark:bg-[#27272a] border-zinc-300 dark:border-zinc-700 focus:border-amber-500'
+                      }`}
+                    />
+                  </div>
+                );
+              })}
+            </div>
+
+            {hasSubmitted ? (
+              <div className="p-4 rounded-2xl bg-emerald-100 dark:bg-emerald-500/15 border border-emerald-400/60 text-emerald-900 dark:text-emerald-200 text-center text-sm font-extrabold">
+                ✓ Cevapların gönderildi! Diğer oyuncular bekleniyor...
+              </div>
+            ) : (
+              <button
+                type="submit"
+                className="w-full py-3.5 rounded-full bg-amber-500 hover:bg-amber-400 text-zinc-950 font-extrabold text-sm shadow-[0_4px_0_#9a3412] bento-press transition"
+              >
+                {filledCount === 6
+                  ? '⚡ Bitirdim! Gönder & Süreyi 10sn’ye Çek'
+                  : `Cevapları Gönder (${filledCount}/6 dolu)`}
+              </button>
+            )}
+          </form>
+        ) : (
+          <div className="py-8 text-center space-y-2 bg-zinc-100 dark:bg-[#27272a]/50 rounded-3xl border border-zinc-200 dark:border-zinc-800">
+            <div className="text-3xl">🍿</div>
+            <p className="text-sm font-bold text-zinc-700 dark:text-zinc-300">
+              Uzatma turunu izliyorsun — liderler kelimelerini yazıyor...
+            </p>
+          </div>
+        )}
+
+        {/* KİMLER GÖNDERDİ */}
+        <div className="pt-2 border-t border-zinc-200 dark:border-zinc-800/90 flex flex-wrap gap-2">
+          {activePlayers.map((p) => {
+            const done = Boolean(state.submissions?.[p.uid]);
+            return (
+              <span
+                key={p.uid}
+                className={`text-xs font-bold px-3 py-1 rounded-full border ${
+                  done
+                    ? 'bg-emerald-100 dark:bg-emerald-500/15 border-emerald-400 text-emerald-800 dark:text-emerald-300'
+                    : 'bg-zinc-100 dark:bg-[#27272a] border-zinc-300 dark:border-zinc-700 text-zinc-600 dark:text-zinc-400'
+                }`}
+              >
+                {done ? '✓' : '✍️'} {p.name}
+              </span>
+            );
+          })}
+        </div>
+      </div>
+    );
+  }
+
+  // --- EKRAN 4: AI HAKEM KONTROL EDİYOR ---
+  if (state.phase === 'evaluating') {
+    return (
+      <div className="py-12 text-center space-y-4 animate-fade-in-up">
+        {TopStatusBar}
+        <div className="text-5xl animate-bounce">🤖</div>
+        <h3 className="text-xl font-black text-zinc-900 dark:text-white">
+          AI Hakem Cevapları Kontrol Ediyor...
+        </h3>
+        <p className="text-sm font-medium text-zinc-600 dark:text-zinc-400">
+          "{state.currentLetter}" harfine uygunluk, doğruluk ve aynı cevaplar hesaplanıyor.
+        </p>
+      </div>
+    );
+  }
+
+  // --- EKRAN 5: TUR SONUCU TABLOSU ---
+  if (state.phase === 'round_result') {
+    return (
+      <div className="space-y-5 animate-pop-in">
+        {TopStatusBar}
+
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div>
+            <h3 className="text-xl font-black text-zinc-900 dark:text-white">
+              "{state.currentLetter}" Harfi Sonuçları
+            </h3>
+            <p className="text-xs font-semibold text-zinc-600 dark:text-zinc-400">
+              Benzersiz doğru: +10 • Aynı cevap: +5 • Geçersiz: 0
+              {state.judgeMode === 'fallback' ? ' (Yedek harf kontrolü)' : ' (AI Hakem)'}
+            </p>
+          </div>
+        </div>
+
+        {/* ALAN BAZLI KARŞILAŞTIRMA TABLOSU */}
+        <div className="overflow-x-auto rounded-2xl border border-zinc-200 dark:border-zinc-800">
+          <table className="w-full text-left border-collapse text-xs">
+            <thead>
+              <tr className="bg-zinc-100 dark:bg-[#27272a] border-b border-zinc-200 dark:border-zinc-700">
+                <th className="p-3 font-extrabold text-zinc-700 dark:text-zinc-300">Oyuncu</th>
+                {CATEGORIES.map((c) => (
+                  <th key={c.key} className="p-3 font-extrabold text-zinc-700 dark:text-zinc-300">
+                    {c.icon} {c.label}
+                  </th>
+                ))}
+                <th className="p-3 font-extrabold text-right text-amber-800 dark:text-amber-300">
+                  Tur
+                </th>
+              </tr>
+            </thead>
+            <tbody className="divide-y divide-zinc-200 dark:divide-zinc-800">
+              {activePlayers.map((p) => {
+                const row = state.roundResults?.[p.uid];
+                return (
+                  <tr key={p.uid} className="bg-white dark:bg-zinc-900/50">
+                    <td className="p-3 font-extrabold text-zinc-900 dark:text-white whitespace-nowrap">
+                      {p.name}
+                    </td>
+                    {CATEGORIES.map((c) => {
+                      const cell = row?.[c.key];
+                      const badgeClass =
+                        cell?.points === 10
+                          ? 'bg-emerald-100 dark:bg-emerald-500/20 text-emerald-800 dark:text-emerald-300'
+                          : cell?.points === 5
+                          ? 'bg-amber-100 dark:bg-amber-500/20 text-amber-800 dark:text-amber-300'
+                          : 'bg-rose-100 dark:bg-rose-500/20 text-rose-700 dark:text-rose-300';
+
+                      return (
+                        <td key={c.key} className="p-3 align-top min-w-[115px]">
+                          <div className="font-bold text-zinc-900 dark:text-zinc-100">
+                            {cell?.answer || '—'}
+                          </div>
+                          <div className="mt-1 flex items-center gap-1.5 flex-wrap">
+                            <span className={`px-1.5 py-0.5 rounded font-black text-[10px] ${badgeClass}`}>
+                              +{cell?.points ?? 0}
+                            </span>
+                            {cell && cell.points < 10 && (
+                              <span className="text-[10px] text-zinc-500 dark:text-zinc-400">
+                                {cell.reason}
+                              </span>
+                            )}
+                          </div>
+                        </td>
+                      );
+                    })}
+                    <td className="p-3 text-right font-mono font-black text-amber-700 dark:text-amber-300 whitespace-nowrap">
+                      +{state.roundTotals?.[p.uid] || 0}
+                    </td>
+                  </tr>
+                );
+              })}
+            </tbody>
+          </table>
+        </div>
+
+        {/* TOPLAM PUAN ŞERİDİ */}
+        <div className="p-3.5 rounded-2xl bg-zinc-100 dark:bg-[#09090b]/70 border border-zinc-200 dark:border-zinc-800 flex flex-wrap gap-2">
+          {sortedPlayers.map((p, idx) => (
+            <div
+              key={p.uid}
+              className="px-3 py-1.5 rounded-full bg-white dark:bg-[#27272a] border border-zinc-300 dark:border-zinc-700 text-xs flex items-center gap-2"
+            >
+              <span className="text-zinc-500 font-bold">#{idx + 1}</span>
+              <span className="font-bold text-zinc-900 dark:text-white">{p.name}</span>
+              <span className="font-mono font-black text-amber-700 dark:text-amber-300">
+                {state.scores?.[p.uid] || 0}
+              </span>
+            </div>
+          ))}
+        </div>
+
+        <div className="flex justify-end">
+          {isHost ? (
+            <button
+              onClick={handleNextRound}
+              className="px-6 py-2.5 rounded-full bg-amber-500 hover:bg-amber-400 text-zinc-950 font-extrabold text-sm shadow-[0_4px_0_#9a3412] bento-press transition"
+            >
+              {state.currentRound >= state.totalRounds ? 'Sonuçları Kontrol Et →' : 'Sonraki Harf →'}
+            </button>
+          ) : (
+            <p className="text-xs text-zinc-600 dark:text-zinc-400">
+              Oda kurucusunun sonraki tura geçmesi bekleniyor...
+            </p>
+          )}
+        </div>
+      </div>
+    );
+  }
+
+  // --- EKRAN 6: OYUN SONU ---
+  return (
+    <div className="space-y-6 text-center animate-pop-in">
+      <div className="space-y-1.5">
+        <div className="text-5xl">🏆</div>
+        <h2 className="text-2xl font-black text-zinc-900 dark:text-white">Oyun Bitti!</h2>
+        <p className="text-zinc-600 dark:text-zinc-400 text-sm font-medium">
+          📝 İsim Şehir ({state.totalRounds} Tur)
+        </p>
+      </div>
+
+      <div className="space-y-2.5 text-left">
+        {sortedPlayers.map((p, idx) => (
+          <div
+            key={p.uid}
+            className={`flex justify-between items-center p-4 rounded-2xl border ${
+              idx === 0
+                ? 'bg-amber-100 dark:bg-amber-500/15 border-amber-400 dark:border-amber-400/40'
+                : 'bg-zinc-100 dark:bg-[#27272a] border-zinc-300 dark:border-zinc-700/80'
+            }`}
+          >
+            <span className="font-bold text-zinc-900 dark:text-white">
+              {idx === 0 ? '🥇 ' : idx === 1 ? '🥈 ' : idx === 2 ? '🥉 ' : `${idx + 1}. `}
+              {p.name}
+            </span>
+            <span className="font-extrabold text-amber-700 dark:text-amber-300">
+              {state.scores?.[p.uid] || 0} puan
+            </span>
+          </div>
+        ))}
+      </div>
+
+      {isHost ? (
+        <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 pt-2">
+          <button
+            onClick={() => handleStartGame(state.totalRounds, state.roundDuration)}
+            className="py-3 px-4 rounded-full bg-emerald-500 hover:bg-emerald-400 text-zinc-950 font-extrabold text-xs shadow-[0_4px_0_#065f46] bento-press transition"
+          >
+            Tekrar Oyna
+          </button>
+          <button
+            onClick={() => updateGameState(DEFAULT_STATE as unknown as Record<string, unknown>)}
+            className="py-3 px-4 rounded-full bg-amber-500 hover:bg-amber-400 text-zinc-950 font-extrabold text-xs shadow-[0_4px_0_#9a3412] bento-press transition"
+          >
+            Ayarları Değiştir
+          </button>
+          <button
+            onClick={() => updateRoomStatus('LOBBY')}
+            className="py-3 px-4 rounded-full bg-zinc-200 dark:bg-zinc-700 hover:bg-zinc-300 dark:hover:bg-zinc-600 text-zinc-900 dark:text-white font-extrabold text-xs shadow-[0_4px_0_#a1a1aa] dark:shadow-[0_4px_0_#27272a] bento-press transition"
+          >
+            Lobiye Dön
+          </button>
+        </div>
+      ) : (
+        <p className="text-xs text-zinc-600 dark:text-zinc-400">
+          Oda kurucusunun yeni hamlesi bekleniyor...
+        </p>
+      )}
+    </div>
+  );
+}
