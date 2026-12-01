@@ -9,6 +9,13 @@ import {
 import { getMuted, setMuted, sound } from '../../core/sound';
 import type { GameComponentProps } from '../../core/types';
 
+interface RawQuizQuestion {
+  question: string;
+  correctAnswer: string;
+  wrongAnswers: string[];
+  explanation: string;
+}
+
 interface QuizQuestion {
   question: string;
   options: string[];
@@ -33,6 +40,13 @@ interface QuizState {
 const QUESTION_DURATION = 20;
 const OPTION_LETTERS = ['A', 'B', 'C', 'D'];
 
+const FACTUAL_QUIZ_RULES = `KESİN DOĞRULUK KURALLARI:
+1. SADECE %100 kesin, ansiklopedik ve tartışmasız olarak doğru olan gerçek bilgilerle soru üret. Asla uydurma, tahmini veya emin olmadığın bilgi yazma.
+2. "correctAnswer" alanına KESİNLİKLE doğru cevabı yaz.
+3. "wrongAnswers" dizisine birbirinden ve doğru cevaptan tamamen farklı, kesinlikle YANLIŞ ama mantıklı 3 çeldirici yaz.
+4. "explanation" alanındaki açıklama mutlaka "correctAnswer" değerini doğrulamalı ve onunla birebir tutarlı olmalıdır.
+5. Şık indeks numarası (correctIndex) YAZMA; şıkları sistem kendisi karıştıracaktır.`;
+
 const DEFAULT_STATE: QuizState = {
   phase: 'setup',
   topic: '',
@@ -46,58 +60,87 @@ const DEFAULT_STATE: QuizState = {
   tiedPlayerIds: [],
 };
 
+function normalizeOption(text: string): string {
+  return text.trim().replace(/\s+/g, ' ').toLocaleLowerCase('tr-TR');
+}
+
 /**
- * Her sorunun 4 şıkkını Fisher-Yates ile karıştırır, doğru indeksi günceller
- * ve arka arkaya iki sorunun doğru şıkkının aynı harfe (özellikle A'ya) denk gelmesini engeller.
+ * AI'dan gelen { correctAnswer, wrongAnswers } yapısını güvenli şekilde 4 şıklı
+ * QuizQuestion formatına çevirir, Fisher-Yates ile karıştırır ve arka arkaya
+ * iki sorunun doğru şıkkının aynı harfe gelmesini engeller.
  */
-function shuffleQuizQuestions(
-  questions: QuizQuestion[],
+function buildShuffledQuizQuestions(
+  rawQuestions: RawQuizQuestion[],
   initialPrevCorrectIndex?: number
 ): QuizQuestion[] {
   let prevCorrectIndex = initialPrevCorrectIndex;
+  const result: QuizQuestion[] = [];
 
-  return questions
-    .filter(
-      (q) =>
-        q &&
-        typeof q.question === 'string' &&
-        Array.isArray(q.options) &&
-        q.options.length === 4 &&
-        typeof q.correctIndex === 'number' &&
-        q.correctIndex >= 0 &&
-        q.correctIndex < 4
-    )
-    .map((q) => {
-      const tagged = q.options.map((text, idx) => ({
-        text,
-        isCorrect: idx === q.correctIndex,
-      }));
+  for (const raw of rawQuestions) {
+    if (
+      !raw ||
+      typeof raw.question !== 'string' ||
+      typeof raw.correctAnswer !== 'string' ||
+      !Array.isArray(raw.wrongAnswers)
+    ) {
+      continue;
+    }
 
-      for (let i = tagged.length - 1; i > 0; i--) {
-        const j = Math.floor(Math.random() * (i + 1));
-        [tagged[i], tagged[j]] = [tagged[j], tagged[i]];
+    const question = raw.question.trim();
+    const correctText = raw.correctAnswer.trim();
+    if (!question || !correctText) continue;
+
+    const seen = new Set<string>([normalizeOption(correctText)]);
+    const uniqueWrongs: string[] = [];
+
+    for (const w of raw.wrongAnswers) {
+      if (typeof w !== 'string') continue;
+      const trimmed = w.trim();
+      const norm = normalizeOption(trimmed);
+      if (trimmed && !seen.has(norm)) {
+        seen.add(norm);
+        uniqueWrongs.push(trimmed);
       }
+      if (uniqueWrongs.length === 3) break;
+    }
 
-      let newCorrectIndex = tagged.findIndex((item) => item.isCorrect);
+    if (uniqueWrongs.length < 3) continue;
 
-      if (prevCorrectIndex !== undefined && newCorrectIndex === prevCorrectIndex) {
-        const otherIndices = [0, 1, 2, 3].filter((idx) => idx !== newCorrectIndex);
-        const swapWith = otherIndices[Math.floor(Math.random() * otherIndices.length)];
-        [tagged[newCorrectIndex], tagged[swapWith]] = [
-          tagged[swapWith],
-          tagged[newCorrectIndex],
-        ];
-        newCorrectIndex = swapWith;
-      }
+    const tagged = [
+      { text: correctText, isCorrect: true },
+      ...uniqueWrongs.map((text) => ({ text, isCorrect: false })),
+    ];
 
-      prevCorrectIndex = newCorrectIndex;
+    // Fisher-Yates karıştırma
+    for (let i = tagged.length - 1; i > 0; i--) {
+      const j = Math.floor(Math.random() * (i + 1));
+      [tagged[i], tagged[j]] = [tagged[j], tagged[i]];
+    }
 
-      return {
-        ...q,
-        options: tagged.map((item) => item.text),
-        correctIndex: newCorrectIndex,
-      };
+    let correctIndex = tagged.findIndex((item) => item.isCorrect);
+
+    // Arka arkaya aynı doğru şıkkın gelmesini engelle
+    if (prevCorrectIndex !== undefined && correctIndex === prevCorrectIndex) {
+      const otherIndices = [0, 1, 2, 3].filter((idx) => idx !== correctIndex);
+      const swapWith = otherIndices[Math.floor(Math.random() * otherIndices.length)];
+      [tagged[correctIndex], tagged[swapWith]] = [tagged[swapWith], tagged[correctIndex]];
+      correctIndex = swapWith;
+    }
+
+    prevCorrectIndex = correctIndex;
+
+    result.push({
+      question,
+      options: tagged.map((item) => item.text),
+      correctIndex,
+      explanation:
+        typeof raw.explanation === 'string' && raw.explanation.trim()
+          ? raw.explanation.trim()
+          : `Doğru cevap: ${correctText}.`,
     });
+  }
+
+  return result;
 }
 
 export function EverythingQuiz({
@@ -206,17 +249,17 @@ export function EverythingQuiz({
     });
 
     try {
-      const systemPrompt = `Sen eğlenceli bir Türkçe bilgi yarışması sunucususun.
-Tam ${totalToFetch} adet, birbirinden farklı, 4 şıklı, orta zorlukta ve ilginç soru üret.
-Doğru cevabı tüm sorularda 0, 1, 2, 3 indekslerine dengeli ve karışık dağıt.
+      const systemPrompt = `Sen son derece titiz ve bilgi doğruluğuna önem veren bir Türkçe bilgi yarışması editörüsün.
+Tam ${totalToFetch} adet, birbirinden farklı, orta zorlukta ve ilginç soru üret.
+${FACTUAL_QUIZ_RULES}
 Sadece şu JSON formatında yanıt ver:
 {
   "questions": [
     {
       "question": "Soru metni",
-      "options": ["Şık A", "Şık B", "Şık C", "Şık D"],
-      "correctIndex": 0,
-      "explanation": "1 cümlelik kısa ve eğlenceli açıklama"
+      "correctAnswer": "Kesin doğru cevap",
+      "wrongAnswers": ["Yanlış şık 1", "Yanlış şık 2", "Yanlış şık 3"],
+      "explanation": "Doğru cevabı teyit eden 1 cümlelik kısa açıklama"
     }
   ]
 }`;
@@ -226,12 +269,13 @@ Sadece şu JSON formatında yanıt ver:
         ? `${buildMixedTopicInstruction(totalToFetch, 'soru')}\n${diversityHint}`
         : `Konu: ${cleanTopic}\n${diversityHint}`;
 
-      const result = await generateGameContent<{ questions: QuizQuestion[] }>(
+      const result = await generateGameContent<{ questions: RawQuizQuestion[] }>(
         systemPrompt,
-        userPrompt
+        userPrompt,
+        { temperature: 0.25, reasoningEffort: 'medium' }
       );
 
-      const preparedQuestions = shuffleQuizQuestions(result.questions || []);
+      const preparedQuestions = buildShuffledQuizQuestions(result.questions || []);
 
       if (preparedQuestions.length === 0) {
         throw new Error('Sorular üretilemedi.');
@@ -338,17 +382,17 @@ Sadece şu JSON formatında yanıt ver:
 
         try {
           const askedQuestions = state.questions.map((q) => q.question).join(' | ');
-          const systemPrompt = `Sen eğlenceli bir Türkçe bilgi yarışması sunucususun.
-Oyunda eşitlik bozulmadı! Tam 3 adet, öncekilerden tamamen farklı, biraz daha zorlayıcı, 4 şıklı uzatma sorusu üret.
-Doğru cevabı şıklara karışık yerleştir.
+          const systemPrompt = `Sen son derece titiz ve bilgi doğruluğuna önem veren bir Türkçe bilgi yarışması editörüsün.
+Oyunda eşitlik bozulmadı! Tam 3 adet, öncekilerden tamamen farklı, biraz daha zorlayıcı ama kesin olarak doğrulanabilir uzatma sorusu üret.
+${FACTUAL_QUIZ_RULES}
 Sadece şu JSON formatında yanıt ver:
 {
   "questions": [
     {
       "question": "Soru metni",
-      "options": ["Şık A", "Şık B", "Şık C", "Şık D"],
-      "correctIndex": 0,
-      "explanation": "1 cümlelik kısa açıklama"
+      "correctAnswer": "Kesin doğru cevap",
+      "wrongAnswers": ["Yanlış şık 1", "Yanlış şık 2", "Yanlış şık 3"],
+      "explanation": "Doğru cevabı teyit eden 1 cümlelik kısa açıklama"
     }
   ]
 }`;
@@ -357,13 +401,14 @@ Sadece şu JSON formatında yanıt ver:
             ? `${buildMixedTopicInstruction(3, 'soru')}\nDaha önce sorulanlar (bunları tekrar etme): ${askedQuestions}`
             : `Konu: ${state.topic}\nDaha önce sorulanlar (bunları tekrar etme): ${askedQuestions}`;
 
-          const result = await generateGameContent<{ questions: QuizQuestion[] }>(
+          const result = await generateGameContent<{ questions: RawQuizQuestion[] }>(
             systemPrompt,
-            tieUserPrompt
+            tieUserPrompt,
+            { temperature: 0.25, reasoningEffort: 'medium' }
           );
 
           const lastCorrectIdx = state.questions[state.questions.length - 1]?.correctIndex;
-          const preparedBonus = shuffleQuizQuestions(result.questions || [], lastCorrectIdx);
+          const preparedBonus = buildShuffledQuizQuestions(result.questions || [], lastCorrectIdx);
 
           if (preparedBonus.length === 0) {
             throw new Error('Uzatma soruları üretilemedi.');
@@ -471,7 +516,6 @@ Sadece şu JSON formatında yanıt ver:
               İster kendi konunu yaz, ister <b>Ortaya Karışık</b> seçerek her soruda bambaşka bir alandan sürpriz sorularla yarış!
             </p>
 
-            {/* KONU MODU SEÇİCİ */}
             <div className="grid grid-cols-2 gap-2.5">
               <button
                 type="button"

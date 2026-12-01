@@ -1,11 +1,22 @@
+export interface GenerateOptions {
+  temperature?: number;
+  reasoningEffort?: 'low' | 'medium' | 'high';
+}
+
 export async function generateGameContent<T>(
   systemPrompt: string,
-  userPrompt: string
+  userPrompt: string,
+  options?: GenerateOptions
 ): Promise<T> {
   const res = await fetch('/api/generate', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ systemPrompt, userPrompt }),
+    body: JSON.stringify({
+      systemPrompt,
+      userPrompt,
+      temperature: options?.temperature,
+      reasoningEffort: options?.reasoningEffort,
+    }),
   });
 
   if (!res.ok) {

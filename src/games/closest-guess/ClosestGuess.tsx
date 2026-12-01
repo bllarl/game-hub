@@ -38,14 +38,15 @@ interface ClosestGuessState {
 
 const QUESTION_DURATION = 20;
 
-const POSITIVE_NUMERIC_RULES = `KRİTİK KURAL — NEGATİF CEVAP YASAĞI:
-- Tüm "answer" değerleri KESİNLİKLE 0 veya POZİTİF (answer >= 0) bir tam sayı olmalıdır; asla eksi (-) işaretli sayı döndürme.
-- Eksi sıcaklık, M.Ö. tarih veya deniz altı derinliği soracaksan soruyu cevabı POZİTİF olacak şekilde çerçevele:
-  * YANLIŞ: "Plüton'un ortalama sıcaklığı kaç °C'dir?" (-229)
-  * DOĞRU: "Plüton'un ortalama yüzey sıcaklığı sıfırın altında (eksi) kaç derecedir?" -> answer: 229, unit: "eksi °C"
-  * YANLIŞ: "Büyük İskender hangi yılda doğdu?" (-356)
-  * DOĞRU: "Büyük İskender M.Ö. kaç yılında doğmuştur?" -> answer: 356, unit: "M.Ö. yıl"
-  * DOĞRU: "Mariana Çukuru deniz seviyesinin kaç metre altındadır?" -> answer: 10984, unit: "metre derinlik"`;
+const POSITIVE_NUMERIC_RULES = `KRİTİK KURALLAR — KESİN DOĞRULUK VE POZİTİF CEVAP:
+1. SADECE %100 kesin, resmi, ansiklopedik ve sabit tam sayıları sor (ör. resmi çıkış/kuruluş yılı, sabit yükseklik/uzunluk, toplam bölüm/madalya/gezegen sayısı).
+2. Yıldan yıla değişen veya tahmini sayıları (güncel nüfus, anlık takipçi, güncel servet/fiyat vb.) ve emin olmadığın sayıları ASLA sorma.
+3. "explanation" içindeki sayı ile "answer" alanı BİREBİR aynı olmalıdır.
+4. Tüm "answer" değerleri KESİNLİKLE 0 veya POZİTİF (answer >= 0) tam sayı olmalıdır; asla eksi (-) işaretli sayı döndürme.
+5. Eksi sıcaklık, M.Ö. tarih veya derinlik soracaksan soruyu cevabı POZİTİF olacak şekilde çerçevele:
+   * DOĞRU: "Plüton'un ortalama yüzey sıcaklığı sıfırın altında (eksi) kaç derecedir?" -> answer: 229, unit: "eksi °C"
+   * DOĞRU: "Büyük İskender M.Ö. kaç yılında doğmuştur?" -> answer: 356, unit: "M.Ö. yıl"
+   * DOĞRU: "Mariana Çukuru deniz seviyesinin kaç metre altındadır?" -> answer: 10984, unit: "metre derinlik"`;
 
 const NEGATIVE_FRAMING_REGEX =
   /(eksi|sıfırın altında|m\.ö\.?|milattan önce|deniz seviyesinin altında|derinliğ|su altında)/i;
@@ -237,7 +238,8 @@ Sadece şu JSON formatında yanıt ver:
 
       const result = await generateGameContent<{ questions: NumericQuestion[] }>(
         systemPrompt,
-        userPrompt
+        userPrompt,
+        { temperature: 0.25, reasoningEffort: 'medium' }
       );
 
       const cleanQuestions = sanitizeNumericQuestions(result.questions || []).slice(
@@ -411,7 +413,8 @@ Sadece şu JSON formatında yanıt ver:
 
           const result = await generateGameContent<{ questions: NumericQuestion[] }>(
             systemPrompt,
-            tieUserPrompt
+            tieUserPrompt,
+            { temperature: 0.25, reasoningEffort: 'medium' }
           );
 
           const cleanBonus = sanitizeNumericQuestions(result.questions || []).slice(0, 3);

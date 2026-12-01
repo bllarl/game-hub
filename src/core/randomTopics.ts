@@ -138,7 +138,7 @@ export function buildMixedTopicInstruction(count: number, itemWord = 'soru'): st
   const numbered = categories.map((cat, idx) => `${idx + 1}. ${itemWord}: ${cat}`).join('\n');
 
   return `MOD: ORTAYA KARIŞIK (Her ${itemWord} birbirinden tamamen bağımsız, farklı bir alandan olmalı!).
-Sıradan ders kitabı klişelerinden (Eyfel Kulesi, Everest, Mona Lisa, suyun formülü, Türkiye'nin başkenti vb.) KESİNLİKLE kaçın; şaşırtıcı, keyifli ve az bilinen bilgilere odaklan.
+Çok klişe ilkokul sorularından (Eyfel Kulesi nerede, suyun formülü nedir, Türkiye'nin başkenti vb.) kaçın ama kesin olarak bilinen, net ve güvenilir bilgiler seç.
 Her bir ${itemWord} için sırasıyla şu farklı alt konuyu kullan:
 ${numbered}`;
 }
