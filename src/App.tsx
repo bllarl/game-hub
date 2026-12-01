@@ -1,7 +1,24 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
+import { sound } from './core/sound';
 import { applyTheme, getInitialTheme, type ThemeMode } from './core/theme';
-import { useRoom } from './core/useRoom';
+import type { ReactionEvent } from './core/types';
+import { getRoomCodeFromUrl, useRoom } from './core/useRoom';
 import { GAME_REGISTRY, getGameById } from './games/registry';
+
+const AVATAR_OPTIONS = [
+  '🦊', '🐼', '🦁', '👾', '🤖',
+  '🧙‍♂️', '🦄', '🐙', '🦖', '🐸',
+  '🦉', '🐱', '🐶', '👽', '😎',
+];
+
+const REACTION_EMOJIS = ['😂', '🔥', '😱', '👏', '💀'];
+
+const CONFETTI_COLORS = [
+  '#6366f1', '#10b981', '#f59e0b', '#ec4899', '#06b6d4', '#a855f7', '#f43f5e',
+];
+
+const STORAGE_NAME_KEY = 'gamehub_player_name';
+const STORAGE_AVATAR_KEY = 'gamehub_player_avatar';
 
 const GAME_CARD_THEMES = [
   {
@@ -31,14 +48,18 @@ const GAME_CARD_THEMES = [
   },
 ];
 
+interface FloatingBubble extends ReactionEvent {
+  leftPct: number;
+}
+
 function PoweredByBadge() {
   return (
-    <div className="fixed bottom-3 right-4 z-40 flex items-center gap-1.5">
+    <div className="fixed bottom-3 right-3 sm:right-4 z-40 flex items-center gap-1.5">
       <span className="px-2.5 py-1.5 rounded-full bg-white/90 dark:bg-[#18181b]/90 backdrop-blur-md border border-zinc-200 dark:border-zinc-800 shadow-sm text-[11px] font-mono font-extrabold text-zinc-600 dark:text-zinc-400">
         v{__APP_VERSION__}
       </span>
-      <div className="px-3.5 py-1.5 rounded-full bg-white/90 dark:bg-[#18181b]/90 backdrop-blur-md border border-zinc-200 dark:border-zinc-800 shadow-sm text-[11px] font-semibold text-zinc-600 dark:text-zinc-400">
-        Powered by{' '}
+      <div className="px-3 py-1.5 rounded-full bg-white/90 dark:bg-[#18181b]/90 backdrop-blur-md border border-zinc-200 dark:border-zinc-800 shadow-sm text-[11px] font-semibold text-zinc-600 dark:text-zinc-400">
+        <span className="hidden sm:inline">Powered by </span>
         <a
           href="https://github.com/bllarl/game-hub"
           target="_blank"
@@ -77,6 +98,71 @@ function ThemeToggleButton({
   );
 }
 
+function ConfettiOverlay({ active }: { active: boolean }) {
+  const pieces = useMemo(
+    () =>
+      Array.from({ length: 38 }, (_, i) => ({
+        id: i,
+        left: (i * 2.7 + (i % 5) * 4) % 98,
+        delay: (i % 9) * 0.14,
+        duration: 2.3 + (i % 5) * 0.28,
+        size: 7 + (i % 4) * 3,
+        color: CONFETTI_COLORS[i % CONFETTI_COLORS.length],
+        round: i % 3 === 0,
+      })),
+    []
+  );
+
+  if (!active) return null;
+
+  return (
+    <div className="fixed inset-0 pointer-events-none z-50 overflow-hidden">
+      {pieces.map((p) => (
+        <span
+          key={p.id}
+          className="absolute top-0 animate-confetti-fall"
+          style={{
+            left: `${p.left}%`,
+            width: `${p.size}px`,
+            height: `${p.round ? p.size : p.size * 1.6}px`,
+            backgroundColor: p.color,
+            borderRadius: p.round ? '9999px' : '2px',
+            animationDelay: `${p.delay}s`,
+            animationDuration: `${p.duration}s`,
+          }}
+        />
+      ))}
+    </div>
+  );
+}
+
+function ReactionBar({
+  onReact,
+  cooldown,
+}: {
+  onReact: (emoji: string) => void;
+  cooldown: boolean;
+}) {
+  return (
+    <div className="fixed bottom-3 left-3 sm:left-4 z-40">
+      <div className="flex items-center gap-0.5 sm:gap-1 px-2 py-1 rounded-full bg-white/90 dark:bg-[#18181b]/90 backdrop-blur-md border border-zinc-200 dark:border-zinc-800 shadow-md">
+        {REACTION_EMOJIS.map((emoji) => (
+          <button
+            key={emoji}
+            type="button"
+            disabled={cooldown}
+            onClick={() => onReact(emoji)}
+            title={`${emoji} tepkisi gönder`}
+            className="w-8 h-8 rounded-full flex items-center justify-center text-base hover:bg-zinc-100 dark:hover:bg-zinc-800 hover:scale-125 active:scale-95 disabled:opacity-50 transition cursor-pointer select-none"
+          >
+            {emoji}
+          </button>
+        ))}
+      </div>
+    </div>
+  );
+}
+
 export default function App() {
   const {
     room,
@@ -86,6 +172,9 @@ export default function App() {
     createRoom,
     joinRoom,
     leaveRoom,
+    kickPlayer,
+    sendReaction,
+    awardGameTrophies,
     startGame,
     updateGameState,
     patchGameState,
@@ -93,29 +182,192 @@ export default function App() {
   } = useRoom();
 
   const [theme, setTheme] = useState<ThemeMode>(() => getInitialTheme());
-  const [playerName, setPlayerName] = useState('');
-  const [joinCode, setJoinCode] = useState('');
+  const [playerName, setPlayerName] = useState<string>(() => {
+    try {
+      return localStorage.getItem(STORAGE_NAME_KEY) || '';
+    } catch {
+      return '';
+    }
+  });
+  const [avatar, setAvatar] = useState<string>(() => {
+    try {
+      return localStorage.getItem(STORAGE_AVATAR_KEY) || AVATAR_OPTIONS[0];
+    } catch {
+      return AVATAR_OPTIONS[0];
+    }
+  });
+  const [joinCode, setJoinCode] = useState<string>(() => getRoomCodeFromUrl() || '');
   const [copied, setCopied] = useState(false);
+  const [reactionCooldown, setReactionCooldown] = useState(false);
+  const [bubbles, setBubbles] = useState<FloatingBubble[]>([]);
+  const [showConfetti, setShowConfetti] = useState(false);
+
+  const seenReactionIdsRef = useRef<Set<string>>(new Set());
+  const reactionInitializedRef = useRef<boolean>(false);
+  const prevFinishedRef = useRef<boolean>(false);
+  const trophyAwardedRef = useRef<string>('');
 
   useEffect(() => {
     applyTheme(theme);
   }, [theme]);
 
+  useEffect(() => {
+    try {
+      localStorage.setItem(STORAGE_NAME_KEY, playerName);
+    } catch {
+      // ignore
+    }
+  }, [playerName]);
+
+  useEffect(() => {
+    try {
+      localStorage.setItem(STORAGE_AVATAR_KEY, avatar);
+    } catch {
+      // ignore
+    }
+  }, [avatar]);
+
+  // --- ANLIK TEPKİ BALONLARINI DİNLE ---
+  useEffect(() => {
+    if (!room) {
+      seenReactionIdsRef.current.clear();
+      reactionInitializedRef.current = false;
+      setBubbles([]);
+      return;
+    }
+
+    const reactions = Object.values(room.reactions || {});
+
+    // Odaya ilk girişte eski tepkileri patlatma, sadece mevcut ID'leri kaydet
+    if (!reactionInitializedRef.current) {
+      reactions.forEach((r) => seenReactionIdsRef.current.add(r.id));
+      reactionInitializedRef.current = true;
+      return;
+    }
+
+    const fresh = reactions.filter((r) => !seenReactionIdsRef.current.has(r.id));
+    if (fresh.length === 0) return;
+
+    fresh.forEach((r) => {
+      seenReactionIdsRef.current.add(r.id);
+      const bubble: FloatingBubble = {
+        ...r,
+        leftPct: 12 + Math.floor(Math.random() * 72),
+      };
+      setBubbles((prev) => [...prev.slice(-10), bubble]);
+      setTimeout(() => {
+        setBubbles((prev) => prev.filter((item) => item.id !== r.id));
+      }, 2700);
+    });
+  }, [room?.roomCode, room?.reactions]);
+
+  // --- OYUN SONU KONFETİSİ + OTOMATİK KUPA (🏆) ÖDÜLLENDİRME ---
+  const gs = (room?.gameState || {}) as {
+    phase?: string;
+    briefingPassed?: boolean;
+    readyPlayers?: Record<string, boolean>;
+    scores?: Record<string, number>;
+    trophyAwarded?: boolean;
+  };
+
+  const isFinished = Boolean(room?.status === 'PLAYING' && gs.phase === 'finished');
+
+  useEffect(() => {
+    if (!room) {
+      prevFinishedRef.current = false;
+      trophyAwardedRef.current = '';
+      setShowConfetti(false);
+      return;
+    }
+
+    if (isFinished && !prevFinishedRef.current) {
+      setShowConfetti(true);
+      const timer = setTimeout(() => setShowConfetti(false), 3500);
+      prevFinishedRef.current = true;
+
+      // Host ise kazanan oyuncuya kalıcı oda kupası (🏆) ver
+      if (room.hostId === uid && !gs.trophyAwarded && gs.scores) {
+        const matchKey = `${room.roomCode}-${room.gameId}-${JSON.stringify(gs.scores)}`;
+        if (trophyAwardedRef.current !== matchKey) {
+          trophyAwardedRef.current = matchKey;
+          const activeIds = Object.keys(room.players || {});
+          const scored = activeIds.map((id) => ({
+            id,
+            pts: Number(gs.scores?.[id] || 0),
+          }));
+          const maxPts = Math.max(0, ...scored.map((s) => s.pts));
+          if (maxPts > 0) {
+            const winners = scored.filter((s) => s.pts === maxPts).map((s) => s.id);
+            awardGameTrophies(winners).catch(() => {});
+          }
+        }
+      }
+
+      return () => clearTimeout(timer);
+    }
+
+    if (!isFinished) {
+      prevFinishedRef.current = false;
+    }
+  }, [isFinished, room?.roomCode, room?.gameId, room?.hostId, uid, gs.trophyAwarded]);
+
   function handleToggleTheme() {
     setTheme((prev) => (prev === 'dark' ? 'light' : 'dark'));
   }
 
-  function handleCopyCode(code: string) {
-    navigator.clipboard?.writeText(code);
-    setCopied(true);
-    setTimeout(() => setCopied(false), 1500);
+  function getInviteUrl(code: string): string {
+    return `${window.location.origin}${window.location.pathname}?room=${code}`;
   }
 
-  // --- 1. EKRAN: GİRİŞ (ODA KUR / KATIL) ---
+  function handleCopyInvite(code: string) {
+    const inviteUrl = getInviteUrl(code);
+    navigator.clipboard?.writeText(inviteUrl);
+    sound.select();
+    setCopied(true);
+    setTimeout(() => setCopied(false), 1800);
+  }
+
+  async function handleShareInvite(code: string) {
+    const inviteUrl = getInviteUrl(code);
+    const shareText = `🎮 Game Hub odama katıl! Kod: ${code}`;
+    sound.select();
+
+    if (navigator.share) {
+      try {
+        await navigator.share({
+          title: 'Game Hub Daveti',
+          text: shareText,
+          url: inviteUrl,
+        });
+        return;
+      } catch {
+        // Kullanıcı paylaşımı iptal etti
+        return;
+      }
+    }
+
+    const waUrl = `https://wa.me/?text=${encodeURIComponent(`${shareText}\n${inviteUrl}`)}`;
+    window.open(waUrl, '_blank', 'noopener,noreferrer');
+  }
+
+  async function handleSendReaction(emoji: string) {
+    if (reactionCooldown) return;
+    setReactionCooldown(true);
+    sound.select();
+    try {
+      await sendReaction(emoji);
+    } finally {
+      setTimeout(() => setReactionCooldown(false), 700);
+    }
+  }
+
+  // --- 1. EKRAN: GİRİŞ (ODA KUR / KATIL + AVATAR SEÇİMİ) ---
   if (!room || !uid) {
+    const hasPrefilledInvite = joinCode.trim().length === 4;
+
     return (
       <div className="theme-transition min-h-screen bg-zinc-100 dark:bg-[#09090b] text-zinc-900 dark:text-zinc-100 flex items-center justify-center p-4 pb-16">
-        <div className="w-full max-w-md bg-white dark:bg-[#18181b] border border-zinc-200/90 dark:border-zinc-800/90 rounded-3xl p-7 space-y-6 shadow-xl dark:shadow-2xl animate-fade-in-up">
+        <div className="w-full max-w-md bg-white dark:bg-[#18181b] border border-zinc-200/90 dark:border-zinc-800/90 rounded-3xl p-7 space-y-5 shadow-xl dark:shadow-2xl animate-fade-in-up">
           <div className="flex justify-end">
             <ThemeToggleButton theme={theme} onToggle={handleToggleTheme} />
           </div>
@@ -125,7 +377,9 @@ export default function App() {
               🎮 Game Hub
             </h1>
             <p className="text-sm text-zinc-600 dark:text-zinc-400">
-              Arkadaşlarınla anında odaya gir ve yarış
+              {hasPrefilledInvite
+                ? `${joinCode} odasına davet edildin! Adını yazıp hemen katıl.`
+                : 'Arkadaşlarınla anında odaya gir ve yarış'}
             </p>
           </div>
 
@@ -134,6 +388,35 @@ export default function App() {
               {error}
             </div>
           )}
+
+          {/* AVATAR SEÇİCİ */}
+          <div className="space-y-2">
+            <label className="block text-xs font-bold uppercase tracking-wider text-zinc-600 dark:text-zinc-400">
+              Avatarını Seç
+            </label>
+            <div className="grid grid-cols-5 gap-2">
+              {AVATAR_OPTIONS.map((emoji) => {
+                const selected = avatar === emoji;
+                return (
+                  <button
+                    key={emoji}
+                    type="button"
+                    onClick={() => {
+                      setAvatar(emoji);
+                      sound.select();
+                    }}
+                    className={`h-11 rounded-2xl border text-xl flex items-center justify-center transition bento-press cursor-pointer ${
+                      selected
+                        ? 'bg-indigo-100 dark:bg-indigo-500/25 border-indigo-500 ring-2 ring-indigo-500/30 scale-105'
+                        : 'bg-zinc-100 dark:bg-[#27272a] border-zinc-200 dark:border-zinc-700/80 hover:border-zinc-400'
+                    }`}
+                  >
+                    {emoji}
+                  </button>
+                );
+              })}
+            </div>
+          </div>
 
           <div className="space-y-2">
             <label className="block text-xs font-bold uppercase tracking-wider text-zinc-600 dark:text-zinc-400">
@@ -144,19 +427,20 @@ export default function App() {
               value={playerName}
               onChange={(e) => setPlayerName(e.target.value)}
               placeholder="Örn: Bilal"
+              maxLength={20}
               className="w-full p-3.5 rounded-2xl bg-zinc-100 dark:bg-[#27272a] border border-zinc-300/80 dark:border-zinc-700/80 text-zinc-900 dark:text-white placeholder-zinc-500 focus:outline-none focus:border-indigo-500 dark:focus:border-indigo-400 focus:ring-2 focus:ring-indigo-500/20 transition"
             />
           </div>
 
           <button
-            onClick={() => createRoom(playerName)}
+            onClick={() => createRoom(playerName, avatar)}
             disabled={loading || !playerName.trim()}
             className="w-full py-3.5 rounded-full bg-indigo-600 hover:bg-indigo-500 dark:bg-indigo-500 dark:hover:bg-indigo-400 disabled:opacity-40 disabled:cursor-not-allowed font-bold text-white shadow-[0_4px_0_#312e81] bento-press transition"
           >
             {loading ? 'Oda Hazırlanıyor...' : 'Yeni Oda Kur'}
           </button>
 
-          <div className="relative flex items-center py-1">
+          <div className="relative flex items-center py-0.5">
             <div className="flex-grow border-t border-zinc-200 dark:border-zinc-800" />
             <span className="px-3 text-xs font-semibold text-zinc-500 uppercase">
               veya odaya katıl
@@ -174,7 +458,7 @@ export default function App() {
               className="w-32 p-3.5 rounded-2xl bg-zinc-100 dark:bg-[#27272a] border border-zinc-300/80 dark:border-zinc-700/80 text-zinc-900 dark:text-white uppercase tracking-[0.25em] text-center font-mono font-extrabold placeholder-zinc-500 focus:outline-none focus:border-emerald-500 dark:focus:border-emerald-400 transition"
             />
             <button
-              onClick={() => joinRoom(joinCode, playerName)}
+              onClick={() => joinRoom(joinCode, playerName, avatar)}
               disabled={loading || !playerName.trim() || joinCode.trim().length < 4}
               className="flex-1 py-3.5 px-5 rounded-full bg-emerald-500 hover:bg-emerald-400 disabled:opacity-40 disabled:cursor-not-allowed font-bold text-zinc-950 shadow-[0_4px_0_#065f46] bento-press transition"
             >
@@ -189,13 +473,14 @@ export default function App() {
 
   const isHost = room.hostId === uid;
   const players = Object.values(room.players || {});
+  const spectators = Object.values(room.spectators || {});
+  const isSpectator = Boolean(room.spectators?.[uid] && !room.players?.[uid]);
   const activeGame = room.status === 'PLAYING' ? getGameById(room.gameId) : undefined;
 
-  const gs = (room.gameState || {}) as {
-    phase?: string;
-    briefingPassed?: boolean;
-    readyPlayers?: Record<string, boolean>;
-  };
+  const sortedLobbyPlayers = [...players].sort(
+    (a, b) => (b.trophies || 0) - (a.trophies || 0)
+  );
+
   const showBriefing = Boolean(
     room.status === 'PLAYING' && activeGame && !gs.phase && !gs.briefingPassed
   );
@@ -204,36 +489,63 @@ export default function App() {
   const allReady = players.length > 0 && players.every((p) => Boolean(readyMap[p.uid]));
 
   function handleToggleReady() {
-    if (!uid) return;
+    if (!uid || isSpectator) return;
+    sound.select();
     patchGameState(`readyPlayers.${uid}`, !amIReady);
   }
 
   function handlePassBriefing() {
     if (!isHost || !allReady) return;
+    sound.select();
     updateGameState({
       briefingPassed: true,
     });
   }
 
   return (
-    <div className="theme-transition min-h-screen bg-zinc-100 dark:bg-[#09090b] text-zinc-900 dark:text-zinc-100 p-4 sm:p-6 pb-16 flex justify-center">
+    <div className="theme-transition min-h-screen bg-zinc-100 dark:bg-[#09090b] text-zinc-900 dark:text-zinc-100 p-4 sm:p-6 pb-20 flex justify-center">
+      <ConfettiOverlay active={showConfetti} />
+
+      {/* YUKARI SÜZÜLEN ANLIK TEPKİ BALONLARI */}
+      <div className="fixed inset-x-0 bottom-16 pointer-events-none z-50 h-52 overflow-visible">
+        {bubbles.map((b) => (
+          <div
+            key={b.id}
+            style={{ left: `${b.leftPct}%` }}
+            className="absolute bottom-0 -translate-x-1/2 animate-reaction-float flex items-center gap-1.5 px-3 py-1.5 rounded-full bg-white/95 dark:bg-zinc-900/95 border border-zinc-200 dark:border-zinc-700 shadow-lg"
+          >
+            <span className="text-2xl leading-none">{b.emoji}</span>
+            <span className="text-[11px] font-extrabold text-zinc-800 dark:text-zinc-200 whitespace-nowrap">
+              {b.senderAvatar} {b.senderName}
+            </span>
+          </div>
+        ))}
+      </div>
+
       <div className="w-full max-w-3xl space-y-5">
         {/* ÜST MENÜ */}
-        <header className="flex flex-wrap justify-between items-center gap-3 bg-white dark:bg-[#18181b] border border-zinc-200/90 dark:border-zinc-800/90 rounded-full px-5 py-2.5 shadow-md dark:shadow-lg">
-          <div className="flex items-center gap-2.5">
-            <span className="text-xs font-semibold uppercase tracking-wider text-zinc-500 dark:text-zinc-400 hidden sm:inline">
-              Oda Kodu
-            </span>
+        <header className="flex flex-wrap justify-between items-center gap-2.5 bg-white dark:bg-[#18181b] border border-zinc-200/90 dark:border-zinc-800/90 rounded-3xl sm:rounded-full px-4 sm:px-5 py-2.5 shadow-md dark:shadow-lg">
+          <div className="flex items-center gap-2">
             <button
               type="button"
-              onClick={() => handleCopyCode(room.roomCode)}
-              title="Kodu kopyala"
-              className="inline-flex items-center gap-2 text-base font-mono font-extrabold tracking-widest text-indigo-700 dark:text-indigo-300 bg-indigo-500/10 dark:bg-indigo-500/15 hover:bg-indigo-500/20 border border-indigo-500/30 dark:border-indigo-400/30 px-3.5 py-1 rounded-full transition"
+              onClick={() => handleCopyInvite(room.roomCode)}
+              title="Davet linkini kopyala"
+              className="inline-flex items-center gap-2 text-sm sm:text-base font-mono font-extrabold tracking-widest text-indigo-700 dark:text-indigo-300 bg-indigo-500/10 dark:bg-indigo-500/15 hover:bg-indigo-500/20 border border-indigo-500/30 dark:border-indigo-400/30 px-3.5 py-1 rounded-full transition cursor-pointer"
             >
               <span>{room.roomCode}</span>
               <span className="text-xs font-sans font-semibold text-indigo-600 dark:text-indigo-200">
-                {copied ? '✓ Kopyalandı' : '📋'}
+                {copied ? '✓ Link Kopyalandı' : '🔗'}
               </span>
+            </button>
+
+            <button
+              type="button"
+              onClick={() => handleShareInvite(room.roomCode)}
+              title="Davet linkini paylaş (WhatsApp / Paylaş)"
+              className="inline-flex items-center gap-1.5 text-xs font-bold px-3 py-1.5 rounded-full bg-emerald-500/15 hover:bg-emerald-500/25 border border-emerald-500/35 text-emerald-700 dark:text-emerald-300 transition cursor-pointer"
+            >
+              <span>📤</span>
+              <span className="hidden sm:inline">Davet Et</span>
             </button>
           </div>
 
@@ -243,19 +555,28 @@ export default function App() {
             {isHost && room.status === 'PLAYING' && (
               <button
                 onClick={() => updateRoomStatus('LOBBY')}
-                className="text-xs sm:text-sm px-4 py-1.5 rounded-full bg-zinc-100 dark:bg-zinc-800 hover:bg-zinc-200 dark:hover:bg-zinc-700 border border-zinc-300/80 dark:border-zinc-700 text-zinc-800 dark:text-zinc-100 font-semibold transition"
+                className="text-xs sm:text-sm px-3.5 py-1.5 rounded-full bg-zinc-100 dark:bg-zinc-800 hover:bg-zinc-200 dark:hover:bg-zinc-700 border border-zinc-300/80 dark:border-zinc-700 text-zinc-800 dark:text-zinc-100 font-semibold transition"
               >
-                ← Lobiye Dön
+                ← Lobi
               </button>
             )}
             <button
               onClick={leaveRoom}
-              className="text-xs sm:text-sm px-4 py-1.5 rounded-full bg-rose-500/10 hover:bg-rose-500/20 border border-rose-500/30 text-rose-600 dark:text-rose-300 font-semibold transition"
+              className="text-xs sm:text-sm px-3.5 py-1.5 rounded-full bg-rose-500/10 hover:bg-rose-500/20 border border-rose-500/30 text-rose-600 dark:text-rose-300 font-semibold transition"
             >
-              Odadan Çık
+              Çık
             </button>
           </div>
         </header>
+
+        {/* SEYİRCİ MODU BİLDİRİMİ */}
+        {isSpectator && (
+          <div className="p-3.5 rounded-2xl bg-sky-100 dark:bg-sky-500/15 border border-sky-300 dark:border-sky-400/40 text-sky-900 dark:text-sky-200 text-xs sm:text-sm font-bold flex items-center justify-between gap-2 animate-pop-in">
+            <span>
+              🍿 Seyirci Modundasın — Bu oyun bitip lobiye dönüldüğünde otomatik katılacaksın! Sol alttan tepki gönderebilirsin.
+            </span>
+          </div>
+        )}
 
         {/* --- 2A. EKRAN: OYUN BİLGİLENDİRME & HAZIR ONAYI --- */}
         {showBriefing && activeGame ? (
@@ -298,49 +619,68 @@ export default function App() {
                   return (
                     <span
                       key={p.uid}
-                      className={`text-xs font-bold px-3.5 py-1.5 rounded-full border transition ${
+                      className={`inline-flex items-center gap-1.5 text-xs font-bold px-3.5 py-1.5 rounded-full border transition ${
                         isReady
                           ? 'bg-emerald-100 dark:bg-emerald-500/20 border-emerald-400 text-emerald-800 dark:text-emerald-300'
                           : 'bg-zinc-100 dark:bg-[#27272a] border-zinc-300 dark:border-zinc-700 text-zinc-600 dark:text-zinc-400'
                       }`}
                     >
-                      {isReady ? '✓ Hazır' : '⏳ Bekleniyor'} • {p.name}
+                      <span>{p.avatar || '🎮'}</span>
+                      <span>
+                        {isReady ? '✓ Hazır' : '⏳ Bekleniyor'} • {p.name}
+                      </span>
+                      {isHost && p.uid !== uid && (
+                        <button
+                          type="button"
+                          onClick={() => kickPlayer(p.uid)}
+                          title={`${p.name} oyuncusunu çıkar`}
+                          className="ml-1 text-rose-500 hover:text-rose-700 dark:hover:text-rose-300 font-black cursor-pointer"
+                        >
+                          ✕
+                        </button>
+                      )}
                     </span>
                   );
                 })}
               </div>
             </div>
 
-            <div className="flex flex-wrap justify-between items-center gap-3 pt-2 border-t border-zinc-200 dark:border-zinc-800">
-              <button
-                onClick={handleToggleReady}
-                className={`px-6 py-3 rounded-full font-extrabold text-sm bento-press transition ${
-                  amIReady
-                    ? 'bg-zinc-200 dark:bg-zinc-700 text-zinc-900 dark:text-white shadow-[0_4px_0_#a1a1aa] dark:shadow-[0_4px_0_#27272a]'
-                    : 'bg-emerald-500 hover:bg-emerald-400 text-zinc-950 shadow-[0_4px_0_#065f46]'
-                }`}
-              >
-                {amIReady ? '✓ Hazırım (İptal Et)' : 'Hazırım!'}
-              </button>
-
-              {isHost && (
+            {!isSpectator && (
+              <div className="flex flex-wrap justify-between items-center gap-3 pt-2 border-t border-zinc-200 dark:border-zinc-800">
                 <button
-                  onClick={handlePassBriefing}
-                  disabled={!allReady}
-                  className="px-6 py-3 rounded-full bg-indigo-600 hover:bg-indigo-500 dark:bg-indigo-500 dark:hover:bg-indigo-400 disabled:opacity-40 disabled:cursor-not-allowed text-white font-extrabold text-sm shadow-[0_4px_0_#312e81] bento-press transition"
+                  onClick={handleToggleReady}
+                  className={`px-6 py-3 rounded-full font-extrabold text-sm bento-press transition ${
+                    amIReady
+                      ? 'bg-zinc-200 dark:bg-zinc-700 text-zinc-900 dark:text-white shadow-[0_4px_0_#a1a1aa] dark:shadow-[0_4px_0_#27272a]'
+                      : 'bg-emerald-500 hover:bg-emerald-400 text-zinc-950 shadow-[0_4px_0_#065f46]'
+                  }`}
                 >
-                  {allReady ? 'Oyunu Başlat →' : 'Herkesin Hazır Olması Bekleniyor...'}
+                  {amIReady ? '✓ Hazırım (İptal Et)' : 'Hazırım!'}
                 </button>
-              )}
-            </div>
+
+                {isHost && (
+                  <button
+                    onClick={handlePassBriefing}
+                    disabled={!allReady}
+                    className="px-6 py-3 rounded-full bg-indigo-600 hover:bg-indigo-500 dark:bg-indigo-500 dark:hover:bg-indigo-400 disabled:opacity-40 disabled:cursor-not-allowed text-white font-extrabold text-sm shadow-[0_4px_0_#312e81] bento-press transition"
+                  >
+                    {allReady ? 'Oyunu Başlat →' : 'Herkesin Hazır Olması Bekleniyor...'}
+                  </button>
+                )}
+              </div>
+            )}
           </main>
         ) : room.status === 'PLAYING' && activeGame ? (
-          /* --- 2B. EKRAN: AKTİF OYUN --- */
-          <main className="bg-white dark:bg-[#18181b] border border-zinc-200/90 dark:border-zinc-800/90 rounded-3xl p-5 sm:p-7 shadow-xl dark:shadow-2xl animate-fade-in-up">
+          /* --- 2B. EKRAN: AKTİF OYUN (Seyirciye salt okunur) --- */
+          <main
+            className={`bg-white dark:bg-[#18181b] border border-zinc-200/90 dark:border-zinc-800/90 rounded-3xl p-5 sm:p-7 shadow-xl dark:shadow-2xl animate-fade-in-up ${
+              isSpectator ? 'pointer-events-none select-none opacity-95' : ''
+            }`}
+          >
             <activeGame.component
               room={room}
               uid={uid}
-              isHost={isHost}
+              isHost={isHost && !isSpectator}
               updateGameState={updateGameState}
               patchGameState={patchGameState}
               updateRoomStatus={updateRoomStatus}
@@ -360,31 +700,66 @@ export default function App() {
               </div>
 
               <div className="flex flex-wrap gap-2.5">
-                {players.map((p) => {
+                {sortedLobbyPlayers.map((p) => {
                   const isMe = p.uid === uid;
-                  const initial = (p.name?.trim()?.[0] || '?').toUpperCase();
+                  const trophies = p.trophies || 0;
                   return (
                     <div
                       key={p.uid}
-                      className={`pl-1.5 pr-3.5 py-1.5 rounded-full border text-sm font-semibold flex items-center gap-2 transition ${
+                      className={`pl-1.5 pr-3 py-1.5 rounded-full border text-sm font-semibold flex items-center gap-2 transition ${
                         isMe
                           ? 'bg-indigo-500/10 dark:bg-indigo-500/15 border-indigo-500/40 text-zinc-900 dark:text-white'
                           : 'bg-zinc-100 dark:bg-[#27272a] border-zinc-200 dark:border-zinc-700/80 text-zinc-800 dark:text-zinc-200'
                       }`}
                     >
-                      <span className="w-7 h-7 rounded-full bg-white dark:bg-zinc-900 border border-zinc-200 dark:border-zinc-700 flex items-center justify-center text-xs font-extrabold text-indigo-600 dark:text-indigo-300">
-                        {initial}
+                      <span className="w-7 h-7 rounded-full bg-white dark:bg-zinc-900 border border-zinc-200 dark:border-zinc-700 flex items-center justify-center text-base leading-none">
+                        {p.avatar || (p.name?.trim()?.[0] || '?').toUpperCase()}
                       </span>
                       <span>{p.name}</span>
+
+                      {trophies > 0 && (
+                        <span
+                          title="Bu odada kazanılan oyun sayısı"
+                          className="text-[11px] font-black bg-amber-100 dark:bg-amber-500/20 text-amber-800 dark:text-amber-300 border border-amber-400/50 px-2 py-0.5 rounded-full"
+                        >
+                          🏆 {trophies}
+                        </span>
+                      )}
+
                       {p.uid === room.hostId && (
-                        <span className="text-[11px] font-bold bg-amber-500/15 dark:bg-amber-500/20 text-amber-800 dark:text-amber-300 border border-amber-500/30 px-2 py-0.5 rounded-full">
+                        <span className="text-[11px] font-bold bg-indigo-500/15 dark:bg-indigo-500/20 text-indigo-800 dark:text-indigo-300 border border-indigo-500/30 px-2 py-0.5 rounded-full">
                           👑 Host
                         </span>
+                      )}
+
+                      {isHost && p.uid !== uid && (
+                        <button
+                          type="button"
+                          onClick={() => kickPlayer(p.uid)}
+                          title={`${p.name} oyuncusunu odadan çıkar`}
+                          className="w-5 h-5 rounded-full bg-rose-500/15 hover:bg-rose-500/30 text-rose-600 dark:text-rose-300 text-[10px] font-black flex items-center justify-center transition cursor-pointer"
+                        >
+                          ✕
+                        </button>
                       )}
                     </div>
                   );
                 })}
               </div>
+
+              {spectators.length > 0 && (
+                <div className="pt-2 border-t border-zinc-200 dark:border-zinc-800 flex flex-wrap items-center gap-2 text-xs text-zinc-500 dark:text-zinc-400">
+                  <span className="font-bold">🍿 Seyirciler:</span>
+                  {spectators.map((s) => (
+                    <span
+                      key={s.uid}
+                      className="px-2.5 py-0.5 rounded-full bg-zinc-100 dark:bg-zinc-800 border border-zinc-200 dark:border-zinc-700 font-semibold"
+                    >
+                      {s.avatar || '🍿'} {s.name}
+                    </span>
+                  ))}
+                </div>
+              )}
             </section>
 
             <section className="bg-white dark:bg-[#18181b] border border-zinc-200/90 dark:border-zinc-800/90 rounded-3xl p-5 sm:p-6 space-y-4 shadow-md dark:shadow-xl">
@@ -447,6 +822,8 @@ export default function App() {
           </main>
         )}
       </div>
+
+      <ReactionBar onReact={handleSendReaction} cooldown={reactionCooldown} />
       <PoweredByBadge />
     </div>
   );

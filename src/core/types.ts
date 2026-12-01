@@ -5,9 +5,20 @@ export type RoomStatus = 'LOBBY' | 'PLAYING' | 'SCORING' | 'FINISHED';
 export interface Player {
   uid: string;
   name: string;
+  avatar?: string;
   score: number;
+  trophies?: number;
   isReady: boolean;
   joinedAt?: number;
+}
+
+export interface ReactionEvent {
+  id: string;
+  emoji: string;
+  senderUid: string;
+  senderName: string;
+  senderAvatar: string;
+  createdAt: number;
 }
 
 export interface Room {
@@ -16,7 +27,10 @@ export interface Room {
   gameId: string;
   status: RoomStatus;
   createdAt: number;
+  expiresAt?: string;
   players: Record<string, Player>;
+  spectators?: Record<string, Player>;
+  reactions?: Record<string, ReactionEvent>;
   gameState: Record<string, unknown>;
 }
 
