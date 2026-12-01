@@ -199,7 +199,8 @@ export default function App() {
   const amIReady = Boolean(readyMap[uid]);
   const allReady = players.length > 0 && players.every((p) => Boolean(readyMap[p.uid]));
 
-  function handleToggleReady() {
+function handleToggleReady() {
+    if (!uid) return;
     updateGameState({
       ...gs,
       readyPlayers: {
