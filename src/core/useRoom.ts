@@ -12,6 +12,7 @@ import {
   limit,
   onSnapshot,
   query,
+  runTransaction,
   setDoc,
   updateDoc,
   where,
@@ -273,8 +274,13 @@ export function useRoom() {
   }
 
   // 5. Mevcut odaya katıl (Oyun oynanıyorsa otomatik Seyirci Moduna alır)
+function normalizePlayerName(name: string): string {
+    return name.trim().replace(/\s+/g, ' ').toLocaleLowerCase('tr-TR');
+  }
+
+  // 5. Mevcut odaya katıl (Aynı isim kontrolü + oyun oynanıyorsa otomatik Seyirci Modu)
   async function joinRoom(codeInput: string, playerName: string, avatar = '🦊') {
-    const trimmedName = playerName.trim();
+    const trimmedName = playerName.trim().replace(/\s+/g, ' ');
     const normalizedCode = codeInput.trim().toUpperCase();
     if (!uid || !trimmedName || normalizedCode.length !== 4) return;
 
@@ -285,36 +291,61 @@ export function useRoom() {
       await syncServerClock();
 
       const roomRef = doc(db, 'rooms', normalizedCode);
-      const snap = await getDoc(roomRef);
+      const targetNormName = normalizePlayerName(trimmedName);
 
-      if (!snap.exists()) {
-        setError('Bu kodla bir oda bulunamadı.');
-        return;
-      }
+      await runTransaction(db, async (tx) => {
+        const snap = await tx.get(roomRef);
 
-      const data = snap.data() as Room;
-      const existingPlayer = data.players?.[uid];
-      const playerObj: Player = {
-        uid,
-        name: trimmedName,
-        avatar,
-        score: existingPlayer?.score || 0,
-        trophies: existingPlayer?.trophies || 0,
-        isReady: false,
-        joinedAt: existingPlayer?.joinedAt || Date.now(),
-      };
+        if (!snap.exists()) {
+          throw new Error('ROOM_NOT_FOUND');
+        }
 
-      const joinAsSpectator = data.status === 'PLAYING' && !existingPlayer;
-      const targetBucket = joinAsSpectator ? 'spectators' : 'players';
+        const data = snap.data() as Room;
+        const allOccupants = [
+          ...Object.values(data.players || {}),
+          ...Object.values(data.spectators || {}),
+        ];
 
-      await updateDoc(roomRef, {
-        [`${targetBucket}.${uid}`]: playerObj,
-        expiresAt: nextRoomExpiryDate(),
+        const hasDuplicateName = allOccupants.some(
+          (p) => p.uid !== uid && normalizePlayerName(p.name || '') === targetNormName
+        );
+
+        if (hasDuplicateName) {
+          throw new Error('NAME_TAKEN');
+        }
+
+        const existingPlayer = data.players?.[uid];
+        const playerObj: Player = {
+          uid,
+          name: trimmedName,
+          avatar,
+          score: existingPlayer?.score || 0,
+          trophies: existingPlayer?.trophies || 0,
+          isReady: false,
+          joinedAt: existingPlayer?.joinedAt || Date.now(),
+        };
+
+        const joinAsSpectator = data.status === 'PLAYING' && !existingPlayer;
+        const targetBucket = joinAsSpectator ? 'spectators' : 'players';
+
+        tx.update(roomRef, {
+          [`${targetBucket}.${uid}`]: playerObj,
+          expiresAt: nextRoomExpiryDate(),
+        });
       });
 
       setRoomCodeInUrl(normalizedCode);
       setRoomCode(normalizedCode);
     } catch (err) {
+      const msg = (err as Error).message;
+      if (msg === 'ROOM_NOT_FOUND') {
+        setError('Bu kodla bir oda bulunamadı.');
+        return;
+      }
+      if (msg === 'NAME_TAKEN') {
+        setError(`"${trimmedName}" ismi bu odada zaten kullanılıyor. Lütfen farklı bir isim yaz.`);
+        return;
+      }
       console.error('joinRoom error:', err);
       setError('Odaya katılınamadı. Kodu kontrol et.');
     } finally {
