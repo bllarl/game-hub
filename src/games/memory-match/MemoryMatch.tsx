@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
+import { AnimatedScoreBadge, GamePodium } from '../../core/components/GameUI';
 import { getMuted, setMuted, sound } from '../../core/sound';
 import type { GameComponentProps } from '../../core/types';
 
@@ -147,7 +148,7 @@ export function MemoryMatch({
     ? { ...DEFAULT_STATE, ...(rawState as MemoryState) }
     : DEFAULT_STATE;
 
-  const players = Object.values(room.players || {}) as Array<{ uid: string; name: string }>;
+  const players = Object.values(room.players || {});
   const isTieBreaker = (state.tiedPlayerIds?.length || 0) > 0;
   const activePlayerUid = state.turnOrder?.[state.turnIndex];
   const activePlayer = players.find((p) => p.uid === activePlayerUid);
@@ -169,16 +170,15 @@ export function MemoryMatch({
     setMutedState(next);
   }
 
-  // Firestore yeni state yansıdığında yerel çift tıklama kilidini aç
   useEffect(() => {
     clickLockRef.current = false;
   }, [state.flippedIndices.length, state.turnCount, state.isLocked, state.phase]);
 
-  // --- SES EFEKTLERİ (TÜM OYUNCULARDA SENKRON) ---
+  // --- SES EFEKTLERİ (SERİ YÜKSELİŞİ DAHİL) ---
   useEffect(() => {
     if (state.phase === 'playing') {
       if (matchedCount > prevMatchedRef.current) {
-        sound.correct();
+        sound.correct(Math.max(0, (state.streak || 1) - 1));
       }
       if (!prevLockedRef.current && state.isLocked) {
         sound.wrong();
@@ -186,7 +186,7 @@ export function MemoryMatch({
     }
     prevMatchedRef.current = matchedCount;
     prevLockedRef.current = state.isLocked;
-  }, [matchedCount, state.isLocked, state.phase]);
+  }, [matchedCount, state.isLocked, state.phase, state.streak]);
 
   useEffect(() => {
     const prev = prevPhaseRef.current;
@@ -295,7 +295,6 @@ export function MemoryMatch({
     activePlayer?.name,
   ]);
 
-  // Özel boyut doğrulama
   const parsedCustomRows = parseInt(customRowsInput, 10);
   const parsedCustomCols = parseInt(customColsInput, 10);
   const activeRows = gridMode === 'custom' ? parsedCustomRows : selectedRows;
@@ -319,7 +318,6 @@ export function MemoryMatch({
     }
   }
 
-  // 1. Host: Oyunu Başlat
   async function handleStartGame(
     overrideRows?: number,
     overrideCols?: number,
@@ -364,7 +362,6 @@ export function MemoryMatch({
     });
   }
 
-  // 2. Host: 3×4 Uzatma Turunu Başlat
   async function handleStartTieBreaker() {
     if (!isHost || state.tiedPlayerIds.length < 2) return;
 
@@ -389,7 +386,6 @@ export function MemoryMatch({
     });
   }
 
-  // 3. Aktif Oyuncu: Kart Aç
   async function handleCardClick(cardIndex: number) {
     if (!isMyTurn || clickLockRef.current) return;
     const card = state.cards[cardIndex];
@@ -399,9 +395,8 @@ export function MemoryMatch({
 
     clickLockRef.current = true;
 
-    // İLK KART
     if (state.flippedIndices.length === 0) {
-      sound.select();
+      sound.flip();
       await updateGameState({
         ...state,
         flippedIndices: [cardIndex],
@@ -409,12 +404,10 @@ export function MemoryMatch({
       return;
     }
 
-    // İKİNCİ KART
     const firstIndex = state.flippedIndices[0];
     const firstCard = state.cards[firstIndex];
     const myName = players.find((p) => p.uid === uid)?.name || 'Oyuncu';
 
-    // EŞLEŞME!
     if (firstCard && firstCard.icon === card.icon) {
       const nextStreak = (state.streak || 0) + 1;
       const gained = 100 + (nextStreak - 1) * 50;
@@ -491,7 +484,6 @@ export function MemoryMatch({
       return;
     }
 
-    // EŞLEŞMEDİ — KARTLARI 1.25 SN GÖSTER VE KİLİTLE
     await updateGameState({
       ...state,
       flippedIndices: [firstIndex, cardIndex],
@@ -508,16 +500,14 @@ export function MemoryMatch({
   const TopStatusBar = (
     <div className="flex items-center justify-between pb-3.5 mb-5 border-b border-zinc-200 dark:border-zinc-800/90">
       <div className="flex items-center gap-2">
-        <span className="px-3 py-1 rounded-full bg-teal-100 dark:bg-teal-500/20 border border-teal-300 dark:border-teal-400/35 text-teal-900 dark:text-teal-200 font-extrabold text-sm">
-          {state.scores?.[uid] || 0} pts
-        </span>
+        <AnimatedScoreBadge score={state.scores?.[uid] || 0} accent="teal" />
         <span className="px-2.5 py-1 rounded-full bg-zinc-100 dark:bg-[#27272a] border border-zinc-300 dark:border-zinc-700 text-zinc-800 dark:text-zinc-200 font-bold text-xs">
           🃏 {matchedCount} / {totalPairs} Çift
         </span>
       </div>
       <button
         onClick={toggleMute}
-        className="text-xs font-bold px-3.5 py-1.5 rounded-full bg-zinc-100 dark:bg-[#27272a] hover:bg-zinc-200 dark:hover:bg-zinc-700 border border-zinc-300 dark:border-zinc-700/80 text-zinc-800 dark:text-zinc-200 transition"
+        className="text-xs font-bold px-3.5 py-1.5 rounded-full bg-zinc-100 dark:bg-[#27272a] hover:bg-zinc-200 dark:hover:bg-zinc-700 border border-zinc-300 dark:border-zinc-700/80 text-zinc-800 dark:text-zinc-200 transition cursor-pointer"
       >
         {muted ? '🔇 Ses Kapalı' : '🔊 Ses Açık'}
       </button>
@@ -551,7 +541,6 @@ export function MemoryMatch({
               Sırayla iki kart aç; eşleşen çifti bulursan puanı kapar ve <b>bir hamle daha</b> kazanırsın! Üst üste eşleştirmeler ekstra seri bonusu verir. Eşitlikte <b>3×4 uzatma</b> açılır.
             </p>
 
-            {/* MASA BOYUTU */}
             <div className="space-y-2.5">
               <label className="block text-xs font-bold text-zinc-600 dark:text-zinc-400 uppercase tracking-wider">
                 Masa Boyutu
@@ -570,7 +559,7 @@ export function MemoryMatch({
                         setSelectedCols(g.cols);
                         sound.select();
                       }}
-                      className={`py-2.5 px-3 rounded-2xl border text-center transition bento-press ${
+                      className={`py-2.5 px-3 rounded-2xl border text-center transition bento-press cursor-pointer ${
                         active
                           ? 'bg-teal-600 dark:bg-teal-500 border-teal-700 dark:border-teal-400 text-white shadow-[0_3px_0_#115e59]'
                           : 'bg-zinc-100 dark:bg-[#27272a] border-zinc-300 dark:border-zinc-700 text-zinc-800 dark:text-zinc-200 hover:border-zinc-400'
@@ -594,7 +583,7 @@ export function MemoryMatch({
                     setGridMode('custom');
                     sound.select();
                   }}
-                  className={`py-2.5 px-3 rounded-2xl border text-center transition bento-press ${
+                  className={`py-2.5 px-3 rounded-2xl border text-center transition bento-press cursor-pointer ${
                     gridMode === 'custom'
                       ? 'bg-teal-600 dark:bg-teal-500 border-teal-700 dark:border-teal-400 text-white shadow-[0_3px_0_#115e59]'
                       : 'bg-zinc-100 dark:bg-[#27272a] border-zinc-300 dark:border-zinc-700 text-zinc-800 dark:text-zinc-200 hover:border-zinc-400'
@@ -655,7 +644,6 @@ export function MemoryMatch({
               )}
             </div>
 
-            {/* KART GÖRSELLERİ */}
             <div className="space-y-2.5">
               <label className="block text-xs font-bold text-zinc-600 dark:text-zinc-400 uppercase tracking-wider">
                 Kart Görselleri
@@ -672,7 +660,7 @@ export function MemoryMatch({
                         setSelectedTheme(key);
                         sound.select();
                       }}
-                      className={`p-3 rounded-2xl border text-left space-y-1 transition bento-press ${
+                      className={`p-3 rounded-2xl border text-left space-y-1 transition bento-press cursor-pointer ${
                         active
                           ? 'bg-teal-50 dark:bg-teal-500/20 border-teal-600 dark:border-teal-400 ring-2 ring-teal-500/25'
                           : 'bg-zinc-100 dark:bg-[#27272a] border-zinc-300 dark:border-zinc-700 hover:border-zinc-400'
@@ -698,7 +686,7 @@ export function MemoryMatch({
             <button
               onClick={() => handleStartGame()}
               disabled={Boolean(customError)}
-              className="w-full py-3.5 rounded-full bg-teal-600 hover:bg-teal-500 dark:bg-teal-500 dark:hover:bg-teal-400 disabled:opacity-40 disabled:cursor-not-allowed font-extrabold text-white shadow-[0_4px_0_#115e59] bento-press transition"
+              className="w-full py-3.5 rounded-full bg-teal-600 hover:bg-teal-500 dark:bg-teal-500 dark:hover:bg-teal-400 disabled:opacity-40 disabled:cursor-not-allowed font-display font-extrabold text-white shadow-[0_4px_0_#115e59] bento-press transition cursor-pointer"
             >
               Kartları Diz ve Başla →
             </button>
@@ -736,7 +724,6 @@ export function MemoryMatch({
           </div>
         )}
 
-        {/* SIRA VE SÜRE ÇUBUĞU */}
         <div className="space-y-2">
           <div className="flex justify-between items-center gap-2">
             <div className="flex items-center gap-2 flex-wrap">
@@ -754,7 +741,7 @@ export function MemoryMatch({
                   : `⏳ Sıra: ${activePlayer?.name || '...'}`}
               </span>
               {state.streak > 0 && (
-                <span className="text-xs font-extrabold px-2.5 py-1 rounded-full bg-amber-100 dark:bg-amber-500/20 text-amber-900 dark:text-amber-200 border border-amber-300 dark:border-amber-500/40">
+                <span className="text-xs font-extrabold px-2.5 py-1 rounded-full bg-amber-100 dark:bg-amber-500/20 text-amber-900 dark:text-amber-200 border border-amber-300 dark:border-amber-500/40 animate-pop-in">
                   🔥 {state.streak}x Seri
                 </span>
               )}
@@ -781,7 +768,6 @@ export function MemoryMatch({
           </div>
         </div>
 
-        {/* SON HAMLE BİLDİRİMİ */}
         {state.lastEvent && (
           <div
             className={`px-3.5 py-2 rounded-2xl border text-xs font-bold ${
@@ -796,7 +782,6 @@ export function MemoryMatch({
           </div>
         )}
 
-        {/* KART IZGARASI */}
         <div
           className={`grid ${gridGapClass} mx-auto max-w-2xl`}
           style={{ gridTemplateColumns: `repeat(${state.cols}, minmax(0, 1fr))` }}
@@ -818,9 +803,9 @@ export function MemoryMatch({
                 disabled={!isMyTurn || isRevealed}
                 className={`relative aspect-square rounded-2xl border-2 flex items-center justify-center select-none transition-all duration-200 ${
                   isMatched
-                    ? 'bg-emerald-50 dark:bg-emerald-500/10 border-emerald-400/60 dark:border-emerald-500/40 opacity-80 scale-[0.97]'
+                    ? 'bg-emerald-50 dark:bg-emerald-500/10 border-emerald-400/60 dark:border-emerald-500/40 opacity-85 scale-[0.97]'
                     : isMismatchHighlight
-                    ? 'bg-rose-50 dark:bg-rose-500/20 border-rose-500 ring-2 ring-rose-500/30 scale-105'
+                    ? 'bg-rose-50 dark:bg-rose-500/20 border-rose-500 ring-2 ring-rose-500/30 animate-shake'
                     : isFlipped
                     ? 'bg-white dark:bg-zinc-900 border-teal-500 ring-2 ring-teal-500/30 scale-105 shadow-md'
                     : isMyTurn
@@ -856,7 +841,6 @@ export function MemoryMatch({
           })}
         </div>
 
-        {/* CANLI PUAN ŞERİDİ */}
         <div className="pt-2 border-t border-zinc-200 dark:border-zinc-800/90 flex flex-wrap gap-2">
           {sortedPlayers.map((p) => {
             const isCurrent = p.uid === activePlayerUid;
@@ -871,6 +855,7 @@ export function MemoryMatch({
               >
                 <span>
                   {isCurrent ? '▶ ' : ''}
+                  {p.avatar ? `${p.avatar} ` : ''}
                   {p.name}
                 </span>
                 <span className="font-mono font-black text-teal-700 dark:text-teal-300">
@@ -912,9 +897,10 @@ export function MemoryMatch({
               className="flex justify-between items-center p-3.5 rounded-2xl bg-zinc-100 dark:bg-[#27272a] border border-zinc-300 dark:border-zinc-700"
             >
               <span className="font-bold text-zinc-900 dark:text-white">
-                #{idx + 1} {p.name}
+                #{idx + 1} {p.avatar ? `${p.avatar} ` : ''}
+                {p.name}
               </span>
-              <span className="font-extrabold text-teal-700 dark:text-teal-300">
+              <span className="font-mono font-extrabold text-teal-700 dark:text-teal-300">
                 {state.scores?.[p.uid] || 0} puan ({state.pairsFound?.[p.uid] || 0} çift)
               </span>
             </div>
@@ -924,7 +910,7 @@ export function MemoryMatch({
         {isHost ? (
           <button
             onClick={handleStartTieBreaker}
-            className="w-full py-3.5 rounded-full bg-amber-500 hover:bg-amber-400 text-zinc-950 font-extrabold text-sm shadow-[0_4px_0_#9a3412] bento-press transition"
+            className="w-full py-3.5 rounded-full bg-amber-500 hover:bg-amber-400 text-zinc-950 font-display font-extrabold text-sm shadow-[0_4px_0_#9a3412] bento-press transition cursor-pointer"
           >
             3×4 Uzatma Turunu Başlat 🔥
           </button>
@@ -937,40 +923,25 @@ export function MemoryMatch({
     );
   }
 
-  // --- EKRAN 4: OYUN SONU ---
+  // --- EKRAN 4: OYUN SONU PODYUMU ---
   return (
-    <div className="space-y-6 text-center animate-pop-in">
-      <div className="space-y-1.5">
-        <div className="text-5xl">🏆</div>
-        <h2 className="text-2xl font-black text-zinc-900 dark:text-white">Oyun Bitti!</h2>
-        <p className="text-zinc-600 dark:text-zinc-400 text-sm font-medium">
-          🃏 Eşini Bul! ({state.rows}×{state.cols})
-        </p>
-      </div>
+    <div className="space-y-6">
+      <GamePodium
+        subtitle={`🃏 Eşini Bul! (${state.rows}×${state.cols})`}
+        players={players}
+        scores={state.scores || {}}
+        accent="teal"
+      />
 
-      <div className="space-y-2.5 text-left">
-        {sortedPlayers.map((p, idx) => (
-          <div
+      <div className="flex flex-wrap justify-center gap-2">
+        {sortedPlayers.map((p) => (
+          <span
             key={p.uid}
-            className={`flex justify-between items-center p-4 rounded-2xl border ${
-              idx === 0
-                ? 'bg-amber-100 dark:bg-amber-500/15 border-amber-400 dark:border-amber-400/40'
-                : 'bg-zinc-100 dark:bg-[#27272a] border-zinc-300 dark:border-zinc-700/80'
-            }`}
+            className="px-3 py-1 rounded-full bg-zinc-100 dark:bg-[#27272a] border border-zinc-200 dark:border-zinc-700 text-xs font-bold text-zinc-700 dark:text-zinc-300"
           >
-            <span className="font-bold text-zinc-900 dark:text-white">
-              {idx === 0 ? '🥇 ' : idx === 1 ? '🥈 ' : idx === 2 ? '🥉 ' : `${idx + 1}. `}
-              {p.name}
-            </span>
-            <div className="text-right">
-              <span className="font-extrabold text-teal-700 dark:text-teal-300">
-                {state.scores?.[p.uid] || 0} puan
-              </span>
-              <span className="ml-2 text-xs font-bold text-zinc-500 dark:text-zinc-400">
-                ({state.pairsFound?.[p.uid] || 0} çift)
-              </span>
-            </div>
-          </div>
+            {p.avatar ? `${p.avatar} ` : ''}
+            {p.name}: <span className="font-mono text-teal-700 dark:text-teal-300">{state.pairsFound?.[p.uid] || 0} çift</span>
+          </span>
         ))}
       </div>
 
@@ -978,25 +949,25 @@ export function MemoryMatch({
         <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 pt-2">
           <button
             onClick={() => handleStartGame(selectedRows, selectedCols, state.themeId)}
-            className="py-3 px-4 rounded-full bg-emerald-500 hover:bg-emerald-400 text-zinc-950 font-extrabold text-xs shadow-[0_4px_0_#065f46] bento-press transition"
+            className="py-3 px-4 rounded-full bg-emerald-500 hover:bg-emerald-400 text-zinc-950 font-display font-extrabold text-xs shadow-[0_4px_0_#065f46] bento-press transition cursor-pointer"
           >
             Tekrar Oyna
           </button>
           <button
             onClick={() => updateGameState(DEFAULT_STATE as unknown as Record<string, unknown>)}
-            className="py-3 px-4 rounded-full bg-teal-600 hover:bg-teal-500 text-white font-extrabold text-xs shadow-[0_4px_0_#115e59] bento-press transition"
+            className="py-3 px-4 rounded-full bg-teal-600 hover:bg-teal-500 text-white font-display font-extrabold text-xs shadow-[0_4px_0_#115e59] bento-press transition cursor-pointer"
           >
             Boyut / Tema Değiştir
           </button>
           <button
             onClick={() => updateRoomStatus('LOBBY')}
-            className="py-3 px-4 rounded-full bg-zinc-200 dark:bg-zinc-700 hover:bg-zinc-300 dark:hover:bg-zinc-600 text-zinc-900 dark:text-white font-extrabold text-xs shadow-[0_4px_0_#a1a1aa] dark:shadow-[0_4px_0_#27272a] bento-press transition"
+            className="py-3 px-4 rounded-full bg-zinc-200 dark:bg-zinc-700 hover:bg-zinc-300 dark:hover:bg-zinc-600 text-zinc-900 dark:text-white font-display font-extrabold text-xs shadow-[0_4px_0_#a1a1aa] dark:shadow-[0_4px_0_#27272a] bento-press transition cursor-pointer"
           >
             Lobiye Dön
           </button>
         </div>
       ) : (
-        <p className="text-xs text-zinc-600 dark:text-zinc-400">
+        <p className="text-center text-xs text-zinc-600 dark:text-zinc-400">
           Oda kurucusunun yeni hamlesi bekleniyor...
         </p>
       )}

@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
+import { AnimatedScoreBadge, GamePodium } from '../../core/components/GameUI';
 import { getMuted, setMuted, sound } from '../../core/sound';
 import type { GameComponentProps } from '../../core/types';
 
@@ -86,7 +87,7 @@ export function HotCold({
     ? { ...DEFAULT_STATE, ...(rawState as MineState) }
     : DEFAULT_STATE;
 
-  const players = Object.values(room.players || {}) as Array<{ uid: string; name: string }>;
+  const players = Object.values(room.players || {});
   const activePlayerUid = state.turnOrder?.[state.turnIndex];
   const activePlayer = players.find((p) => p.uid === activePlayerUid);
   const isMyTurn = state.phase === 'playing' && activePlayerUid === uid;
@@ -170,7 +171,7 @@ export function HotCold({
 
     if (prev !== 'round_over' && state.phase === 'round_over') {
       if (state.explodedUid === uid) {
-        sound.wrong();
+        sound.boom();
       } else {
         sound.correct();
       }
@@ -181,7 +182,6 @@ export function HotCold({
     }
   }, [state.phase]);
 
-  // 1. Host: Oyunu Başlat
   async function handleStartGame(overrideRange?: number, overrideRounds?: number) {
     if (!isHost) return;
     const range = overrideRange ?? selectedRange;
@@ -219,7 +219,6 @@ export function HotCold({
     });
   }
 
-  // Patlama yardımcısı (mayına basma veya süre bitimi)
   async function handleExplode(victimUid: string, reason: 'mine' | 'timeout', guessedVal?: number) {
     if (state.phase !== 'playing') return;
     const victimName = players.find((p) => p.uid === victimUid)?.name || 'Oyuncu';
@@ -249,7 +248,6 @@ export function HotCold({
     });
   }
 
-  // 2. Aktif Oyuncu: Sayı Tahmini Gönderir
   async function handleSubmitGuess(e: React.FormEvent) {
     e.preventDefault();
     if (!isMyTurn) return;
@@ -266,14 +264,11 @@ export function HotCold({
 
     setInputError('');
 
-    // MAYINA BASTI!
     if (val === state.mine) {
-      sound.wrong();
       await handleExplode(uid, 'mine', val);
       return;
     }
 
-    // GÜVENLİ HAMLE — ARALIĞI DARALT
     sound.select();
     const myName = players.find((p) => p.uid === uid)?.name || 'Oyuncu';
     const isBelow = val < state.mine;
@@ -300,7 +295,6 @@ export function HotCold({
     });
   }
 
-  // 3. Aktif Oyuncu: Yön Değiştir veya Pas Geç
   async function handleUsePower(power: 'reverse' | 'skip') {
     if (!isMyTurn) return;
     if (power === 'reverse' && myPowers.reverse <= 0) return;
@@ -338,7 +332,6 @@ export function HotCold({
     });
   }
 
-  // 4. Host: Sonraki Tur, Uzatma veya Bitiş
   async function handleNextRound() {
     if (!isHost) return;
 
@@ -410,16 +403,14 @@ export function HotCold({
   const TopStatusBar = (
     <div className="flex items-center justify-between pb-3.5 mb-5 border-b border-zinc-200 dark:border-zinc-800/90">
       <div className="flex items-center gap-2">
-        <span className="px-3 py-1 rounded-full bg-rose-100 dark:bg-rose-500/20 border border-rose-300 dark:border-rose-400/35 text-rose-900 dark:text-rose-200 font-extrabold text-sm">
-          {state.scores?.[uid] || 0} pts
-        </span>
+        <AnimatedScoreBadge score={state.scores?.[uid] || 0} accent="rose" />
         <span className="px-2.5 py-1 rounded-full bg-zinc-100 dark:bg-[#27272a] border border-zinc-300 dark:border-zinc-700 text-zinc-800 dark:text-zinc-200 font-bold text-xs">
           🔄{myPowers.reverse} • ⏭️{myPowers.skip}
         </span>
       </div>
       <button
         onClick={toggleMute}
-        className="text-xs font-bold px-3.5 py-1.5 rounded-full bg-zinc-100 dark:bg-[#27272a] hover:bg-zinc-200 dark:hover:bg-zinc-700 border border-zinc-300 dark:border-zinc-700/80 text-zinc-800 dark:text-zinc-200 transition"
+        className="text-xs font-bold px-3.5 py-1.5 rounded-full bg-zinc-100 dark:bg-[#27272a] hover:bg-zinc-200 dark:hover:bg-zinc-700 border border-zinc-300 dark:border-zinc-700/80 text-zinc-800 dark:text-zinc-200 transition cursor-pointer"
       >
         {muted ? '🔇 Ses Kapalı' : '🔊 Ses Açık'}
       </button>
@@ -466,7 +457,7 @@ export function HotCold({
                       setSelectedRange(rng);
                       sound.select();
                     }}
-                    className={`py-2.5 rounded-full font-extrabold text-sm border transition bento-press ${
+                    className={`py-2.5 rounded-full font-extrabold text-sm border transition bento-press cursor-pointer ${
                       selectedRange === rng
                         ? 'bg-rose-600 dark:bg-rose-500 border-rose-700 dark:border-rose-400 text-white shadow-[0_3px_0_#881337]'
                         : 'bg-zinc-100 dark:bg-[#27272a] border-zinc-300 dark:border-zinc-700 text-zinc-800 dark:text-zinc-300 hover:border-zinc-400'
@@ -491,7 +482,7 @@ export function HotCold({
                       setSelectedRounds(rnd);
                       sound.select();
                     }}
-                    className={`py-2.5 rounded-full font-extrabold text-sm border transition bento-press ${
+                    className={`py-2.5 rounded-full font-extrabold text-sm border transition bento-press cursor-pointer ${
                       selectedRounds === rnd
                         ? 'bg-rose-600 dark:bg-rose-500 border-rose-700 dark:border-rose-400 text-white shadow-[0_3px_0_#881337]'
                         : 'bg-zinc-100 dark:bg-[#27272a] border-zinc-300 dark:border-zinc-700 text-zinc-800 dark:text-zinc-300 hover:border-zinc-400'
@@ -505,7 +496,7 @@ export function HotCold({
 
             <button
               onClick={() => handleStartGame()}
-              className="w-full py-3.5 rounded-full bg-rose-600 hover:bg-rose-500 dark:bg-rose-500 dark:hover:bg-rose-400 font-extrabold text-white shadow-[0_4px_0_#881337] bento-press transition"
+              className="w-full py-3.5 rounded-full bg-rose-600 hover:bg-rose-500 dark:bg-rose-500 dark:hover:bg-rose-400 font-display font-extrabold text-white shadow-[0_4px_0_#881337] bento-press transition cursor-pointer"
             >
               Mayını Kur ve Başla →
             </button>
@@ -569,7 +560,6 @@ export function HotCold({
           </div>
         </div>
 
-        {/* DARALAN TEHLİKE ARALIĞI */}
         <div
           className={`p-6 rounded-3xl border text-center space-y-2 transition ${
             isDangerZone
@@ -601,7 +591,6 @@ export function HotCold({
           </div>
         </div>
 
-        {/* TAHMİN FORMU */}
         <form onSubmit={handleSubmitGuess} className="space-y-2">
           <div className="flex gap-2.5">
             <input
@@ -624,23 +613,24 @@ export function HotCold({
             <button
               type="submit"
               disabled={!isMyTurn || guessInput.trim() === ''}
-              className="px-6 py-4 rounded-full bg-rose-600 hover:bg-rose-500 disabled:opacity-40 text-white font-extrabold shadow-[0_4px_0_#881337] bento-press transition"
+              className="px-6 py-4 rounded-full bg-rose-600 hover:bg-rose-500 disabled:opacity-40 text-white font-display font-extrabold shadow-[0_4px_0_#881337] bento-press transition cursor-pointer"
             >
               Söyle
             </button>
           </div>
           {inputError && (
-            <p className="text-xs font-bold text-rose-600 dark:text-rose-400 px-1">{inputError}</p>
+            <p className="text-xs font-bold text-rose-600 dark:text-rose-400 px-1 animate-shake">
+              {inputError}
+            </p>
           )}
         </form>
 
-        {/* SABOTAJ KARTLARI */}
         <div className="grid grid-cols-2 gap-3">
           <button
             type="button"
             onClick={() => handleUsePower('reverse')}
             disabled={!isMyTurn || myPowers.reverse <= 0}
-            className="py-3 px-4 rounded-2xl bg-amber-100 dark:bg-amber-500/20 hover:bg-amber-200 dark:hover:bg-amber-500/30 border border-amber-400/70 text-amber-950 dark:text-amber-200 font-extrabold text-xs disabled:opacity-35 disabled:cursor-not-allowed bento-press transition"
+            className="py-3 px-4 rounded-2xl bg-amber-100 dark:bg-amber-500/20 hover:bg-amber-200 dark:hover:bg-amber-500/30 border border-amber-400/70 text-amber-950 dark:text-amber-200 font-extrabold text-xs disabled:opacity-35 disabled:cursor-not-allowed bento-press transition cursor-pointer"
           >
             🔄 Yön Değiştir ({myPowers.reverse})
           </button>
@@ -648,13 +638,12 @@ export function HotCold({
             type="button"
             onClick={() => handleUsePower('skip')}
             disabled={!isMyTurn || myPowers.skip <= 0}
-            className="py-3 px-4 rounded-2xl bg-sky-100 dark:bg-sky-500/20 hover:bg-sky-200 dark:hover:bg-sky-500/30 border border-sky-400/70 text-sky-950 dark:text-sky-200 font-extrabold text-xs disabled:opacity-35 disabled:cursor-not-allowed bento-press transition"
+            className="py-3 px-4 rounded-2xl bg-sky-100 dark:bg-sky-500/20 hover:bg-sky-200 dark:hover:bg-sky-500/30 border border-sky-400/70 text-sky-950 dark:text-sky-200 font-extrabold text-xs disabled:opacity-35 disabled:cursor-not-allowed bento-press transition cursor-pointer"
           >
             ⏭️ Pas Geç ({myPowers.skip})
           </button>
         </div>
 
-        {/* SON HAMLELER */}
         <div className="space-y-2">
           <div className="text-[11px] font-extrabold uppercase tracking-wider text-zinc-600 dark:text-zinc-400">
             Son Hamleler
@@ -703,7 +692,7 @@ export function HotCold({
       <div className="space-y-5 animate-pop-in">
         {TopStatusBar}
 
-        <div className="p-6 rounded-3xl bg-rose-100 dark:bg-rose-500/15 border border-rose-400/70 text-center space-y-2">
+        <div className="p-6 rounded-3xl bg-rose-100 dark:bg-rose-500/15 border border-rose-400/70 text-center space-y-2 animate-shake">
           <div className="text-5xl">💥</div>
           <div className="text-xs font-extrabold uppercase tracking-wider text-rose-800 dark:text-rose-300">
             {state.explodedReason === 'timeout'
@@ -711,6 +700,7 @@ export function HotCold({
               : 'Mayına Bastı!'}
           </div>
           <div className="text-3xl font-black text-zinc-900 dark:text-white">
+            {victim?.avatar ? `${victim.avatar} ` : ''}
             {victim?.name} PATLADI!
           </div>
           <p className="text-sm font-bold text-zinc-800 dark:text-zinc-200">
@@ -733,8 +723,11 @@ export function HotCold({
                 className="px-3.5 py-1.5 rounded-full bg-white dark:bg-[#27272a] border border-zinc-300 dark:border-zinc-700 text-xs flex items-center gap-2"
               >
                 <span className="text-zinc-600 dark:text-zinc-400 font-bold">#{i + 1}</span>
-                <span className="font-bold text-zinc-900 dark:text-white">{p.name}</span>
-                <span className="font-extrabold text-rose-700 dark:text-rose-300">
+                <span className="font-bold text-zinc-900 dark:text-white">
+                  {p.avatar ? `${p.avatar} ` : ''}
+                  {p.name}
+                </span>
+                <span className="font-mono font-extrabold text-rose-700 dark:text-rose-300">
                   {state.scores?.[p.uid] || 0}
                 </span>
               </div>
@@ -746,7 +739,7 @@ export function HotCold({
           {isHost ? (
             <button
               onClick={handleNextRound}
-              className="px-6 py-2.5 rounded-full bg-rose-600 hover:bg-rose-500 text-white font-extrabold text-sm shadow-[0_4px_0_#881337] bento-press transition"
+              className="px-6 py-2.5 rounded-full bg-rose-600 hover:bg-rose-500 text-white font-display font-extrabold text-sm shadow-[0_4px_0_#881337] bento-press transition cursor-pointer"
             >
               {state.currentRound >= state.totalRounds ? 'Sonuçları Kontrol Et →' : 'Sonraki Tur →'}
             </button>
@@ -760,61 +753,39 @@ export function HotCold({
     );
   }
 
-  // --- EKRAN 4: OYUN SONU ---
+  // --- EKRAN 4: OYUN SONU PODYUMU ---
   return (
-    <div className="space-y-6 text-center animate-pop-in">
-      <div className="space-y-1.5">
-        <div className="text-5xl">🏆</div>
-        <h2 className="text-2xl font-black text-zinc-900 dark:text-white">Oyun Bitti!</h2>
-        <p className="text-zinc-600 dark:text-zinc-400 text-sm font-medium">
-          💣 Mayına Bastın!
-        </p>
-      </div>
-
-      <div className="space-y-2.5 text-left">
-        {sortedPlayers.map((p, idx) => (
-          <div
-            key={p.uid}
-            className={`flex justify-between items-center p-4 rounded-2xl border ${
-              idx === 0
-                ? 'bg-amber-100 dark:bg-amber-500/15 border-amber-400 dark:border-amber-400/40'
-                : 'bg-zinc-100 dark:bg-[#27272a] border-zinc-300 dark:border-zinc-700/80'
-            }`}
-          >
-            <span className="font-bold text-zinc-900 dark:text-white">
-              {idx === 0 ? '🥇 ' : idx === 1 ? '🥈 ' : idx === 2 ? '🥉 ' : `${idx + 1}. `}
-              {p.name}
-            </span>
-            <span className="font-extrabold text-rose-700 dark:text-rose-300">
-              {state.scores?.[p.uid] || 0} puan
-            </span>
-          </div>
-        ))}
-      </div>
+    <div className="space-y-6">
+      <GamePodium
+        subtitle="💣 Mayına Bastın!"
+        players={players}
+        scores={state.scores || {}}
+        accent="rose"
+      />
 
       {isHost ? (
         <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 pt-2">
           <button
             onClick={() => handleStartGame(state.maxRange, state.totalRounds)}
-            className="py-3 px-4 rounded-full bg-emerald-500 hover:bg-emerald-400 text-zinc-950 font-extrabold text-xs shadow-[0_4px_0_#065f46] bento-press transition"
+            className="py-3 px-4 rounded-full bg-emerald-500 hover:bg-emerald-400 text-zinc-950 font-display font-extrabold text-xs shadow-[0_4px_0_#065f46] bento-press transition cursor-pointer"
           >
             Tekrar Oyna
           </button>
           <button
             onClick={() => updateGameState(DEFAULT_STATE as unknown as Record<string, unknown>)}
-            className="py-3 px-4 rounded-full bg-rose-600 hover:bg-rose-500 text-white font-extrabold text-xs shadow-[0_4px_0_#881337] bento-press transition"
+            className="py-3 px-4 rounded-full bg-rose-600 hover:bg-rose-500 text-white font-display font-extrabold text-xs shadow-[0_4px_0_#881337] bento-press transition cursor-pointer"
           >
             Ayarları Değiştir
           </button>
           <button
             onClick={() => updateRoomStatus('LOBBY')}
-            className="py-3 px-4 rounded-full bg-zinc-200 dark:bg-zinc-700 hover:bg-zinc-300 dark:hover:bg-zinc-600 text-zinc-900 dark:text-white font-extrabold text-xs shadow-[0_4px_0_#a1a1aa] dark:shadow-[0_4px_0_#27272a] bento-press transition"
+            className="py-3 px-4 rounded-full bg-zinc-200 dark:bg-zinc-700 hover:bg-zinc-300 dark:hover:bg-zinc-600 text-zinc-900 dark:text-white font-display font-extrabold text-xs shadow-[0_4px_0_#a1a1aa] dark:shadow-[0_4px_0_#27272a] bento-press transition cursor-pointer"
           >
             Lobiye Dön
           </button>
         </div>
       ) : (
-        <p className="text-xs text-zinc-600 dark:text-zinc-400">
+        <p className="text-center text-xs text-zinc-600 dark:text-zinc-400">
           Oda kurucusunun yeni hamlesi bekleniyor...
         </p>
       )}

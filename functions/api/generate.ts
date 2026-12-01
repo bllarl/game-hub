@@ -5,6 +5,8 @@ interface Env {
 interface GenerateRequest {
   systemPrompt: string;
   userPrompt: string;
+  temperature?: number;
+  reasoningEffort?: 'low' | 'medium' | 'high';
 }
 
 interface GroqResponse {
@@ -52,7 +54,8 @@ async function callGroq(
   systemPrompt: string,
   userPrompt: string,
   useJsonObjectMode: boolean,
-  temperature: number
+  temperature: number,
+  reasoningEffort: 'low' | 'medium' | 'high'
 ): Promise<{ ok: boolean; status: number; data: GroqResponse }> {
   const payload: Record<string, unknown> = {
     model: 'openai/gpt-oss-120b',
@@ -60,7 +63,7 @@ async function callGroq(
       { role: 'system', content: systemPrompt },
       { role: 'user', content: userPrompt },
     ],
-    reasoning_effort: 'low',
+    reasoning_effort: reasoningEffort,
     max_completion_tokens: 8192,
     temperature,
   };
@@ -93,13 +96,21 @@ export const onRequestPost: PagesFunction<Env> = async (context) => {
     }
 
     const body = (await context.request.json()) as GenerateRequest;
+    const temperature = typeof body.temperature === 'number' ? body.temperature : 0.7;
+    const reasoningEffort = body.reasoningEffort ?? 'low';
 
     const safeSystemPrompt = `${body.systemPrompt}
 
 ÖNEMLİ JSON KURALI: Yanıtın SADECE geçerli ve eksiksiz bir JSON objesi olmalıdır. String değerlerin içinde asla çift tırnak (") kullanma, alıntı gerekirse tek tırnak (') kullan. Markdown kod bloğu veya ekstra açıklama yazma.`;
 
-    // 1. Deneme: Katı json_object modu + düşük reasoning
-    const first = await callGroq(apiKey, safeSystemPrompt, body.userPrompt, true, 0.65);
+    const first = await callGroq(
+      apiKey,
+      safeSystemPrompt,
+      body.userPrompt,
+      true,
+      temperature,
+      reasoningEffort
+    );
 
     if (first.ok) {
       const valid = extractValidJson(first.data.choices?.[0]?.message?.content);
@@ -116,7 +127,6 @@ export const onRequestPost: PagesFunction<Env> = async (context) => {
       String(first.data.error?.message || '').includes('Failed to validate JSON');
 
     if (isJsonValidationError) {
-      // 2. Kurtarma: Groq'un döndürdüğü failed_generation zaten kurtarılabilir JSON ise direkt dön
       const salvaged = extractValidJson(first.data.error?.failed_generation);
       if (salvaged) {
         return new Response(salvaged, {
@@ -125,8 +135,14 @@ export const onRequestPost: PagesFunction<Env> = async (context) => {
         });
       }
 
-      // 3. Kurtarma: json_object kısıtı olmadan tek seferlik yedek istek
-      const fallback = await callGroq(apiKey, safeSystemPrompt, body.userPrompt, false, 0.5);
+      const fallback = await callGroq(
+        apiKey,
+        safeSystemPrompt,
+        body.userPrompt,
+        false,
+        Math.min(temperature, 0.4),
+        'low'
+      );
       if (fallback.ok) {
         const validFallback = extractValidJson(fallback.data.choices?.[0]?.message?.content);
         if (validFallback) {

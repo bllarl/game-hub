@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
+import { AnimatedScoreBadge, GamePodium } from '../../core/components/GameUI';
 import { getMuted, setMuted, sound } from '../../core/sound';
 import type { GameComponentProps } from '../../core/types';
 
@@ -61,7 +62,6 @@ const BOX_POOL: PlayerBox[] = [
 
 function dealBoxes(playerUids: string[]): Record<string, PlayerBox> {
   const deck: PlayerBox[] = [];
-  // Her turda en az 1 Elmas ve 1 Bomba garanti olsun
   deck.push(BOX_POOL[0], BOX_POOL[3]);
   while (deck.length < playerUids.length) {
     deck.push(BOX_POOL[Math.floor(Math.random() * BOX_POOL.length)]);
@@ -95,7 +95,7 @@ export function BoxDuel({
     ? { ...DEFAULT_STATE, ...(rawState as BoxDuelState) }
     : DEFAULT_STATE;
 
-  const players = Object.values(room.players || {}) as Array<{ uid: string; name: string }>;
+  const players = Object.values(room.players || {});
   const isTieBreaker = (state.tiedPlayerIds?.length || 0) > 0;
   const activePlayers = isTieBreaker
     ? players.filter((p) => state.tiedPlayerIds.includes(p.uid))
@@ -166,10 +166,12 @@ export function BoxDuel({
 
     if (prev !== 'reveal' && state.phase === 'reveal') {
       const finalBox = state.boxes?.[uid];
-      if (finalBox && finalBox.points >= 0) {
-        sound.correct();
+      if (finalBox?.type === 'bomb') {
+        sound.boom();
+      } else if (finalBox && finalBox.points > 0) {
+        sound.correct(finalBox.type === 'jackpot' ? 3 : 0);
       } else if (finalBox) {
-        sound.wrong();
+        sound.select();
       }
     }
 
@@ -178,7 +180,6 @@ export function BoxDuel({
     }
   }, [state.phase]);
 
-  // 1. Host: Oyunu Başlat
   async function handleStartGame(overrideRounds?: number) {
     if (!isHost) return;
     const rounds = overrideRounds ?? selectedRounds;
@@ -207,7 +208,6 @@ export function BoxDuel({
     });
   }
 
-  // 2. Oyuncu: Kısmi Güncelleme ile Aksiyon Seçer
   async function handleChooseAction(action: PlayerAction) {
     if (state.phase !== 'action' || !amIActive) return;
     if (action.type === 'shield' && myShields <= 0) return;
@@ -217,7 +217,6 @@ export function BoxDuel({
     await patchGameState(`actions.${uid}`, action);
   }
 
-  // 3. Host: Tüm Gizli Hamleleri Çözer
   async function handleResolveRound() {
     if (!isHost || state.phase !== 'action') return;
 
@@ -230,7 +229,6 @@ export function BoxDuel({
 
     const getName = (id: string) => players.find((p) => p.uid === id)?.name || 'Oyuncu';
 
-    // 1) Kalkanları işaretle ve hakkını düş
     const shieldedSet = new Set<string>();
     activePlayers.forEach((p) => {
       const act = state.actions?.[p.uid];
@@ -244,7 +242,6 @@ export function BoxDuel({
       }
     });
 
-    // 2) Zorla Takas hamlelerini uygula (karşılıklı takas çakışması engelli)
     activePlayers.forEach((p) => {
       const act = state.actions?.[p.uid];
       if (act?.type !== 'swap' || !act.targetUid) return;
@@ -280,7 +277,6 @@ export function BoxDuel({
       });
     });
 
-    // 3) Kutu puanları ve Barışçıl Cesaret Bonusu
     activePlayers.forEach((p) => {
       const box = currentBoxes[p.uid];
       const act = state.actions?.[p.uid] || { type: 'peace' };
@@ -307,7 +303,6 @@ export function BoxDuel({
     });
   }
 
-  // 4. Host: Sonraki Tur, Uzatma veya Bitiş
   async function handleNextRound() {
     if (!isHost) return;
 
@@ -354,23 +349,17 @@ export function BoxDuel({
     });
   }
 
-  const sortedPlayers = [...players].sort(
-    (a, b) => (state.scores?.[b.uid] || 0) - (state.scores?.[a.uid] || 0)
-  );
-
   const TopStatusBar = (
     <div className="flex items-center justify-between pb-3.5 mb-5 border-b border-zinc-200 dark:border-zinc-800/90">
       <div className="flex items-center gap-2.5">
-        <span className="px-3 py-1 rounded-full bg-violet-100 dark:bg-violet-500/20 border border-violet-300 dark:border-violet-400/35 text-violet-900 dark:text-violet-200 font-extrabold text-sm">
-          {state.scores?.[uid] || 0} pts
-        </span>
+        <AnimatedScoreBadge score={state.scores?.[uid] || 0} accent="violet" />
         <span className="px-3 py-1 rounded-full bg-sky-100 dark:bg-sky-500/20 border border-sky-300 dark:border-sky-400/35 text-sky-900 dark:text-sky-200 font-extrabold text-xs">
           🛡️ {myShields} Kalkan
         </span>
       </div>
       <button
         onClick={toggleMute}
-        className="text-xs font-bold px-3.5 py-1.5 rounded-full bg-zinc-100 dark:bg-[#27272a] hover:bg-zinc-200 dark:hover:bg-zinc-700 border border-zinc-300 dark:border-zinc-700/80 text-zinc-800 dark:text-zinc-200 transition"
+        className="text-xs font-bold px-3.5 py-1.5 rounded-full bg-zinc-100 dark:bg-[#27272a] hover:bg-zinc-200 dark:hover:bg-zinc-700 border border-zinc-300 dark:border-zinc-700/80 text-zinc-800 dark:text-zinc-200 transition cursor-pointer"
       >
         {muted ? '🔇 Ses Kapalı' : '🔊 Ses Açık'}
       </button>
@@ -417,7 +406,7 @@ export function BoxDuel({
                       setSelectedRounds(rnd);
                       sound.select();
                     }}
-                    className={`py-2.5 rounded-full font-extrabold text-sm border transition bento-press ${
+                    className={`py-2.5 rounded-full font-extrabold text-sm border transition bento-press cursor-pointer ${
                       selectedRounds === rnd
                         ? 'bg-violet-600 dark:bg-violet-500 border-violet-700 dark:border-violet-400 text-white shadow-[0_3px_0_#4c1d95]'
                         : 'bg-zinc-100 dark:bg-[#27272a] border-zinc-300 dark:border-zinc-700 text-zinc-800 dark:text-zinc-300 hover:border-zinc-400'
@@ -431,7 +420,7 @@ export function BoxDuel({
 
             <button
               onClick={() => handleStartGame()}
-              className="w-full py-3.5 rounded-full bg-violet-600 hover:bg-violet-500 dark:bg-violet-500 dark:hover:bg-violet-400 font-extrabold text-white shadow-[0_4px_0_#4c1d95] bento-press transition"
+              className="w-full py-3.5 rounded-full bg-violet-600 hover:bg-violet-500 dark:bg-violet-500 dark:hover:bg-violet-400 font-display font-extrabold text-white shadow-[0_4px_0_#4c1d95] bento-press transition cursor-pointer"
             >
               Kutuları Dağıt ve Başla →
             </button>
@@ -493,13 +482,12 @@ export function BoxDuel({
 
         {amIActive && myBox ? (
           <>
-            {/* SADECE SENİN GÖRDÜĞÜN KUTU */}
             <div
               className={`p-6 rounded-3xl border text-center space-y-1.5 ${
                 myBox.type === 'bomb'
-                  ? 'bg-rose-100 dark:bg-rose-500/15 border-rose-400/70'
+                  ? 'bg-rose-100 dark:bg-rose-500/15 border-rose-400/70 animate-shake'
                   : myBox.type === 'jackpot'
-                  ? 'bg-emerald-100 dark:bg-emerald-500/15 border-emerald-400/70'
+                  ? 'bg-emerald-100 dark:bg-emerald-500/15 border-emerald-400/70 animate-correct-ring'
                   : 'bg-zinc-100 dark:bg-[#27272a]/80 border-zinc-300 dark:border-zinc-700'
               }`}
             >
@@ -510,12 +498,11 @@ export function BoxDuel({
               <div className="text-2xl font-black text-zinc-900 dark:text-white">{myBox.label}</div>
             </div>
 
-            {/* 3 ANA AKSİYON */}
             <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
               <button
                 onClick={() => handleChooseAction({ type: 'shield' })}
                 disabled={myShields <= 0}
-                className={`p-4 rounded-2xl border text-left space-y-1 bento-press transition disabled:opacity-40 disabled:cursor-not-allowed ${
+                className={`p-4 rounded-2xl border text-left space-y-1 bento-press transition cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed ${
                   myAction?.type === 'shield'
                     ? 'bg-sky-100 dark:bg-sky-500/25 border-sky-600 dark:border-sky-400 ring-2 ring-sky-500/30'
                     : 'bg-white dark:bg-[#27272a] border-zinc-300 dark:border-zinc-700 hover:border-sky-500'
@@ -530,8 +517,11 @@ export function BoxDuel({
               </button>
 
               <button
-                onClick={() => setSwapMode(true)}
-                className={`p-4 rounded-2xl border text-left space-y-1 bento-press transition ${
+                onClick={() => {
+                  sound.select();
+                  setSwapMode(true);
+                }}
+                className={`p-4 rounded-2xl border text-left space-y-1 bento-press transition cursor-pointer ${
                   myAction?.type === 'swap' || swapMode
                     ? 'bg-rose-100 dark:bg-rose-500/25 border-rose-600 dark:border-rose-400 ring-2 ring-rose-500/30'
                     : 'bg-white dark:bg-[#27272a] border-zinc-300 dark:border-zinc-700 hover:border-rose-500'
@@ -553,7 +543,7 @@ export function BoxDuel({
 
               <button
                 onClick={() => handleChooseAction({ type: 'peace' })}
-                className={`p-4 rounded-2xl border text-left space-y-1 bento-press transition ${
+                className={`p-4 rounded-2xl border text-left space-y-1 bento-press transition cursor-pointer ${
                   myAction?.type === 'peace'
                     ? 'bg-emerald-100 dark:bg-emerald-500/25 border-emerald-600 dark:border-emerald-400 ring-2 ring-emerald-500/30'
                     : 'bg-white dark:bg-[#27272a] border-zinc-300 dark:border-zinc-700 hover:border-emerald-500'
@@ -568,7 +558,6 @@ export function BoxDuel({
               </button>
             </div>
 
-            {/* ZORLA TAKAS HEDEF SEÇİMİ */}
             {swapMode && (
               <div className="p-4 rounded-2xl bg-rose-50 dark:bg-rose-500/10 border border-rose-300 dark:border-rose-500/40 space-y-2.5 animate-fade-in-up">
                 <div className="text-xs font-extrabold uppercase tracking-wider text-rose-800 dark:text-rose-300">
@@ -582,13 +571,16 @@ export function BoxDuel({
                       <button
                         key={p.uid}
                         onClick={() => handleChooseAction({ type: 'swap', targetUid: p.uid })}
-                        className={`px-4 py-2 rounded-full border text-xs font-extrabold flex items-center gap-2 bento-press transition ${
+                        className={`px-4 py-2 rounded-full border text-xs font-extrabold flex items-center gap-2 bento-press transition cursor-pointer ${
                           isSelected
                             ? 'bg-rose-600 text-white border-rose-700'
                             : 'bg-white dark:bg-[#27272a] text-zinc-900 dark:text-white border-zinc-300 dark:border-zinc-700 hover:border-rose-500'
                         }`}
                       >
-                        <span>{p.name}</span>
+                        <span>
+                          {p.avatar ? `${p.avatar} ` : ''}
+                          {p.name}
+                        </span>
                         <span className="opacity-75">🛡️{pShields}</span>
                       </button>
                     );
@@ -606,7 +598,6 @@ export function BoxDuel({
           </div>
         )}
 
-        {/* KİMLER HAMLE YAPTI + HOST ÇÖZME BUTONU */}
         <div className="pt-3 border-t border-zinc-200 dark:border-zinc-800/90 space-y-3">
           <div className="flex flex-wrap gap-2">
             {activePlayers.map((p) => {
@@ -632,7 +623,7 @@ export function BoxDuel({
               <button
                 onClick={handleResolveRound}
                 disabled={!allActed}
-                className="px-6 py-2.5 rounded-full bg-amber-500 hover:bg-amber-400 disabled:opacity-40 disabled:cursor-not-allowed text-zinc-950 font-extrabold text-sm shadow-[0_4px_0_#9a3412] bento-press transition"
+                className="px-6 py-2.5 rounded-full bg-amber-500 hover:bg-amber-400 disabled:opacity-40 disabled:cursor-not-allowed text-zinc-950 font-display font-extrabold text-sm shadow-[0_4px_0_#9a3412] bento-press transition cursor-pointer"
               >
                 {allActed ? 'Hamleleri Çöz! 💥' : 'Herkesin Hamlesi Bekleniyor...'}
               </button>
@@ -656,7 +647,6 @@ export function BoxDuel({
           </h3>
         </div>
 
-        {/* OLAY GÜNLÜĞÜ */}
         {state.roundLogs && state.roundLogs.length > 0 && (
           <div className="space-y-2">
             <div className="text-[11px] font-extrabold uppercase tracking-wider text-zinc-600 dark:text-zinc-400">
@@ -665,7 +655,8 @@ export function BoxDuel({
             {state.roundLogs.map((log, i) => (
               <div
                 key={i}
-                className={`p-3 rounded-2xl border text-xs font-bold ${
+                style={{ animationDelay: `${i * 45}ms` }}
+                className={`animate-fade-in-up p-3 rounded-2xl border text-xs font-bold ${
                   log.tone === 'good'
                     ? 'bg-emerald-100 dark:bg-emerald-500/15 border-emerald-300 dark:border-emerald-500/40 text-emerald-900 dark:text-emerald-200'
                     : log.tone === 'bad'
@@ -679,19 +670,24 @@ export function BoxDuel({
           </div>
         )}
 
-        {/* KİMDE NE KALDI */}
         <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
           {activePlayers.map((p) => {
             const box = state.boxes?.[p.uid];
+            const isBomb = box?.type === 'bomb';
             return (
               <div
                 key={p.uid}
-                className="p-3.5 rounded-2xl bg-zinc-100 dark:bg-[#27272a]/80 border border-zinc-200 dark:border-zinc-700 flex items-center justify-between"
+                className={`p-3.5 rounded-2xl border flex items-center justify-between ${
+                  isBomb
+                    ? 'bg-rose-100/80 dark:bg-rose-500/15 border-rose-400/70 animate-shake'
+                    : 'bg-zinc-100 dark:bg-[#27272a]/80 border-zinc-200 dark:border-zinc-700'
+                }`}
               >
                 <div className="flex items-center gap-2.5">
                   <span className="text-2xl">{box?.icon || '📦'}</span>
                   <div>
                     <div className="font-extrabold text-zinc-900 dark:text-white text-sm">
+                      {p.avatar ? `${p.avatar} ` : ''}
                       {p.name}
                     </div>
                     <div className="text-xs font-bold text-zinc-600 dark:text-zinc-400">
@@ -699,7 +695,7 @@ export function BoxDuel({
                     </div>
                   </div>
                 </div>
-                <span className="font-extrabold text-violet-700 dark:text-violet-300 text-sm">
+                <span className="font-mono font-extrabold text-violet-700 dark:text-violet-300 text-sm">
                   {state.scores?.[p.uid] || 0} pts
                 </span>
               </div>
@@ -711,7 +707,7 @@ export function BoxDuel({
           {isHost ? (
             <button
               onClick={handleNextRound}
-              className="px-6 py-2.5 rounded-full bg-violet-600 hover:bg-violet-500 text-white font-extrabold text-sm shadow-[0_4px_0_#4c1d95] bento-press transition"
+              className="px-6 py-2.5 rounded-full bg-violet-600 hover:bg-violet-500 text-white font-display font-extrabold text-sm shadow-[0_4px_0_#4c1d95] bento-press transition cursor-pointer"
             >
               {state.currentRound >= state.totalRounds ? 'Sonuçları Kontrol Et →' : 'Sonraki Tur →'}
             </button>
@@ -725,61 +721,39 @@ export function BoxDuel({
     );
   }
 
-  // --- EKRAN 4: OYUN SONU ---
+  // --- EKRAN 4: OYUN SONU PODYUMU ---
   return (
-    <div className="space-y-6 text-center animate-pop-in">
-      <div className="space-y-1.5">
-        <div className="text-5xl">🏆</div>
-        <h2 className="text-2xl font-black text-zinc-900 dark:text-white">Oyun Bitti!</h2>
-        <p className="text-zinc-600 dark:text-zinc-400 text-sm font-medium">
-          👀 Kutuna Bak & Kitle
-        </p>
-      </div>
-
-      <div className="space-y-2.5 text-left">
-        {sortedPlayers.map((p, idx) => (
-          <div
-            key={p.uid}
-            className={`flex justify-between items-center p-4 rounded-2xl border ${
-              idx === 0
-                ? 'bg-amber-100 dark:bg-amber-500/15 border-amber-400 dark:border-amber-400/40'
-                : 'bg-zinc-100 dark:bg-[#27272a] border-zinc-300 dark:border-zinc-700/80'
-            }`}
-          >
-            <span className="font-bold text-zinc-900 dark:text-white">
-              {idx === 0 ? '🥇 ' : idx === 1 ? '🥈 ' : idx === 2 ? '🥉 ' : `${idx + 1}. `}
-              {p.name}
-            </span>
-            <span className="font-extrabold text-violet-700 dark:text-violet-300">
-              {state.scores?.[p.uid] || 0} puan
-            </span>
-          </div>
-        ))}
-      </div>
+    <div className="space-y-6">
+      <GamePodium
+        subtitle="👀 Kutuna Bak & Kitle"
+        players={players}
+        scores={state.scores || {}}
+        accent="violet"
+      />
 
       {isHost ? (
         <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 pt-2">
           <button
             onClick={() => handleStartGame(state.totalRounds)}
-            className="py-3 px-4 rounded-full bg-emerald-500 hover:bg-emerald-400 text-zinc-950 font-extrabold text-xs shadow-[0_4px_0_#065f46] bento-press transition"
+            className="py-3 px-4 rounded-full bg-emerald-500 hover:bg-emerald-400 text-zinc-950 font-display font-extrabold text-xs shadow-[0_4px_0_#065f46] bento-press transition cursor-pointer"
           >
             Tekrar Oyna
           </button>
           <button
             onClick={() => updateGameState(DEFAULT_STATE as unknown as Record<string, unknown>)}
-            className="py-3 px-4 rounded-full bg-violet-600 hover:bg-violet-500 text-white font-extrabold text-xs shadow-[0_4px_0_#4c1d95] bento-press transition"
+            className="py-3 px-4 rounded-full bg-violet-600 hover:bg-violet-500 text-white font-display font-extrabold text-xs shadow-[0_4px_0_#4c1d95] bento-press transition cursor-pointer"
           >
             Ayarları Değiştir
           </button>
           <button
             onClick={() => updateRoomStatus('LOBBY')}
-            className="py-3 px-4 rounded-full bg-zinc-200 dark:bg-zinc-700 hover:bg-zinc-300 dark:hover:bg-zinc-600 text-zinc-900 dark:text-white font-extrabold text-xs shadow-[0_4px_0_#a1a1aa] dark:shadow-[0_4px_0_#27272a] bento-press transition"
+            className="py-3 px-4 rounded-full bg-zinc-200 dark:bg-zinc-700 hover:bg-zinc-300 dark:hover:bg-zinc-600 text-zinc-900 dark:text-white font-display font-extrabold text-xs shadow-[0_4px_0_#a1a1aa] dark:shadow-[0_4px_0_#27272a] bento-press transition cursor-pointer"
           >
             Lobiye Dön
           </button>
         </div>
       ) : (
-        <p className="text-xs text-zinc-600 dark:text-zinc-400">
+        <p className="text-center text-xs text-zinc-600 dark:text-zinc-400">
           Oda kurucusunun yeni hamlesi bekleniyor...
         </p>
       )}

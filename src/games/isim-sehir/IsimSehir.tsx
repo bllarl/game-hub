@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
+import { AnimatedScoreBadge, GamePodium, SmartAILoading } from '../../core/components/GameUI';
 import { getMuted, setMuted, sound } from '../../core/sound';
 import type { GameComponentProps } from '../../core/types';
 
@@ -50,6 +51,13 @@ const CATEGORIES: CategoryDef[] = [
   { key: 'bitki', label: 'Bitki', icon: '🌿', placeholder: 'Örn: Ayçiçeği' },
   { key: 'esya', label: 'Eşya', icon: '🪑', placeholder: 'Örn: Ayna' },
   { key: 'unlu', label: 'Ünlü', icon: '⭐', placeholder: 'Örn: Atatürk' },
+];
+
+const JUDGE_TIPS = [
+  'AI Hakem sözlüğü açtı, cevapları inceliyor...',
+  'Uydurma şehirler ve yanlış kategoriler ayıklanıyor...',
+  'Aynı cevabı yazanlar yakalanıp yarı puana bölünüyor...',
+  'Tur puan tablosu hazırlanıyor...',
 ];
 
 const EMPTY_ANSWERS: Record<CategoryKey, string> = {
@@ -110,7 +118,8 @@ export function IsimSehir({
   const [customRoundsInput, setCustomRoundsInput] = useState<string>('8');
   const [selectedDuration, setSelectedDuration] = useState<number>(60);
   const [draft, setDraft] = useState<Record<CategoryKey, string>>({ ...EMPTY_ANSWERS });
-  const [displayLetter, setDisplayLetter] = useState<string>('A');
+  const [slotIndex, setSlotIndex] = useState<number>(0);
+  const [spinStepKey, setSpinStepKey] = useState<number>(0);
   const [spinLanded, setSpinLanded] = useState<boolean>(false);
   const [timeLeft, setTimeLeft] = useState<number>(60);
   const [muted, setMutedState] = useState<boolean>(getMuted());
@@ -120,7 +129,7 @@ export function IsimSehir({
     ? { ...DEFAULT_STATE, ...(rawState as IsimSehirState) }
     : DEFAULT_STATE;
 
-  const players = Object.values(room.players || {}) as Array<{ uid: string; name: string }>;
+  const players = Object.values(room.players || {});
   const isTieBreaker = (state.tiedPlayerIds?.length || 0) > 0;
   const activePlayers = isTieBreaker
     ? players.filter((p) => state.tiedPlayerIds.includes(p.uid))
@@ -133,7 +142,6 @@ export function IsimSehir({
 
   const filledCount = CATEGORIES.filter((c) => draft[c.key].trim().length > 0).length;
 
-  // Güncel state ve taslak referansları (timer closure bayatlamasını önler)
   const stateRef = useRef<IsimSehirState>(state);
   stateRef.current = state;
   const draftRef = useRef<Record<CategoryKey, string>>(draft);
@@ -152,14 +160,13 @@ export function IsimSehir({
     setMutedState(next);
   }
 
-  // Yeni turda form taslağını temizle
   useEffect(() => {
     if (state.phase === 'spinning' || state.phase === 'setup') {
       setDraft({ ...EMPTY_ANSWERS });
     }
   }, [state.currentRound, state.phase]);
 
-  // --- HARF ÇARKI ANİMASYONU & SESİ ---
+  // --- 3D SLOT MAKİNESİ HARF ÇARKI ANİMASYONU & SESİ ---
   useEffect(() => {
     if (state.phase !== 'spinning') {
       setSpinLanded(false);
@@ -167,25 +174,28 @@ export function IsimSehir({
     }
 
     setSpinLanded(false);
-    const target = state.currentLetter;
-    // Hızlıdan yavaşa giden geçiş süreleri (~1.9 sn)
-    const delays = [45, 45, 50, 55, 60, 70, 80, 95, 110, 130, 155, 185, 220, 260, 310];
+    const targetIdx = Math.max(0, TURKISH_LETTERS.indexOf(state.currentLetter));
+    const delays = [45, 45, 50, 55, 62, 72, 82, 95, 112, 132, 155, 185, 220, 260, 315];
+    const totalSteps = delays.length;
+    // Hedef harfe tam sıralı iniş yapması için başlangıç indeksini geri sar
+    let currentIdx = (targetIdx - totalSteps + TURKISH_LETTERS.length * 4) % TURKISH_LETTERS.length;
     let step = 0;
     let timerId: ReturnType<typeof setTimeout>;
     let cancelled = false;
 
     function runStep() {
       if (cancelled) return;
-      if (step < delays.length) {
-        const randomChar =
-          TURKISH_LETTERS[Math.floor(Math.random() * TURKISH_LETTERS.length)];
-        setDisplayLetter(randomChar);
+      if (step < totalSteps) {
+        currentIdx = (currentIdx + 1) % TURKISH_LETTERS.length;
+        setSlotIndex(currentIdx);
+        setSpinStepKey((k) => k + 1);
         sound.spinTick();
         const delay = delays[step];
         step++;
         timerId = setTimeout(runStep, delay);
       } else {
-        setDisplayLetter(target);
+        setSlotIndex(targetIdx);
+        setSpinStepKey((k) => k + 1);
         setSpinLanded(true);
         sound.spinStop();
       }
@@ -213,7 +223,7 @@ export function IsimSehir({
         hurryBy: null,
         submissions: {},
       });
-    }, 3100);
+    }, 3150);
 
     return () => clearTimeout(timer);
   }, [isHost, state.phase, state.currentRound, state.spinStartedAt]);
@@ -241,13 +251,11 @@ export function IsimSehir({
       }
 
       if (remaining === 0) {
-        // Süre bitti: henüz göndermeyen aktif oyuncu elindekini otomatik yollasın
         if (amIActive && !latest.submissions?.[uid] && autoSubmitKeyRef.current !== roundKey) {
           autoSubmitKeyRef.current = roundKey;
           patchGameState(`submissions.${uid}`, cleanDraft(draftRef.current));
         }
 
-        // Host: son saniye paketlerinin Firestore'a inmesi için 1.5 sn tampon bekleyip kontrolü başlat
         if (isHost && evalTriggeredKeyRef.current !== roundKey) {
           evalTriggeredKeyRef.current = roundKey;
           bufferTimer = setTimeout(() => {
@@ -263,7 +271,6 @@ export function IsimSehir({
     };
   }, [state.phase, state.roundEndsAt, state.currentRound, isHost, amIActive, uid]);
 
-  // --- HOST: HERKES GÖNDERDİYSE SÜREYİ BEKLEMEDEN KONTROLE GEÇ ---
   useEffect(() => {
     if (!isHost || state.phase !== 'writing' || !allSubmitted) return;
     const roundKey = `r-${state.currentRound}`;
@@ -272,15 +279,16 @@ export function IsimSehir({
     handleEvaluateRound();
   }, [isHost, state.phase, allSubmitted, state.currentRound]);
 
-  // --- FAZ SESLERİ ---
   useEffect(() => {
     const prev = prevPhaseRef.current;
     prevPhaseRef.current = state.phase;
 
     if (prev !== 'round_result' && state.phase === 'round_result') {
       const myRoundPts = state.roundTotals?.[uid] || 0;
-      if (myRoundPts > 0) {
-        sound.correct();
+      if (myRoundPts >= 40) {
+        sound.correct(3);
+      } else if (myRoundPts > 0) {
+        sound.correct(1);
       } else {
         sound.wrong();
       }
@@ -298,7 +306,6 @@ export function IsimSehir({
     return out;
   }
 
-  // Özel tur sayısı doğrulama
   const parsedCustomRounds = parseInt(customRoundsInput, 10);
   const activeTotalRounds = roundMode === 'custom' ? parsedCustomRounds : selectedRounds;
   let customRoundError = '';
@@ -310,7 +317,6 @@ export function IsimSehir({
     }
   }
 
-  // 1. Host: Oyunu Başlat
   async function handleStartGame(overrideRounds?: number, overrideDuration?: number) {
     if (!isHost) return;
     if (overrideRounds === undefined && customRoundError) return;
@@ -346,7 +352,6 @@ export function IsimSehir({
     });
   }
 
-  // 2. Oyuncu: Cevapları Gönder (+ tüm alanlar doluysa kalan süreyi 10 sn'ye çek)
   async function handleSubmitAnswers(e: React.FormEvent) {
     e.preventDefault();
     if (state.phase !== 'writing' || !amIActive || hasSubmitted) return;
@@ -366,7 +371,6 @@ export function IsimSehir({
     }
   }
 
-  // 3. Host: Tüm Cevapları AI Hakemle Kontrol Et ve Alan Bazlı Puanla (10 / 5 / 0)
   async function handleEvaluateRound() {
     if (!isHost) return;
     const latest = stateRef.current;
@@ -468,7 +472,6 @@ export function IsimSehir({
       }
     }
 
-    // Son geçerlilik ve normalizedKey eşleştirmesi
     const judged = prelimList.map((item) => {
       if (!item.preValid) {
         return { ...item, valid: false };
@@ -489,7 +492,6 @@ export function IsimSehir({
       };
     });
 
-    // Kategori bazlı aynı cevap sayımı
     const keyCountsByCat: Record<CategoryKey, Record<string, number>> = {
       isim: {},
       sehir: {},
@@ -506,7 +508,6 @@ export function IsimSehir({
       }
     });
 
-    // Alan bazlı puanlama: benzersiz 10, aynı cevap 5, geçersiz 0
     const roundResults: Record<string, Record<CategoryKey, CellResult>> = {};
     const roundTotals: Record<string, number> = {};
     const nextScores: Record<string, number> = { ...latest.scores };
@@ -548,7 +549,6 @@ export function IsimSehir({
     });
   }
 
-  // 4. Host: Sonraki Tur, Uzatma veya Oyun Sonu
   async function handleNextRound() {
     if (!isHost) return;
 
@@ -613,16 +613,14 @@ export function IsimSehir({
   const TopStatusBar = (
     <div className="flex items-center justify-between pb-3.5 mb-5 border-b border-zinc-200 dark:border-zinc-800/90">
       <div className="flex items-center gap-2">
-        <span className="px-3 py-1 rounded-full bg-amber-100 dark:bg-amber-500/20 border border-amber-300 dark:border-amber-400/35 text-amber-900 dark:text-amber-200 font-extrabold text-sm">
-          {state.scores?.[uid] || 0} pts
-        </span>
+        <AnimatedScoreBadge score={state.scores?.[uid] || 0} accent="amber" />
         <span className="px-2.5 py-1 rounded-full bg-zinc-100 dark:bg-[#27272a] border border-zinc-300 dark:border-zinc-700 text-zinc-800 dark:text-zinc-200 font-bold text-xs">
           {isTieBreaker ? '🔥 Uzatma' : `Tur ${state.currentRound} / ${state.totalRounds}`}
         </span>
       </div>
       <button
         onClick={toggleMute}
-        className="text-xs font-bold px-3.5 py-1.5 rounded-full bg-zinc-100 dark:bg-[#27272a] hover:bg-zinc-200 dark:hover:bg-zinc-700 border border-zinc-300 dark:border-zinc-700/80 text-zinc-800 dark:text-zinc-200 transition"
+        className="text-xs font-bold px-3.5 py-1.5 rounded-full bg-zinc-100 dark:bg-[#27272a] hover:bg-zinc-200 dark:hover:bg-zinc-700 border border-zinc-300 dark:border-zinc-700/80 text-zinc-800 dark:text-zinc-200 transition cursor-pointer"
       >
         {muted ? '🔇 Ses Kapalı' : '🔊 Ses Açık'}
       </button>
@@ -656,7 +654,6 @@ export function IsimSehir({
               Her turda çarktan <b>Ğ hariç</b> bir Türkçe harf gelir. 6 alanı en hızlı ve özgün şekilde doldur! Benzersiz doğru cevap <b>+10</b>, aynı doğru cevap <b>+5</b> puan getirir.
             </p>
 
-            {/* TUR SAYISI */}
             <div className="space-y-2.5">
               <label className="block text-xs font-bold text-zinc-600 dark:text-zinc-400 uppercase tracking-wider">
                 Tur Sayısı
@@ -673,7 +670,7 @@ export function IsimSehir({
                         setSelectedRounds(rnd);
                         sound.select();
                       }}
-                      className={`py-2.5 rounded-full font-extrabold text-sm border transition bento-press ${
+                      className={`py-2.5 rounded-full font-extrabold text-sm border transition bento-press cursor-pointer ${
                         active
                           ? 'bg-amber-500 border-amber-600 text-zinc-950 shadow-[0_3px_0_#9a3412]'
                           : 'bg-zinc-100 dark:bg-[#27272a] border-zinc-300 dark:border-zinc-700 text-zinc-800 dark:text-zinc-300 hover:border-zinc-400'
@@ -689,7 +686,7 @@ export function IsimSehir({
                     setRoundMode('custom');
                     sound.select();
                   }}
-                  className={`py-2.5 rounded-full font-extrabold text-sm border transition bento-press ${
+                  className={`py-2.5 rounded-full font-extrabold text-sm border transition bento-press cursor-pointer ${
                     roundMode === 'custom'
                       ? 'bg-amber-500 border-amber-600 text-zinc-950 shadow-[0_3px_0_#9a3412]'
                       : 'bg-zinc-100 dark:bg-[#27272a] border-zinc-300 dark:border-zinc-700 text-zinc-800 dark:text-zinc-300 hover:border-zinc-400'
@@ -723,7 +720,6 @@ export function IsimSehir({
               )}
             </div>
 
-            {/* TUR SÜRESİ */}
             <div className="space-y-2">
               <label className="block text-xs font-bold text-zinc-600 dark:text-zinc-400 uppercase tracking-wider">
                 Tur Süresi
@@ -737,7 +733,7 @@ export function IsimSehir({
                       setSelectedDuration(sec);
                       sound.select();
                     }}
-                    className={`py-2.5 rounded-full font-extrabold text-sm border transition bento-press ${
+                    className={`py-2.5 rounded-full font-extrabold text-sm border transition bento-press cursor-pointer ${
                       selectedDuration === sec
                         ? 'bg-amber-500 border-amber-600 text-zinc-950 shadow-[0_3px_0_#9a3412]'
                         : 'bg-zinc-100 dark:bg-[#27272a] border-zinc-300 dark:border-zinc-700 text-zinc-800 dark:text-zinc-300 hover:border-zinc-400'
@@ -752,7 +748,7 @@ export function IsimSehir({
             <button
               onClick={() => handleStartGame()}
               disabled={Boolean(customRoundError)}
-              className="w-full py-3.5 rounded-full bg-amber-500 hover:bg-amber-400 disabled:opacity-40 disabled:cursor-not-allowed font-extrabold text-zinc-950 shadow-[0_4px_0_#9a3412] bento-press transition"
+              className="w-full py-3.5 rounded-full bg-amber-500 hover:bg-amber-400 disabled:opacity-40 disabled:cursor-not-allowed font-display font-extrabold text-zinc-950 shadow-[0_4px_0_#9a3412] bento-press transition cursor-pointer"
             >
               Harf Çarkını Çevir ve Başla →
             </button>
@@ -769,33 +765,102 @@ export function IsimSehir({
     );
   }
 
-  // --- EKRAN 2: HARF ÇARKI ANİMASYONU ---
+  // --- EKRAN 2: 3D SLOT MAKİNESİ HARF ÇARKI ---
   if (state.phase === 'spinning') {
+    const len = TURKISH_LETTERS.length;
+    const prevChar = TURKISH_LETTERS[(slotIndex - 1 + len) % len];
+    const currChar = TURKISH_LETTERS[slotIndex % len];
+    const nextChar = TURKISH_LETTERS[(slotIndex + 1) % len];
+
     return (
-      <div className="space-y-6 py-6 text-center animate-fade-in-up">
+      <div className="space-y-6 py-4 text-center animate-fade-in-up">
         {TopStatusBar}
 
-        <div className="space-y-2">
+        <div className="space-y-1.5">
           <span className="text-xs font-extrabold uppercase tracking-widest text-amber-700 dark:text-amber-400">
             {isTieBreaker
               ? '🔥 Uzatma Turu Harfi Seçiliyor'
               : `Tur ${state.currentRound} / ${state.totalRounds} — Harf Çarkı`}
           </span>
-          <h3 className="text-xl font-black text-zinc-900 dark:text-white">
-            {spinLanded ? 'Hazır Ol, Başlıyoruz!' : 'Harf Seçiliyor...'}
+          <h3 className="text-2xl font-black text-zinc-900 dark:text-white">
+            {spinLanded ? 'Harf Kilitlendi, Hazır Ol!' : 'Harf Çarkı Dönüyor...'}
           </h3>
         </div>
 
-        <div className="flex justify-center">
-          <div
-            className={`w-36 h-36 rounded-3xl border-4 flex items-center justify-center text-7xl font-black transition-all duration-200 select-none ${
-              spinLanded
-                ? 'bg-amber-400 border-amber-600 text-zinc-950 scale-110 shadow-[0_0_40px_rgba(245,158,11,0.55)]'
-                : 'bg-zinc-100 dark:bg-[#27272a] border-amber-500/60 text-amber-600 dark:text-amber-300 scale-95'
+        {/* SLOT PENCERESİ */}
+        <div className="flex items-center justify-center gap-3 py-2">
+          <span
+            className={`text-xl font-black transition-transform duration-200 select-none ${
+              spinLanded ? 'text-amber-500 scale-125' : 'text-zinc-400 dark:text-zinc-600'
             }`}
           >
-            {displayLetter}
+            ▶
+          </span>
+
+          <div
+            className={`relative w-40 h-52 rounded-3xl border-4 overflow-hidden select-none transition-all duration-300 ${
+              spinLanded
+                ? 'bg-gradient-to-b from-amber-300 via-amber-400 to-orange-400 border-amber-500 scale-105 shadow-[0_0_45px_rgba(245,158,11,0.55)]'
+                : 'bg-zinc-100 dark:bg-[#141418] border-amber-500/50 shadow-inner'
+            }`}
+          >
+            {/* Üst ve alt derinlik gölgeleri */}
+            {!spinLanded && (
+              <>
+                <div className="pointer-events-none absolute inset-x-0 top-0 h-14 z-10 bg-gradient-to-b from-zinc-100 dark:from-[#141418] to-transparent" />
+                <div className="pointer-events-none absolute inset-x-0 bottom-0 h-14 z-10 bg-gradient-to-t from-zinc-100 dark:from-[#141418] to-transparent" />
+              </>
+            )}
+
+            {/* Orta odak çerçevesi */}
+            <div
+              className={`pointer-events-none absolute inset-x-2 top-1/2 -translate-y-1/2 h-24 rounded-2xl border-2 z-10 transition-colors ${
+                spinLanded
+                  ? 'border-zinc-950/20 bg-white/25'
+                  : 'border-amber-500/35 bg-amber-500/5'
+              }`}
+            />
+
+            {/* 3 harfli kayan şerit */}
+            <div
+              key={spinStepKey}
+              className={`h-full flex flex-col items-center justify-center gap-1 ${
+                spinLanded ? 'animate-pop-in' : 'animate-slot-roll'
+              }`}
+            >
+              <span
+                className={`font-display text-3xl font-extrabold leading-none ${
+                  spinLanded ? 'text-zinc-950/25' : 'text-zinc-400 dark:text-zinc-600'
+                }`}
+              >
+                {prevChar}
+              </span>
+              <span
+                className={`font-display text-7xl font-black leading-none py-2 ${
+                  spinLanded
+                    ? 'text-zinc-950 drop-shadow-sm'
+                    : 'text-amber-600 dark:text-amber-300'
+                }`}
+              >
+                {currChar}
+              </span>
+              <span
+                className={`font-display text-3xl font-extrabold leading-none ${
+                  spinLanded ? 'text-zinc-950/25' : 'text-zinc-400 dark:text-zinc-600'
+                }`}
+              >
+                {nextChar}
+              </span>
+            </div>
           </div>
+
+          <span
+            className={`text-xl font-black transition-transform duration-200 select-none ${
+              spinLanded ? 'text-amber-500 scale-125' : 'text-zinc-400 dark:text-zinc-600'
+            }`}
+          >
+            ◀
+          </span>
         </div>
 
         <p className="text-xs font-semibold text-zinc-500 dark:text-zinc-400">
@@ -821,10 +886,9 @@ export function IsimSehir({
           </div>
         )}
 
-        {/* HARF + SAYAÇ BAŞLIĞI */}
         <div className="flex items-center justify-between gap-4 p-4 rounded-3xl bg-amber-100 dark:bg-amber-500/15 border border-amber-300 dark:border-amber-500/40">
           <div className="flex items-center gap-3.5">
-            <div className="w-14 h-14 rounded-2xl bg-amber-500 text-zinc-950 flex items-center justify-center text-3xl font-black shadow-[0_3px_0_#9a3412]">
+            <div className="w-14 h-14 rounded-2xl bg-amber-500 text-zinc-950 font-display flex items-center justify-center text-3xl font-black shadow-[0_3px_0_#9a3412]">
               {state.currentLetter}
             </div>
             <div>
@@ -857,7 +921,6 @@ export function IsimSehir({
           />
         </div>
 
-        {/* 6 KATEGORİ FORMU */}
         {amIActive ? (
           <form onSubmit={handleSubmitAnswers} className="space-y-4">
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
@@ -904,7 +967,7 @@ export function IsimSehir({
             ) : (
               <button
                 type="submit"
-                className="w-full py-3.5 rounded-full bg-amber-500 hover:bg-amber-400 text-zinc-950 font-extrabold text-sm shadow-[0_4px_0_#9a3412] bento-press transition"
+                className="w-full py-3.5 rounded-full bg-amber-500 hover:bg-amber-400 text-zinc-950 font-display font-extrabold text-sm shadow-[0_4px_0_#9a3412] bento-press transition cursor-pointer"
               >
                 {filledCount === 6
                   ? '⚡ Bitirdim! Gönder & Süreyi 10sn’ye Çek'
@@ -921,7 +984,6 @@ export function IsimSehir({
           </div>
         )}
 
-        {/* KİMLER GÖNDERDİ */}
         <div className="pt-2 border-t border-zinc-200 dark:border-zinc-800/90 flex flex-wrap gap-2">
           {activePlayers.map((p) => {
             const done = Boolean(state.submissions?.[p.uid]);
@@ -946,15 +1008,14 @@ export function IsimSehir({
   // --- EKRAN 4: AI HAKEM KONTROL EDİYOR ---
   if (state.phase === 'evaluating') {
     return (
-      <div className="py-12 text-center space-y-4 animate-fade-in-up">
+      <div>
         {TopStatusBar}
-        <div className="text-5xl animate-bounce">🤖</div>
-        <h3 className="text-xl font-black text-zinc-900 dark:text-white">
-          AI Hakem Cevapları Kontrol Ediyor...
-        </h3>
-        <p className="text-sm font-medium text-zinc-600 dark:text-zinc-400">
-          "{state.currentLetter}" harfine uygunluk, doğruluk ve aynı cevaplar hesaplanıyor.
-        </p>
+        <SmartAILoading
+          icon="🤖"
+          accent="amber"
+          title={`"${state.currentLetter}" Harfi Değerlendiriliyor...`}
+          tips={JUDGE_TIPS}
+        />
       </div>
     );
   }
@@ -977,7 +1038,6 @@ export function IsimSehir({
           </div>
         </div>
 
-        {/* ALAN BAZLI KARŞILAŞTIRMA TABLOSU */}
         <div className="overflow-x-auto rounded-2xl border border-zinc-200 dark:border-zinc-800">
           <table className="w-full text-left border-collapse text-xs">
             <thead>
@@ -999,6 +1059,7 @@ export function IsimSehir({
                 return (
                   <tr key={p.uid} className="bg-white dark:bg-zinc-900/50">
                     <td className="p-3 font-extrabold text-zinc-900 dark:text-white whitespace-nowrap">
+                      {p.avatar ? `${p.avatar} ` : ''}
                       {p.name}
                     </td>
                     {CATEGORIES.map((c) => {
@@ -1016,7 +1077,7 @@ export function IsimSehir({
                             {cell?.answer || '—'}
                           </div>
                           <div className="mt-1 flex items-center gap-1.5 flex-wrap">
-                            <span className={`px-1.5 py-0.5 rounded font-black text-[10px] ${badgeClass}`}>
+                            <span className={`px-1.5 py-0.5 rounded font-mono font-black text-[10px] ${badgeClass}`}>
                               +{cell?.points ?? 0}
                             </span>
                             {cell && cell.points < 10 && (
@@ -1038,7 +1099,6 @@ export function IsimSehir({
           </table>
         </div>
 
-        {/* TOPLAM PUAN ŞERİDİ */}
         <div className="p-3.5 rounded-2xl bg-zinc-100 dark:bg-[#09090b]/70 border border-zinc-200 dark:border-zinc-800 flex flex-wrap gap-2">
           {sortedPlayers.map((p, idx) => (
             <div
@@ -1046,7 +1106,10 @@ export function IsimSehir({
               className="px-3 py-1.5 rounded-full bg-white dark:bg-[#27272a] border border-zinc-300 dark:border-zinc-700 text-xs flex items-center gap-2"
             >
               <span className="text-zinc-500 font-bold">#{idx + 1}</span>
-              <span className="font-bold text-zinc-900 dark:text-white">{p.name}</span>
+              <span className="font-bold text-zinc-900 dark:text-white">
+                {p.avatar ? `${p.avatar} ` : ''}
+                {p.name}
+              </span>
               <span className="font-mono font-black text-amber-700 dark:text-amber-300">
                 {state.scores?.[p.uid] || 0}
               </span>
@@ -1058,7 +1121,7 @@ export function IsimSehir({
           {isHost ? (
             <button
               onClick={handleNextRound}
-              className="px-6 py-2.5 rounded-full bg-amber-500 hover:bg-amber-400 text-zinc-950 font-extrabold text-sm shadow-[0_4px_0_#9a3412] bento-press transition"
+              className="px-6 py-2.5 rounded-full bg-amber-500 hover:bg-amber-400 text-zinc-950 font-display font-extrabold text-sm shadow-[0_4px_0_#9a3412] bento-press transition cursor-pointer"
             >
               {state.currentRound >= state.totalRounds ? 'Sonuçları Kontrol Et →' : 'Sonraki Harf →'}
             </button>
@@ -1072,61 +1135,39 @@ export function IsimSehir({
     );
   }
 
-  // --- EKRAN 6: OYUN SONU ---
+  // --- EKRAN 6: OYUN SONU PODYUMU ---
   return (
-    <div className="space-y-6 text-center animate-pop-in">
-      <div className="space-y-1.5">
-        <div className="text-5xl">🏆</div>
-        <h2 className="text-2xl font-black text-zinc-900 dark:text-white">Oyun Bitti!</h2>
-        <p className="text-zinc-600 dark:text-zinc-400 text-sm font-medium">
-          📝 İsim Şehir ({state.totalRounds} Tur)
-        </p>
-      </div>
-
-      <div className="space-y-2.5 text-left">
-        {sortedPlayers.map((p, idx) => (
-          <div
-            key={p.uid}
-            className={`flex justify-between items-center p-4 rounded-2xl border ${
-              idx === 0
-                ? 'bg-amber-100 dark:bg-amber-500/15 border-amber-400 dark:border-amber-400/40'
-                : 'bg-zinc-100 dark:bg-[#27272a] border-zinc-300 dark:border-zinc-700/80'
-            }`}
-          >
-            <span className="font-bold text-zinc-900 dark:text-white">
-              {idx === 0 ? '🥇 ' : idx === 1 ? '🥈 ' : idx === 2 ? '🥉 ' : `${idx + 1}. `}
-              {p.name}
-            </span>
-            <span className="font-extrabold text-amber-700 dark:text-amber-300">
-              {state.scores?.[p.uid] || 0} puan
-            </span>
-          </div>
-        ))}
-      </div>
+    <div className="space-y-6">
+      <GamePodium
+        subtitle={`📝 İsim Şehir (${state.totalRounds} Tur)`}
+        players={players}
+        scores={state.scores || {}}
+        accent="amber"
+      />
 
       {isHost ? (
         <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 pt-2">
           <button
             onClick={() => handleStartGame(state.totalRounds, state.roundDuration)}
-            className="py-3 px-4 rounded-full bg-emerald-500 hover:bg-emerald-400 text-zinc-950 font-extrabold text-xs shadow-[0_4px_0_#065f46] bento-press transition"
+            className="py-3 px-4 rounded-full bg-emerald-500 hover:bg-emerald-400 text-zinc-950 font-display font-extrabold text-xs shadow-[0_4px_0_#065f46] bento-press transition cursor-pointer"
           >
             Tekrar Oyna
           </button>
           <button
             onClick={() => updateGameState(DEFAULT_STATE as unknown as Record<string, unknown>)}
-            className="py-3 px-4 rounded-full bg-amber-500 hover:bg-amber-400 text-zinc-950 font-extrabold text-xs shadow-[0_4px_0_#9a3412] bento-press transition"
+            className="py-3 px-4 rounded-full bg-amber-500 hover:bg-amber-400 text-zinc-950 font-display font-extrabold text-xs shadow-[0_4px_0_#9a3412] bento-press transition cursor-pointer"
           >
             Ayarları Değiştir
           </button>
           <button
             onClick={() => updateRoomStatus('LOBBY')}
-            className="py-3 px-4 rounded-full bg-zinc-200 dark:bg-zinc-700 hover:bg-zinc-300 dark:hover:bg-zinc-600 text-zinc-900 dark:text-white font-extrabold text-xs shadow-[0_4px_0_#a1a1aa] dark:shadow-[0_4px_0_#27272a] bento-press transition"
+            className="py-3 px-4 rounded-full bg-zinc-200 dark:bg-zinc-700 hover:bg-zinc-300 dark:hover:bg-zinc-600 text-zinc-900 dark:text-white font-display font-extrabold text-xs shadow-[0_4px_0_#a1a1aa] dark:shadow-[0_4px_0_#27272a] bento-press transition cursor-pointer"
           >
             Lobiye Dön
           </button>
         </div>
       ) : (
-        <p className="text-xs text-zinc-600 dark:text-zinc-400">
+        <p className="text-center text-xs text-zinc-600 dark:text-zinc-400">
           Oda kurucusunun yeni hamlesi bekleniyor...
         </p>
       )}

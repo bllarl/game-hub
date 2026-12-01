@@ -218,3 +218,96 @@
 .bento-press:active:not(:disabled) {
   transform: translateY(3px);
 }
+
+@keyframes floatScoreUp {
+  0% {
+    opacity: 0;
+    transform: translate(-50%, 6px) scale(0.8);
+  }
+  20% {
+    opacity: 1;
+    transform: translate(-50%, -6px) scale(1.1);
+  }
+  100% {
+    opacity: 0;
+    transform: translate(-50%, -32px) scale(0.95);
+  }
+}
+
+@keyframes podiumRise {
+  0% {
+    opacity: 0;
+    transform: translateY(24px) scaleY(0.75);
+  }
+  100% {
+    opacity: 1;
+    transform: translateY(0) scaleY(1);
+  }
+}
+
+@keyframes crownFloat {
+  0%,
+  100% {
+    transform: translateY(0) rotate(-4deg);
+  }
+  50% {
+    transform: translateY(-6px) rotate(4deg);
+  }
+}
+
+@keyframes shimmerSlide {
+  0% {
+    transform: translateX(-100%);
+  }
+  100% {
+    transform: translateX(100%);
+  }
+}
+
+@keyframes slotRollDown {
+  0% {
+    opacity: 0.45;
+    transform: translateY(-28%);
+  }
+  100% {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+@keyframes correctPulseRing {
+  0% {
+    box-shadow: 0 0 0 0 rgba(16, 185, 129, 0.55);
+  }
+  70% {
+    box-shadow: 0 0 0 12px rgba(16, 185, 129, 0);
+  }
+  100% {
+    box-shadow: 0 0 0 0 rgba(16, 185, 129, 0);
+  }
+}
+
+.animate-float-score {
+  animation: floatScoreUp 1.05s cubic-bezier(0.16, 1, 0.3, 1) forwards;
+}
+
+.animate-podium-rise {
+  transform-origin: bottom center;
+  animation: podiumRise 0.55s cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+.animate-crown-float {
+  animation: crownFloat 2s ease-in-out infinite;
+}
+
+.animate-shimmer {
+  animation: shimmerSlide 1.5s ease-in-out infinite;
+}
+
+.animate-slot-roll {
+  animation: slotRollDown 0.09s ease-out both;
+}
+
+.animate-correct-ring {
+  animation: correctPulseRing 0.85s ease-out 1;
+}
