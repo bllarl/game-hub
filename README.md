@@ -1,10 +1,9 @@
+Markdown
 # 🎮 Game Hub
 
 Arkadaşlarınla 4 haneli oda koduyla anında buluşup gerçek zamanlı oynayabileceğin, yapay zeka destekli ve strateji odaklı çok oyunculu web parti oyunu platformu.
 
 ## 🕹️ Oyunlar
-
-Platform şu anda **5 farklı çok oyunculu oyun** içerir:
 
 | Oyun | Tür | Özet |
 | :--- | :--- | :--- |
@@ -18,7 +17,7 @@ Platform şu anda **5 farklı çok oyunculu oyun** içerir:
 
 - **Gerçek Zamanlı Odalar:** 4 haneli oda kodu ile tek tıkla oda kurma, kopyalama ve katılma.
 - **Oyun Öncesi Bilgilendirme & Hazır Onayı:** Host bir oyun seçtiğinde oyuncular kuralları görür ve herkes **Hazırım** dediğinde oyun başlar.
-- **Karanlık & Aydınlık Tema:** Üst menüden tek tıkla değişen, animasyonlu ve tercih hatırlayan Material Bento arayüzü.
+- **Karanlık & Aydınlık Tema:** Üst menüden tek tıkla değişen, animasyonlu ve tercih hatırlayan arayüz.
 - **Ses Efektleri:** Hamle, geri sayım, doğru/yanlış ve kazanma efektleri + tek tıkla sessize alma.
 - **Akıllı Soru Çeşitliliği:** AI tabanlı oyunlarda aynı konudaki tekrarları önlemek için yerel soru geçmişi takibi.
 
@@ -54,3 +53,26 @@ game-hub/
 │   ├── App.tsx
 │   └── index.css
 └── package.json
+🚀 Yerel Kurulum
+Depoyu klonla ve bağımlılıkları kur:
+
+Bash
+git clone [https://github.com/bllarl/game-hub.git](https://github.com/bllarl/game-hub.git)
+cd game-hub
+npm install
+Ortam değişkenlerini yapılandır:
+
+Frontend için Firebase yapılandırma bilgilerini .env dosyasına ekle (VITE_FIREBASE_*).
+
+Cloudflare Pages Functions (/api/generate) için GROQ_API_KEY ortam değişkenini Cloudflare Dashboard veya yerel Wrangler ayarlarında tanımla.
+
+Geliştirme sunucusunu başlat:
+
+Bash
+npm run dev
+Üretim derlemesi almak için:
+
+Bash
+npm run build
+👤 Geliştirici
+Bilal Aral — GitHub
