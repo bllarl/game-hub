@@ -22,6 +22,49 @@ interface GroqResponse {
   };
 }
 
+const SENTENCE_KEYS = new Set([
+  'question',
+  'statement',
+  'explanation',
+  'prompt',
+  'clue',
+  'scenario',
+  'hint',
+  'description',
+]);
+
+const ENGLISH_STOPWORDS = new Set([
+  'the', 'what', 'which', 'who', 'where', 'when', 'how', 'why',
+  'is', 'are', 'was', 'were', 'does', 'did', 'has', 'have', 'had',
+  'of', 'to', 'in', 'for', 'with', 'from', 'by', 'about', 'into',
+  'that', 'this', 'these', 'those', 'their', 'there', 'they',
+  'many', 'much', 'most', 'more', 'first', 'known', 'called',
+  'between', 'during', 'before', 'after', 'under', 'over',
+  'true', 'false', 'because', 'actually', 'however', 'world',
+  'year', 'years', 'meters', 'kilometers', 'people', 'country',
+  'born', 'founded', 'invented', 'released', 'located', 'written',
+]);
+
+const TURKISH_STOPWORDS = new Set([
+  'bir', 've', 'bu', 'ile', 'için', 'olan', 'kaç', 'hangi', 'kim',
+  'nerede', 'neden', 'nasıl', 'ne', 'zaman', 'yılında', 'olarak',
+  'daha', 'en', 'ilk', 'son', 'da', 'de', 'mi', 'mı', 'mu', 'mü',
+  'tarafından', 'bulunur', 'olmuştur', 'vardır', 'kaçtır', 'nedir',
+  'hangisidir', 'değildir', 'gerçek', 'yanlış', 'doğru', 'ancak',
+  'fakat', 'göre', 'üzerinde', 'altında', 'arasında', 'kadar',
+  'sonra', 'önce', 'yıl', 'metre', 'kişi', 'adet', 'bölüm', 'ülke',
+  'şehir', 'dünya', 'adı', 'nedir', 'kimdir', 'hangisi', 'olur',
+]);
+
+const ENGLISH_UNITS = new Set([
+  'year', 'years', 'meter', 'meters', 'metre', 'metres',
+  'kilometer', 'kilometers', 'miles', 'feet', 'foot',
+  'people', 'person', 'episodes', 'books', 'movies', 'days',
+  'hours', 'minutes', 'seconds', 'degrees', 'percent', 'countries',
+]);
+
+const TURKISH_CHAR_REGEX = /[çğıöşüÇĞİÖŞÜ]/;
+
 function extractValidJson(raw?: string): string | null {
   if (!raw) return null;
 
@@ -46,6 +89,76 @@ function extractValidJson(raw?: string): string | null {
       }
     }
     return null;
+  }
+}
+
+function looksLikeEnglishSentence(text: string): boolean {
+  const words = text
+    .toLowerCase()
+    .replace(/[^a-zçğıöşü\s]/g, ' ')
+    .split(/\s+/)
+    .filter(Boolean);
+
+  if (words.length < 4) return false;
+
+  let enCount = 0;
+  let trCount = 0;
+
+  for (const w of words) {
+    if (ENGLISH_STOPWORDS.has(w)) enCount++;
+    if (TURKISH_STOPWORDS.has(w)) trCount++;
+  }
+
+  const hasTurkishChars = TURKISH_CHAR_REGEX.test(text);
+
+  if (!hasTurkishChars && trCount === 0 && enCount >= 2) return true;
+  if (trCount === 0 && enCount >= 3) return true;
+  return false;
+}
+
+function hasEnglishLeakage(jsonStr: string): boolean {
+  try {
+    const parsed = JSON.parse(jsonStr) as unknown;
+    let leaked = false;
+
+    function walk(node: unknown, key?: string) {
+      if (leaked || node === null || node === undefined) return;
+
+      if (typeof node === 'string') {
+        const trimmed = node.trim();
+        if (!trimmed) return;
+
+        if (key === 'unit' && ENGLISH_UNITS.has(trimmed.toLowerCase())) {
+          leaked = true;
+          return;
+        }
+
+        if (key && SENTENCE_KEYS.has(key) && looksLikeEnglishSentence(trimmed)) {
+          leaked = true;
+        }
+        return;
+      }
+
+      if (Array.isArray(node)) {
+        for (const item of node) {
+          walk(item, key);
+          if (leaked) return;
+        }
+        return;
+      }
+
+      if (typeof node === 'object') {
+        for (const [k, v] of Object.entries(node as Record<string, unknown>)) {
+          walk(v, k);
+          if (leaked) return;
+        }
+      }
+    }
+
+    walk(parsed);
+    return leaked;
+  } catch {
+    return false;
   }
 }
 
@@ -85,6 +198,28 @@ async function callGroq(
   return { ok: response.ok, status: response.status, data };
 }
 
+async function ensureTurkishJson(apiKey: string, validJson: string): Promise<string> {
+  if (!hasEnglishLeakage(validJson)) {
+    return validJson;
+  }
+
+  const translateSystem = `Sen profesyonel bir Türkçe oyun yerelleştirme editörüsün.
+Verilen JSON içindeki tüm İngilizce metin değerlerini (sorular, ifadeler, açıklamalar, birimler ve İngilizce cevap cümleleri) doğal ve akıcı TÜRKÇE'ye çevir.
+- JSON anahtar adlarını (key), sayısal (number) ve boolean değerleri ASLA değiştirme.
+- Film/dizi/şarkı/marka gibi özel isimleri (ör. Star Wars, Breaking Bad, NBA) koruyabilirsin ama etrafındaki tüm cümleler ve birimler ("yıl", "metre", "kişi" vb.) %100 TÜRKÇE olmalı.
+- Zaten Türkçe olan kısımları aynen bırak.
+- String değerlerin içinde çift tırnak (") kullanma, gerekirse tek tırnak (') kullan.
+- Yanıtın SADECE geçerli bir JSON objesi olsun.`;
+
+  const translated = await callGroq(apiKey, translateSystem, validJson, true, 0.2, 'low');
+  if (translated.ok) {
+    const clean = extractValidJson(translated.data.choices?.[0]?.message?.content);
+    if (clean) return clean;
+  }
+
+  return validJson;
+}
+
 export const onRequestPost: PagesFunction<Env> = async (context) => {
   try {
     const apiKey = context.env.GROQ_API_KEY;
@@ -99,14 +234,20 @@ export const onRequestPost: PagesFunction<Env> = async (context) => {
     const temperature = typeof body.temperature === 'number' ? body.temperature : 0.7;
     const reasoningEffort = body.reasoningEffort ?? 'low';
 
-    const safeSystemPrompt = `${body.systemPrompt}
+    const safeSystemPrompt = `ZORUNLU DİL KURALI: Çıktıdaki TÜM metin değerleri (soru, ifade, şık, açıklama, birim vb.) İSTİSNASIZ %100 doğal ve akıcı TÜRKÇE olmalıdır. Konu adı yabancı bir dilde olsa bile (ör. NBA, Formula 1, Star Wars, Anime) soruları, birimleri ("yıl", "metre", "kişi") ve açıklamaları KESİNLİKLE TÜRKÇE yaz; asla İngilizce cümle kurma.
+
+${body.systemPrompt}
 
 ÖNEMLİ JSON KURALI: Yanıtın SADECE geçerli ve eksiksiz bir JSON objesi olmalıdır. String değerlerin içinde asla çift tırnak (") kullanma, alıntı gerekirse tek tırnak (') kullan. Markdown kod bloğu veya ekstra açıklama yazma.`;
+
+    const safeUserPrompt = `${body.userPrompt}
+
+[KESİN KURAL: Tüm soru, ifade, şık, birim ve açıklamaları YALNIZCA TÜRKÇE üret. Tek bir cümle bile İngilizce olmasın.]`;
 
     const first = await callGroq(
       apiKey,
       safeSystemPrompt,
-      body.userPrompt,
+      safeUserPrompt,
       true,
       temperature,
       reasoningEffort
@@ -115,7 +256,8 @@ export const onRequestPost: PagesFunction<Env> = async (context) => {
     if (first.ok) {
       const valid = extractValidJson(first.data.choices?.[0]?.message?.content);
       if (valid) {
-        return new Response(valid, {
+        const turkishJson = await ensureTurkishJson(apiKey, valid);
+        return new Response(turkishJson, {
           status: 200,
           headers: { 'Content-Type': 'application/json' },
         });
@@ -129,7 +271,8 @@ export const onRequestPost: PagesFunction<Env> = async (context) => {
     if (isJsonValidationError) {
       const salvaged = extractValidJson(first.data.error?.failed_generation);
       if (salvaged) {
-        return new Response(salvaged, {
+        const turkishJson = await ensureTurkishJson(apiKey, salvaged);
+        return new Response(turkishJson, {
           status: 200,
           headers: { 'Content-Type': 'application/json' },
         });
@@ -138,7 +281,7 @@ export const onRequestPost: PagesFunction<Env> = async (context) => {
       const fallback = await callGroq(
         apiKey,
         safeSystemPrompt,
-        body.userPrompt,
+        safeUserPrompt,
         false,
         Math.min(temperature, 0.4),
         'low'
@@ -146,7 +289,8 @@ export const onRequestPost: PagesFunction<Env> = async (context) => {
       if (fallback.ok) {
         const validFallback = extractValidJson(fallback.data.choices?.[0]?.message?.content);
         if (validFallback) {
-          return new Response(validFallback, {
+          const turkishJson = await ensureTurkishJson(apiKey, validFallback);
+          return new Response(turkishJson, {
             status: 200,
             headers: { 'Content-Type': 'application/json' },
           });
