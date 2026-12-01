@@ -7,6 +7,7 @@ export interface Player {
   name: string;
   score: number;
   isReady: boolean;
+  joinedAt?: number;
 }
 
 export interface Room {
