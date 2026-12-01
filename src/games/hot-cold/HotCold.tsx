@@ -33,6 +33,7 @@ interface MineState {
   explodedReason: 'mine' | 'timeout' | null;
   powerUps: Record<string, PowerUps>;
   scores: Record<string, number>;
+  tiedPlayerIds: string[];
 }
 
 const TURN_DURATION = 12;
@@ -55,6 +56,7 @@ const DEFAULT_STATE: MineState = {
   explodedReason: null,
   powerUps: {},
   scores: {},
+  tiedPlayerIds: [],
 };
 
 function randomInt(min: number, max: number): number {
@@ -80,12 +82,15 @@ export function HotCold({
   const [timeLeft, setTimeLeft] = useState<number>(TURN_DURATION);
 
   const rawState = room.gameState as Partial<MineState> | undefined;
-  const state: MineState = rawState?.phase ? (rawState as MineState) : DEFAULT_STATE;
+  const state: MineState = rawState?.phase
+    ? { ...DEFAULT_STATE, ...(rawState as MineState) }
+    : DEFAULT_STATE;
 
   const players = Object.values(room.players || {}) as Array<{ uid: string; name: string }>;
   const activePlayerUid = state.turnOrder?.[state.turnIndex];
   const activePlayer = players.find((p) => p.uid === activePlayerUid);
   const isMyTurn = state.phase === 'playing' && activePlayerUid === uid;
+  const isTieBreaker = (state.tiedPlayerIds?.length || 0) > 0;
   const myPowers = state.powerUps?.[uid] || { reverse: 0, skip: 0 };
 
   const prevPhaseRef = useRef<string>(state.phase);
@@ -102,6 +107,22 @@ export function HotCold({
     setGuessInput('');
     setInputError('');
   }, [state.turnCount, state.currentRound, state.phase]);
+
+  // --- ODADAN ÇIKAN OYUNCUYU SIRADAN OTOMATİK DÜŞ ---
+  useEffect(() => {
+    if (!isHost || state.phase !== 'playing' || !state.turnOrder.length) return;
+    const connectedIds = new Set(players.map((p) => p.uid));
+    if (activePlayerUid && !connectedIds.has(activePlayerUid)) {
+      const remainingOrder = state.turnOrder.filter((id) => connectedIds.has(id));
+      if (remainingOrder.length < 2) return;
+      updateGameState({
+        ...state,
+        turnOrder: remainingOrder,
+        turnIndex: state.turnIndex % remainingOrder.length,
+        turnStartedAt: Date.now(),
+      });
+    }
+  }, [isHost, state.phase, activePlayerUid, players.length]);
 
   // --- HAMLE SAYACI (SÜRE DOLARSA MAYIN PATLAR) ---
   useEffect(() => {
@@ -125,14 +146,22 @@ export function HotCold({
         }
       }
 
-      if (remaining === 0 && isHost && autoBoomKeyRef.current !== turnKey) {
+      if (remaining === 0 && isHost && activePlayerUid && autoBoomKeyRef.current !== turnKey) {
         autoBoomKeyRef.current = turnKey;
         handleExplode(activePlayerUid, 'timeout');
       }
     }, 250);
 
     return () => clearInterval(interval);
-  }, [state.phase, state.turnStartedAt, state.currentRound, state.turnCount, isHost, isMyTurn, activePlayerUid]);
+  }, [
+    state.phase,
+    state.turnStartedAt,
+    state.currentRound,
+    state.turnCount,
+    isHost,
+    isMyTurn,
+    activePlayerUid,
+  ]);
 
   // --- FAZ SES EFEKTLERİ ---
   useEffect(() => {
@@ -186,6 +215,7 @@ export function HotCold({
       explodedReason: null,
       powerUps: initialPowers,
       scores: initialScores,
+      tiedPlayerIds: [],
     });
   }
 
@@ -195,8 +225,9 @@ export function HotCold({
     const victimName = players.find((p) => p.uid === victimUid)?.name || 'Oyuncu';
 
     const updatedScores = { ...state.scores };
+    const activeIds = new Set(state.turnOrder);
     players.forEach((p) => {
-      if (p.uid !== victimUid) {
+      if (p.uid !== victimUid && activeIds.has(p.uid)) {
         updatedScores[p.uid] = (updatedScores[p.uid] || 0) + 100;
       }
     });
@@ -278,7 +309,8 @@ export function HotCold({
     sound.tieBreaker();
     const myName = players.find((p) => p.uid === uid)?.name || 'Oyuncu';
 
-    const nextDir: 1 | -1 = power === 'reverse' ? (state.turnDirection === 1 ? -1 : 1) : state.turnDirection;
+    const nextDir: 1 | -1 =
+      power === 'reverse' ? (state.turnDirection === 1 ? -1 : 1) : state.turnDirection;
     const nextIdx = getNextIndex(state.turnIndex, nextDir, state.turnOrder.length);
 
     const updatedPowers: Record<string, PowerUps> = {
@@ -306,11 +338,40 @@ export function HotCold({
     });
   }
 
-  // 4. Host: Sonraki Tur veya Bitiş
+  // 4. Host: Sonraki Tur, Uzatma veya Bitiş
   async function handleNextRound() {
     if (!isHost) return;
 
     if (state.currentRound >= state.totalRounds) {
+      const checkList = isTieBreaker
+        ? players.filter((p) => state.tiedPlayerIds.includes(p.uid))
+        : players;
+      const maxScore = Math.max(...checkList.map((p) => state.scores?.[p.uid] || 0));
+      const leaders = checkList.filter((p) => (state.scores?.[p.uid] || 0) === maxScore);
+
+      if (leaders.length > 1) {
+        sound.tieBreaker();
+        autoBoomKeyRef.current = '';
+        await updateGameState({
+          ...state,
+          phase: 'playing',
+          currentRound: state.currentRound + 1,
+          mine: randomInt(1, state.maxRange),
+          minBound: 1,
+          maxBound: state.maxRange,
+          turnOrder: leaders.map((l) => l.uid),
+          turnIndex: 0,
+          turnDirection: 1,
+          turnCount: 0,
+          turnStartedAt: Date.now(),
+          history: [],
+          explodedUid: null,
+          explodedReason: null,
+          tiedPlayerIds: leaders.map((l) => l.uid),
+        });
+        return;
+      }
+
       await updateGameState({
         ...state,
         phase: 'finished',
@@ -338,6 +399,7 @@ export function HotCold({
       history: [],
       explodedUid: null,
       explodedReason: null,
+      tiedPlayerIds: [],
     });
   }
 
@@ -464,16 +526,23 @@ export function HotCold({
   if (state.phase === 'playing') {
     const progressPct = (timeLeft / TURN_DURATION) * 100;
     const isDangerZone = state.maxBound - state.minBound <= 5;
+    const isLastNumber = state.minBound === state.maxBound;
 
     return (
       <div className="space-y-5 animate-fade-in-up">
         {TopStatusBar}
 
+        {isTieBreaker && (
+          <div className="p-3.5 rounded-2xl bg-amber-100 dark:bg-amber-500/15 border border-amber-300 dark:border-amber-400/40 text-amber-900 dark:text-amber-200 text-sm font-bold animate-pop-in">
+            🔥 UZATMA TURU! Sadece eşit puandaki liderler yarışıyor.
+          </div>
+        )}
+
         <div className="space-y-2.5">
           <div className="flex justify-between items-center text-sm">
             <div className="flex items-center gap-2">
               <span className="px-3 py-1 rounded-full bg-rose-100 dark:bg-rose-500/15 text-rose-900 dark:text-rose-300 font-bold text-xs">
-                Tur {state.currentRound} / {state.totalRounds}
+                {isTieBreaker ? 'Uzatma Turu' : `Tur ${state.currentRound} / ${state.totalRounds}`}
               </span>
               <span className="text-xs font-bold text-zinc-600 dark:text-zinc-400">
                 Yön: {state.turnDirection === 1 ? 'İleri ➔' : 'Geri ⬅'}
@@ -509,7 +578,11 @@ export function HotCold({
           }`}
         >
           <div className="text-[11px] font-extrabold uppercase tracking-wider text-zinc-600 dark:text-zinc-400">
-            {isDangerZone ? '🚨 TEHLİKE BÖLGESİ!' : 'Mayın Bu Aralıkta Gizli'}
+            {isLastNumber
+              ? '💀 TEK SAYI KALDI! KARTIN YOKSA PATLADIN!'
+              : isDangerZone
+              ? '🚨 TEHLİKE BÖLGESİ!'
+              : 'Mayın Bu Aralıkta Gizli'}
           </div>
           <div className="text-4xl font-black font-mono text-zinc-900 dark:text-white tracking-tight">
             {state.minBound} <span className="text-rose-600 dark:text-rose-400">—</span>{' '}
@@ -633,13 +706,19 @@ export function HotCold({
         <div className="p-6 rounded-3xl bg-rose-100 dark:bg-rose-500/15 border border-rose-400/70 text-center space-y-2">
           <div className="text-5xl">💥</div>
           <div className="text-xs font-extrabold uppercase tracking-wider text-rose-800 dark:text-rose-300">
-            {state.explodedReason === 'timeout' ? 'Süre Bitti — Mayın Elinde Patladı!' : 'Mayına Bastı!'}
+            {state.explodedReason === 'timeout'
+              ? 'Süre Bitti — Mayın Elinde Patladı!'
+              : 'Mayına Bastı!'}
           </div>
           <div className="text-3xl font-black text-zinc-900 dark:text-white">
             {victim?.name} PATLADI!
           </div>
           <p className="text-sm font-bold text-zinc-800 dark:text-zinc-200">
-            Gizli Mayın: <span className="font-mono font-black text-rose-700 dark:text-rose-300">{state.mine}</span> • Hayatta kalan herkese +100 puan!
+            Gizli Mayın:{' '}
+            <span className="font-mono font-black text-rose-700 dark:text-rose-300">
+              {state.mine}
+            </span>{' '}
+            • Hayatta kalan herkese +100 puan!
           </p>
         </div>
 
@@ -669,7 +748,7 @@ export function HotCold({
               onClick={handleNextRound}
               className="px-6 py-2.5 rounded-full bg-rose-600 hover:bg-rose-500 text-white font-extrabold text-sm shadow-[0_4px_0_#881337] bento-press transition"
             >
-              {state.currentRound >= state.totalRounds ? 'Final Sonuçları →' : 'Sonraki Tur →'}
+              {state.currentRound >= state.totalRounds ? 'Sonuçları Kontrol Et →' : 'Sonraki Tur →'}
             </button>
           ) : (
             <p className="text-xs text-zinc-600 dark:text-zinc-400">

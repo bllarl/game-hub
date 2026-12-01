@@ -32,6 +32,7 @@ interface BoxDuelState {
   shieldsLeft: Record<string, number>;
   scores: Record<string, number>;
   roundLogs: RoundLog[];
+  tiedPlayerIds: string[];
 }
 
 const ACTION_DURATION = 20;
@@ -47,6 +48,7 @@ const DEFAULT_STATE: BoxDuelState = {
   shieldsLeft: {},
   scores: {},
   roundLogs: [],
+  tiedPlayerIds: [],
 };
 
 const BOX_POOL: PlayerBox[] = [
@@ -80,6 +82,7 @@ export function BoxDuel({
   uid,
   isHost,
   updateGameState,
+  patchGameState,
   updateRoomStatus,
 }: GameComponentProps) {
   const [selectedRounds, setSelectedRounds] = useState<number>(5);
@@ -88,15 +91,28 @@ export function BoxDuel({
   const [timeLeft, setTimeLeft] = useState<number>(ACTION_DURATION);
 
   const rawState = room.gameState as Partial<BoxDuelState> | undefined;
-  const state: BoxDuelState = rawState?.phase ? (rawState as BoxDuelState) : DEFAULT_STATE;
+  const state: BoxDuelState = rawState?.phase
+    ? { ...DEFAULT_STATE, ...(rawState as BoxDuelState) }
+    : DEFAULT_STATE;
 
   const players = Object.values(room.players || {}) as Array<{ uid: string; name: string }>;
+  const isTieBreaker = (state.tiedPlayerIds?.length || 0) > 0;
+  const activePlayers = isTieBreaker
+    ? players.filter((p) => state.tiedPlayerIds.includes(p.uid))
+    : players;
+  const amIActive = activePlayers.some((p) => p.uid === uid);
+
   const myBox = state.boxes?.[uid];
   const myAction = state.actions?.[uid];
   const myShields = state.shieldsLeft?.[uid] ?? INITIAL_SHIELDS;
+  const selectedTargetName =
+    myAction?.type === 'swap' && myAction.targetUid
+      ? activePlayers.find((p) => p.uid === myAction.targetUid)?.name
+      : null;
 
   const allActed =
-    players.length > 0 && players.every((p) => state.actions?.[p.uid] !== undefined);
+    activePlayers.length > 0 &&
+    activePlayers.every((p) => state.actions?.[p.uid] !== undefined);
 
   const prevPhaseRef = useRef<string>(state.phase);
   const lastTickSecRef = useRef<number>(ACTION_DURATION);
@@ -129,7 +145,7 @@ export function BoxDuel({
 
       if (remaining !== lastTickSecRef.current) {
         lastTickSecRef.current = remaining;
-        if (remaining > 0 && remaining <= 5) {
+        if (remaining > 0 && remaining <= 5 && amIActive) {
           sound.urgentTick();
         }
       }
@@ -141,7 +157,7 @@ export function BoxDuel({
     }, 250);
 
     return () => clearInterval(interval);
-  }, [state.phase, state.phaseStartedAt, state.currentRound, isHost, state.actions]);
+  }, [state.phase, state.phaseStartedAt, state.currentRound, isHost, amIActive, state.actions]);
 
   // --- SES EFEKTLERİ ---
   useEffect(() => {
@@ -152,7 +168,7 @@ export function BoxDuel({
       const finalBox = state.boxes?.[uid];
       if (finalBox && finalBox.points >= 0) {
         sound.correct();
-      } else {
+      } else if (finalBox) {
         sound.wrong();
       }
     }
@@ -187,24 +203,18 @@ export function BoxDuel({
       shieldsLeft: initialShields,
       scores: initialScores,
       roundLogs: [],
+      tiedPlayerIds: [],
     });
   }
 
-  // 2. Oyuncu: Aksiyon Seçer (Kalkan / Barışçıl / Zorla Takas)
+  // 2. Oyuncu: Kısmi Güncelleme ile Aksiyon Seçer
   async function handleChooseAction(action: PlayerAction) {
-    if (state.phase !== 'action') return;
+    if (state.phase !== 'action' || !amIActive) return;
     if (action.type === 'shield' && myShields <= 0) return;
 
     sound.select();
     setSwapMode(false);
-
-    await updateGameState({
-      ...state,
-      actions: {
-        ...state.actions,
-        [uid]: action,
-      },
-    });
+    await patchGameState(`actions.${uid}`, action);
   }
 
   // 3. Host: Tüm Gizli Hamleleri Çözer
@@ -216,12 +226,13 @@ export function BoxDuel({
     const nextScores: Record<string, number> = { ...state.scores };
     const logs: RoundLog[] = [];
     const touchedPlayers = new Set<string>();
+    const processedMutualPairs = new Set<string>();
 
     const getName = (id: string) => players.find((p) => p.uid === id)?.name || 'Oyuncu';
 
-    // 1) Önce Kalkanları işaretle ve hakkını düş
+    // 1) Kalkanları işaretle ve hakkını düş
     const shieldedSet = new Set<string>();
-    players.forEach((p) => {
+    activePlayers.forEach((p) => {
       const act = state.actions?.[p.uid];
       if (act?.type === 'shield' && (nextShields[p.uid] || 0) > 0) {
         shieldedSet.add(p.uid);
@@ -233,32 +244,44 @@ export function BoxDuel({
       }
     });
 
-    // 2) Zorla Takas hamlelerini sırayla uygula
-    players.forEach((p) => {
+    // 2) Zorla Takas hamlelerini uygula (karşılıklı takas çakışması engelli)
+    activePlayers.forEach((p) => {
       const act = state.actions?.[p.uid];
-      if (act?.type === 'swap' && act.targetUid) {
-        const targetId = act.targetUid;
-        if (shieldedSet.has(targetId)) {
-          logs.push({
-            text: `🚫 ${p.name}, ${getName(targetId)}'in kutusunu çalmaya çalıştı ama KALKANA çarptı!`,
-            tone: 'bad',
-          });
-        } else {
-          const temp = currentBoxes[p.uid];
-          currentBoxes[p.uid] = currentBoxes[targetId];
-          currentBoxes[targetId] = temp;
-          touchedPlayers.add(p.uid);
-          touchedPlayers.add(targetId);
-          logs.push({
-            text: `🥷 ${p.name}, ${getName(targetId)} ile kutularını ZORLA değiştirdi!`,
-            tone: 'neutral',
-          });
-        }
+      if (act?.type !== 'swap' || !act.targetUid) return;
+
+      const targetId = act.targetUid;
+      if (shieldedSet.has(targetId)) {
+        logs.push({
+          text: `🚫 ${p.name}, ${getName(targetId)}'in kutusunu çalmaya çalıştı ama KALKANA çarptı!`,
+          tone: 'bad',
+        });
+        return;
       }
+
+      const targetAct = state.actions?.[targetId];
+      const isMutual = targetAct?.type === 'swap' && targetAct.targetUid === p.uid;
+      if (isMutual) {
+        const pairKey = [p.uid, targetId].sort().join('--');
+        if (processedMutualPairs.has(pairKey)) return;
+        processedMutualPairs.add(pairKey);
+      }
+
+      const temp = currentBoxes[p.uid];
+      currentBoxes[p.uid] = currentBoxes[targetId];
+      currentBoxes[targetId] = temp;
+      touchedPlayers.add(p.uid);
+      touchedPlayers.add(targetId);
+
+      logs.push({
+        text: isMutual
+          ? `🔄 ${p.name} ve ${getName(targetId)} aynı anda birbirine takas attı — kutular yer değiştirdi!`
+          : `🥷 ${p.name}, ${getName(targetId)} ile kutularını ZORLA değiştirdi!`,
+        tone: 'neutral',
+      });
     });
 
-    // 3) Kutu puanlarını ve Barışçıl Cesaret Bonusunu hesapla
-    players.forEach((p) => {
+    // 3) Kutu puanları ve Barışçıl Cesaret Bonusu
+    activePlayers.forEach((p) => {
       const box = currentBoxes[p.uid];
       const act = state.actions?.[p.uid] || { type: 'peace' };
       let delta = box ? box.points : 0;
@@ -284,11 +307,32 @@ export function BoxDuel({
     });
   }
 
-  // 4. Host: Sonraki Tur veya Bitiş
+  // 4. Host: Sonraki Tur, Uzatma veya Bitiş
   async function handleNextRound() {
     if (!isHost) return;
 
     if (state.currentRound >= state.totalRounds) {
+      const maxScore = Math.max(...activePlayers.map((p) => state.scores?.[p.uid] || 0));
+      const leaders = activePlayers.filter((p) => (state.scores?.[p.uid] || 0) === maxScore);
+
+      if (leaders.length > 1) {
+        sound.tieBreaker();
+        const leaderIds = leaders.map((l) => l.uid);
+        autoResolveKeyRef.current = '';
+
+        await updateGameState({
+          ...state,
+          phase: 'action',
+          currentRound: state.currentRound + 1,
+          phaseStartedAt: Date.now(),
+          boxes: dealBoxes(leaderIds),
+          actions: {},
+          roundLogs: [],
+          tiedPlayerIds: leaderIds,
+        });
+        return;
+      }
+
       await updateGameState({
         ...state,
         phase: 'finished',
@@ -306,6 +350,7 @@ export function BoxDuel({
       boxes: dealBoxes(players.map((p) => p.uid)),
       actions: {},
       roundLogs: [],
+      tiedPlayerIds: [],
     });
   }
 
@@ -404,18 +449,26 @@ export function BoxDuel({
   }
 
   // --- EKRAN 2: GİZLİ KUTU & HAMLE SEÇİMİ ---
-  if (state.phase === 'action' && myBox) {
+  if (state.phase === 'action') {
     const progressPct = (timeLeft / ACTION_DURATION) * 100;
-    const otherPlayers = players.filter((p) => p.uid !== uid);
+    const otherPlayers = activePlayers.filter((p) => p.uid !== uid);
 
     return (
       <div className="space-y-5 animate-fade-in-up">
         {TopStatusBar}
 
+        {isTieBreaker && (
+          <div className="p-3.5 rounded-2xl bg-amber-100 dark:bg-amber-500/15 border border-amber-300 dark:border-amber-400/40 text-amber-900 dark:text-amber-200 text-sm font-bold animate-pop-in">
+            🔥 UZATMA TURU! Sadece eşit puandaki liderler yarışıyor.
+          </div>
+        )}
+
         <div className="space-y-2.5">
           <div className="flex justify-between items-center text-sm">
             <span className="px-3 py-1 rounded-full bg-violet-100 dark:bg-violet-500/15 text-violet-900 dark:text-violet-300 font-bold text-xs">
-              Tur {state.currentRound} / {state.totalRounds} • Gizli Hamle
+              {isTieBreaker
+                ? 'Uzatma Turu • Gizli Hamle'
+                : `Tur ${state.currentRound} / ${state.totalRounds} • Gizli Hamle`}
             </span>
             <span
               className={`font-mono font-extrabold text-xs px-3 py-1 rounded-full ${
@@ -438,108 +491,125 @@ export function BoxDuel({
           </div>
         </div>
 
-        {/* SADECE SENİN GÖRDÜĞÜN KUTU */}
-        <div
-          className={`p-6 rounded-3xl border text-center space-y-1.5 ${
-            myBox.type === 'bomb'
-              ? 'bg-rose-100 dark:bg-rose-500/15 border-rose-400/70'
-              : myBox.type === 'jackpot'
-              ? 'bg-emerald-100 dark:bg-emerald-500/15 border-emerald-400/70'
-              : 'bg-zinc-100 dark:bg-[#27272a]/80 border-zinc-300 dark:border-zinc-700'
-          }`}
-        >
-          <div className="text-[11px] font-extrabold uppercase tracking-wider text-zinc-600 dark:text-zinc-400">
-            🔒 Senin Kutun (Sadece Sen Görüyorsun)
-          </div>
-          <div className="text-4xl">{myBox.icon}</div>
-          <div className="text-2xl font-black text-zinc-900 dark:text-white">{myBox.label}</div>
-        </div>
-
-        {/* 3 ANA AKSİYON */}
-        <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
-          <button
-            onClick={() => handleChooseAction({ type: 'shield' })}
-            disabled={myShields <= 0}
-            className={`p-4 rounded-2xl border text-left space-y-1 bento-press transition disabled:opacity-40 disabled:cursor-not-allowed ${
-              myAction?.type === 'shield'
-                ? 'bg-sky-100 dark:bg-sky-500/25 border-sky-600 dark:border-sky-400 ring-2 ring-sky-500/30'
-                : 'bg-white dark:bg-[#27272a] border-zinc-300 dark:border-zinc-700 hover:border-sky-500'
-            }`}
-          >
-            <div className="font-black text-zinc-900 dark:text-white text-sm">
-              🛡️ Kalkan ({myShields})
+        {amIActive && myBox ? (
+          <>
+            {/* SADECE SENİN GÖRDÜĞÜN KUTU */}
+            <div
+              className={`p-6 rounded-3xl border text-center space-y-1.5 ${
+                myBox.type === 'bomb'
+                  ? 'bg-rose-100 dark:bg-rose-500/15 border-rose-400/70'
+                  : myBox.type === 'jackpot'
+                  ? 'bg-emerald-100 dark:bg-emerald-500/15 border-emerald-400/70'
+                  : 'bg-zinc-100 dark:bg-[#27272a]/80 border-zinc-300 dark:border-zinc-700'
+              }`}
+            >
+              <div className="text-[11px] font-extrabold uppercase tracking-wider text-zinc-600 dark:text-zinc-400">
+                🔒 Senin Kutun (Sadece Sen Görüyorsun)
+              </div>
+              <div className="text-4xl">{myBox.icon}</div>
+              <div className="text-2xl font-black text-zinc-900 dark:text-white">{myBox.label}</div>
             </div>
-            <p className="text-xs text-zinc-600 dark:text-zinc-400">
-              Kutunu koru, takas saldırılarını blokla.
+
+            {/* 3 ANA AKSİYON */}
+            <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+              <button
+                onClick={() => handleChooseAction({ type: 'shield' })}
+                disabled={myShields <= 0}
+                className={`p-4 rounded-2xl border text-left space-y-1 bento-press transition disabled:opacity-40 disabled:cursor-not-allowed ${
+                  myAction?.type === 'shield'
+                    ? 'bg-sky-100 dark:bg-sky-500/25 border-sky-600 dark:border-sky-400 ring-2 ring-sky-500/30'
+                    : 'bg-white dark:bg-[#27272a] border-zinc-300 dark:border-zinc-700 hover:border-sky-500'
+                }`}
+              >
+                <div className="font-black text-zinc-900 dark:text-white text-sm">
+                  🛡️ Kalkan ({myShields})
+                </div>
+                <p className="text-xs text-zinc-600 dark:text-zinc-400">
+                  Kutunu koru, takas saldırılarını blokla.
+                </p>
+              </button>
+
+              <button
+                onClick={() => setSwapMode(true)}
+                className={`p-4 rounded-2xl border text-left space-y-1 bento-press transition ${
+                  myAction?.type === 'swap' || swapMode
+                    ? 'bg-rose-100 dark:bg-rose-500/25 border-rose-600 dark:border-rose-400 ring-2 ring-rose-500/30'
+                    : 'bg-white dark:bg-[#27272a] border-zinc-300 dark:border-zinc-700 hover:border-rose-500'
+                }`}
+              >
+                <div className="font-black text-zinc-900 dark:text-white text-sm">
+                  🥷 Zorla Takas
+                </div>
+                <p className="text-xs text-zinc-600 dark:text-zinc-400">
+                  {selectedTargetName ? (
+                    <span className="font-extrabold text-rose-700 dark:text-rose-300">
+                      Hedef: {selectedTargetName} ✓
+                    </span>
+                  ) : (
+                    'Hedef seç ve kutunu ona kitle!'
+                  )}
+                </p>
+              </button>
+
+              <button
+                onClick={() => handleChooseAction({ type: 'peace' })}
+                className={`p-4 rounded-2xl border text-left space-y-1 bento-press transition ${
+                  myAction?.type === 'peace'
+                    ? 'bg-emerald-100 dark:bg-emerald-500/25 border-emerald-600 dark:border-emerald-400 ring-2 ring-emerald-500/30'
+                    : 'bg-white dark:bg-[#27272a] border-zinc-300 dark:border-zinc-700 hover:border-emerald-500'
+                }`}
+              >
+                <div className="font-black text-zinc-900 dark:text-white text-sm">
+                  🤝 Barışçıl Kal
+                </div>
+                <p className="text-xs text-zinc-600 dark:text-zinc-400">
+                  Dokunulmazsan +50 cesaret bonusu!
+                </p>
+              </button>
+            </div>
+
+            {/* ZORLA TAKAS HEDEF SEÇİMİ */}
+            {swapMode && (
+              <div className="p-4 rounded-2xl bg-rose-50 dark:bg-rose-500/10 border border-rose-300 dark:border-rose-500/40 space-y-2.5 animate-fade-in-up">
+                <div className="text-xs font-extrabold uppercase tracking-wider text-rose-800 dark:text-rose-300">
+                  Kimin kutusunu zorla alacaksın? (Kalan kalkanlarına dikkat et!)
+                </div>
+                <div className="flex flex-wrap gap-2">
+                  {otherPlayers.map((p) => {
+                    const pShields = state.shieldsLeft?.[p.uid] ?? 0;
+                    const isSelected = myAction?.type === 'swap' && myAction.targetUid === p.uid;
+                    return (
+                      <button
+                        key={p.uid}
+                        onClick={() => handleChooseAction({ type: 'swap', targetUid: p.uid })}
+                        className={`px-4 py-2 rounded-full border text-xs font-extrabold flex items-center gap-2 bento-press transition ${
+                          isSelected
+                            ? 'bg-rose-600 text-white border-rose-700'
+                            : 'bg-white dark:bg-[#27272a] text-zinc-900 dark:text-white border-zinc-300 dark:border-zinc-700 hover:border-rose-500'
+                        }`}
+                      >
+                        <span>{p.name}</span>
+                        <span className="opacity-75">🛡️{pShields}</span>
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+            )}
+          </>
+        ) : (
+          <div className="py-8 text-center space-y-2 bg-zinc-100 dark:bg-[#27272a]/50 rounded-3xl border border-zinc-200 dark:border-zinc-800">
+            <div className="text-3xl">🍿</div>
+            <p className="text-sm font-bold text-zinc-700 dark:text-zinc-300">
+              Uzatma turunu izliyorsun — liderler hamlelerini seçiyor...
             </p>
-          </button>
-
-          <button
-            onClick={() => setSwapMode(true)}
-            className={`p-4 rounded-2xl border text-left space-y-1 bento-press transition ${
-              myAction?.type === 'swap' || swapMode
-                ? 'bg-rose-100 dark:bg-rose-500/25 border-rose-600 dark:border-rose-400 ring-2 ring-rose-500/30'
-                : 'bg-white dark:bg-[#27272a] border-zinc-300 dark:border-zinc-700 hover:border-rose-500'
-            }`}
-          >
-            <div className="font-black text-zinc-900 dark:text-white text-sm">
-              🥷 Zorla Takas
-            </div>
-            <p className="text-xs text-zinc-600 dark:text-zinc-400">
-              Hedef seç ve kutunu ona kitle!
-            </p>
-          </button>
-
-          <button
-            onClick={() => handleChooseAction({ type: 'peace' })}
-            className={`p-4 rounded-2xl border text-left space-y-1 bento-press transition ${
-              myAction?.type === 'peace'
-                ? 'bg-emerald-100 dark:bg-emerald-500/25 border-emerald-600 dark:border-emerald-400 ring-2 ring-emerald-500/30'
-                : 'bg-white dark:bg-[#27272a] border-zinc-300 dark:border-zinc-700 hover:border-emerald-500'
-            }`}
-          >
-            <div className="font-black text-zinc-900 dark:text-white text-sm">
-              🤝 Barışçıl Kal
-            </div>
-            <p className="text-xs text-zinc-600 dark:text-zinc-400">
-              Dokunulmazsan +50 cesaret bonusu!
-            </p>
-          </button>
-        </div>
-
-        {/* ZORLA TAKAS HEDEF SEÇİMİ */}
-        {swapMode && (
-          <div className="p-4 rounded-2xl bg-rose-50 dark:bg-rose-500/10 border border-rose-300 dark:border-rose-500/40 space-y-2.5 animate-fade-in-up">
-            <div className="text-xs font-extrabold uppercase tracking-wider text-rose-800 dark:text-rose-300">
-              Kimin kutusunu zorla alacaksın? (Kalan kalkanlarına dikkat et!)
-            </div>
-            <div className="flex flex-wrap gap-2">
-              {otherPlayers.map((p) => {
-                const pShields = state.shieldsLeft?.[p.uid] ?? 0;
-                const isSelected = myAction?.type === 'swap' && myAction.targetUid === p.uid;
-                return (
-                  <button
-                    key={p.uid}
-                    onClick={() => handleChooseAction({ type: 'swap', targetUid: p.uid })}
-                    className={`px-4 py-2 rounded-full border text-xs font-extrabold flex items-center gap-2 bento-press transition ${
-                      isSelected
-                        ? 'bg-rose-600 text-white border-rose-700'
-                        : 'bg-white dark:bg-[#27272a] text-zinc-900 dark:text-white border-zinc-300 dark:border-zinc-700 hover:border-rose-500'
-                    }`}
-                  >
-                    <span>{p.name}</span>
-                    <span className="opacity-75">🛡️{pShields}</span>
-                  </button>
-                );
-              })}
-            </div>
           </div>
         )}
 
         {/* KİMLER HAMLE YAPTI + HOST ÇÖZME BUTONU */}
         <div className="pt-3 border-t border-zinc-200 dark:border-zinc-800/90 space-y-3">
           <div className="flex flex-wrap gap-2">
-            {players.map((p) => {
+            {activePlayers.map((p) => {
               const done = state.actions?.[p.uid] !== undefined;
               const pShields = state.shieldsLeft?.[p.uid] ?? 0;
               return (
@@ -582,7 +652,7 @@ export function BoxDuel({
         <div className="text-center space-y-1">
           <div className="text-4xl">💥</div>
           <h3 className="text-xl font-black text-zinc-900 dark:text-white">
-            Tur {state.currentRound} Çözüldü!
+            {isTieBreaker ? 'Uzatma Turu Çözüldü!' : `Tur ${state.currentRound} Çözüldü!`}
           </h3>
         </div>
 
@@ -611,7 +681,7 @@ export function BoxDuel({
 
         {/* KİMDE NE KALDI */}
         <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
-          {players.map((p) => {
+          {activePlayers.map((p) => {
             const box = state.boxes?.[p.uid];
             return (
               <div
@@ -643,7 +713,7 @@ export function BoxDuel({
               onClick={handleNextRound}
               className="px-6 py-2.5 rounded-full bg-violet-600 hover:bg-violet-500 text-white font-extrabold text-sm shadow-[0_4px_0_#4c1d95] bento-press transition"
             >
-              {state.currentRound >= state.totalRounds ? 'Final Sonuçları →' : 'Sonraki Tur →'}
+              {state.currentRound >= state.totalRounds ? 'Sonuçları Kontrol Et →' : 'Sonraki Tur →'}
             </button>
           ) : (
             <p className="text-xs text-zinc-600 dark:text-zinc-400">
