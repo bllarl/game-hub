@@ -180,6 +180,9 @@ export default function App() {
           </div>
         </div>
         <PoweredByBadge />
+        <span className="px-2.5 py-0.5 rounded-full text-[11px] font-mono font-extrabold bg-zinc-100 dark:bg-[#27272a] border border-zinc-300 dark:border-zinc-700 text-zinc-700 dark:text-zinc-300">
+          v{__APP_VERSION__}
+        </span>
       </div>
     );
   }
