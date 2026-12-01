@@ -45,14 +45,14 @@ export const GAME_REGISTRY: GamePlugin[] = [
     maxPlayers: 12,
     component: TrueOrBluff,
   },
-  {
+{
     id: 'hot-cold',
-    name: '🌡️ Sıcak / Soğuk',
-    description: 'Daralan aralıkta sırayla tahmin yap, rakibine pas vermeden gizli sayıyı vur.',
+    name: '💣 Mayına Bastın!',
+    description: 'Daralan aralıkta mayına basmadan sıranı sav; sıkışınca Yön Değiştir veya Pas Geç kartını yak!',
     howToPlay: [
-      'Sistem gizli bir sayı tutar; oyuncular sırayla 12 saniye içinde tahmin girer.',
-      'Her hamleden sonra geçerli sayı aralığı daralır ve tüm oda sıcaklık/yön ipucunu görür.',
-      'Gizli sayıyı vuran +100 puanı alır ve tur biter.',
+      'Sistem gizli bir mayın sayısı tutar; oyuncular sırayla 12 saniye içinde sayı söyler.',
+      'Mayın sayısını söyleyen veya süresi dolan patlar; hayatta kalan diğer herkes +100 puan alır.',
+      'Oyun boyu 1 kez 🔄 Yön Değiştir ve 1 kez ⏭️ Pas Geç kartıyla bombayı rakiplerine itebilirsin.',
     ],
     minPlayers: 2,
     maxPlayers: 12,
