@@ -15,7 +15,8 @@ const AVATAR_OPTIONS = [
   '🦉', '🐱', '🐶', '👽', '😎',
 ];
 
-const REACTION_EMOJIS = ['😂', '🔥', '😱', '👏', '💀'];
+const CUSTOM_HAT_EMOJI = ':hat:';
+const REACTION_EMOJIS = ['😂', '🔥', '😱', '👏', '💀', CUSTOM_HAT_EMOJI];
 
 const CONFETTI_COLORS = [
   '#6366f1', '#10b981', '#f59e0b', '#ec4899', '#06b6d4', '#a855f7', '#f43f5e',
@@ -23,6 +24,27 @@ const CONFETTI_COLORS = [
 
 const STORAGE_NAME_KEY = 'gamehub_player_name';
 const STORAGE_AVATAR_KEY = 'gamehub_player_avatar';
+
+function ReactionGlyph({
+  emoji,
+  size = 'sm',
+}: {
+  emoji: string;
+  size?: 'sm' | 'lg';
+}) {
+  if (emoji === CUSTOM_HAT_EMOJI) {
+    const dim = size === 'lg' ? 'w-9 h-9' : 'w-6 h-6';
+    return (
+      <img
+        src="/reactions/hat.png"
+        alt="Özel Tepki"
+        className={`${dim} object-contain inline-block shrink-0 select-none`}
+      />
+    );
+  }
+
+  return <span className="leading-none">{emoji}</span>;
+}
 
 interface GameVisualMeta {
   tag: string;
@@ -204,7 +226,7 @@ function AmbientBackdrop({
       <div className="fixed inset-0 pointer-events-none overflow-hidden z-0">
         <div className="absolute inset-0 bg-game-grid opacity-90" />
         <div
-          className={`absolute -top-32 -left-24 w-[26rem] h-[26rem] sm:w-[34rem] sm:h-[34rem] rounded-full blur-3xl transition-colors duration-700 animate-ambient-drift ${topClass}`}
+          className={`absolute -top-32 -left-24 w-[26rem] h-[26rem] sm:w-136 sm:h-[34rem] rounded-full blur-3xl transition-colors duration-700 animate-ambient-drift ${topClass}`}
         />
         <div
           className={`absolute -bottom-36 -right-24 w-[26rem] h-[26rem] sm:w-[34rem] sm:h-[34rem] rounded-full blur-3xl transition-colors duration-700 animate-ambient-drift-reverse ${bottomClass}`}
@@ -350,10 +372,10 @@ function ReactionDock({
             type="button"
             disabled={cooldown}
             onClick={() => onReact(emoji)}
-            title={`${emoji} tepkisi gönder`}
+            title={emoji === CUSTOM_HAT_EMOJI ? 'Özel tepki gönder' : `${emoji} tepkisi gönder`}
             className="w-8 h-8 rounded-full flex items-center justify-center text-base hover:bg-zinc-100 dark:hover:bg-zinc-800 hover:scale-125 active:scale-95 disabled:opacity-50 transition cursor-pointer select-none"
           >
-            {emoji}
+            <ReactionGlyph emoji={emoji} size="sm" />
           </button>
         ))}
       </div>
@@ -370,7 +392,7 @@ function ReactionDock({
                 onClick={() => handleMobilePick(emoji)}
                 className="w-9 h-9 rounded-full flex items-center justify-center text-lg active:scale-90 disabled:opacity-50 transition select-none"
               >
-                {emoji}
+                <ReactionGlyph emoji={emoji} size="sm" />
               </button>
             ))}
           </div>
@@ -868,7 +890,9 @@ export default function App() {
             style={{ left: `${b.leftPct}%` }}
             className="absolute bottom-0 -translate-x-1/2 animate-reaction-float flex items-center gap-1.5 px-3 py-1.5 rounded-full bg-white/95 dark:bg-zinc-900/95 border border-zinc-200 dark:border-zinc-700 shadow-lg"
           >
-            <span className="text-2xl leading-none">{b.emoji}</span>
+            <span className="text-2xl leading-none flex items-center justify-center">
+              <ReactionGlyph emoji={b.emoji} size="lg" />
+            </span>
             <span className="text-[11px] font-extrabold text-zinc-800 dark:text-zinc-200 whitespace-nowrap">
               {b.senderAvatar} {b.senderName}
             </span>

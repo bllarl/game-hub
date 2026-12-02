@@ -8,6 +8,14 @@ export interface ReleaseNote {
 
 export const RELEASES: ReleaseNote[] = [
 {
+    version: '1.9.2',
+    date: '03.12.2026',
+    title: 'Özel Şapkalı Reaksiyon Çıkartması',
+    highlights: [
+      'Oda içi anlık tepki menüsüne standart emojilerin yanına özel şapkalı reaksiyon çıkartması eklendi.',
+    ],
+},
+{
     version: '1.9.1',
     date: '03.12.2026',
     title: 'AI Oyun Atölyesi Mesaj & Sohbet Kapasitesi Artışı',
