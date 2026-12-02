@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
 import { AnimatedScoreBadge, GamePodium, SmartAILoading } from '../../core/components/GameUI';
 import { getMuted, setMuted, sound } from '../../core/sound';
-import type { GameComponentProps } from '../../core/types';
+import type { GameComponentProps, Player } from '../../core/types';
 
 type CategoryKey = 'isim' | 'sehir' | 'hayvan' | 'bitki' | 'esya' | 'unlu';
 
@@ -18,6 +18,19 @@ interface CellResult {
   points: 0 | 5 | 10;
   reason: string;
   isDuplicate: boolean;
+  normalizedKey?: string;
+  overriddenByVote?: 'approved' | 'rejected';
+}
+
+interface CellAppeal {
+  id: string;
+  targetUid: string;
+  category: CategoryKey;
+  proposedValid: boolean;
+  openedBy: string;
+  openedByName: string;
+  votes: Record<string, boolean>;
+  status: 'open' | 'approved' | 'rejected';
 }
 
 interface IsimSehirState {
@@ -33,7 +46,9 @@ interface IsimSehirState {
   submissions: Record<string, Record<CategoryKey, string>>;
   roundResults: Record<string, Record<CategoryKey, CellResult>>;
   roundTotals: Record<string, number>;
+  baseScores: Record<string, number>;
   scores: Record<string, number>;
+  appeals: Record<string, CellAppeal>;
   judgeMode: 'ai' | 'fallback';
   tiedPlayerIds: string[];
 }
@@ -82,7 +97,9 @@ const DEFAULT_STATE: IsimSehirState = {
   submissions: {},
   roundResults: {},
   roundTotals: {},
+  baseScores: {},
   scores: {},
+  appeals: {},
   judgeMode: 'ai',
   tiedPlayerIds: [],
 };
@@ -103,6 +120,114 @@ function startsWithLetterTr(text: string, letter: string): boolean {
   const trimmed = text.trim();
   if (!trimmed) return false;
   return trimmed.charAt(0).toLocaleUpperCase('tr-TR') === letter.toLocaleUpperCase('tr-TR');
+}
+
+function recalculateRoundWithAppeals(
+  latest: IsimSehirState,
+  appealsMap: Record<string, CellAppeal>,
+  participants: Player[]
+): {
+  roundResults: Record<string, Record<CategoryKey, CellResult>>;
+  roundTotals: Record<string, number>;
+  scores: Record<string, number>;
+} {
+  const nextRoundResults: Record<string, Record<CategoryKey, CellResult>> = {};
+
+  participants.forEach((p) => {
+    const existingRow = latest.roundResults?.[p.uid] || ({} as Record<CategoryKey, CellResult>);
+    nextRoundResults[p.uid] = {} as Record<CategoryKey, CellResult>;
+    CATEGORIES.forEach((c) => {
+      const cell = existingRow[c.key];
+      nextRoundResults[p.uid][c.key] = cell
+        ? { ...cell }
+        : {
+            answer: '',
+            valid: false,
+            points: 0,
+            reason: 'Boş bırakıldı',
+            isDuplicate: false,
+            normalizedKey: '',
+          };
+    });
+  });
+
+  // Onaylanan itirazları hücrelere uygula
+  Object.values(appealsMap).forEach((appeal) => {
+    const cell = nextRoundResults[appeal.targetUid]?.[appeal.category];
+    if (!cell) return;
+    if (appeal.status === 'approved') {
+      cell.valid = appeal.proposedValid;
+      cell.overriddenByVote = 'approved';
+      if (cell.valid && !cell.normalizedKey) {
+        cell.normalizedKey = normalizeTr(cell.answer);
+      }
+    } else if (appeal.status === 'rejected') {
+      cell.overriddenByVote = 'rejected';
+    }
+  });
+
+  // Kategori bazında aynı cevapları (duplicate) tekrar say
+  const keyCountsByCat: Record<CategoryKey, Record<string, number>> = {
+    isim: {},
+    sehir: {},
+    hayvan: {},
+    bitki: {},
+    esya: {},
+    unlu: {},
+  };
+
+  participants.forEach((p) => {
+    CATEGORIES.forEach((c) => {
+      const cell = nextRoundResults[p.uid]?.[c.key];
+      if (cell?.valid) {
+        const key = cell.normalizedKey || normalizeTr(cell.answer);
+        if (key) {
+          keyCountsByCat[c.key][key] = (keyCountsByCat[c.key][key] || 0) + 1;
+        }
+      }
+    });
+  });
+
+  const nextRoundTotals: Record<string, number> = {};
+  const nextScores: Record<string, number> = { ...(latest.baseScores || {}) };
+
+  participants.forEach((p) => {
+    let total = 0;
+    CATEGORIES.forEach((c) => {
+      const cell = nextRoundResults[p.uid][c.key];
+      if (!cell.valid) {
+        cell.points = 0;
+        cell.isDuplicate = false;
+        if (cell.overriddenByVote === 'approved') {
+          cell.reason = 'Oylamayla reddedildi';
+        }
+      } else {
+        const key = cell.normalizedKey || normalizeTr(cell.answer);
+        const dupCount = key ? keyCountsByCat[c.key][key] || 0 : 0;
+        const isDup = dupCount > 1;
+        cell.isDuplicate = isDup;
+        cell.points = isDup ? 5 : 10;
+
+        if (isDup) {
+          cell.reason = 'Aynı cevap (yarı puan)';
+        } else if (cell.overriddenByVote === 'approved') {
+          cell.reason = 'Oylamayla kabul edildi';
+        } else if (cell.reason === 'Aynı cevap (yarı puan)') {
+          cell.reason = 'Geçerli';
+        }
+      }
+      total += cell.points;
+    });
+
+    nextRoundTotals[p.uid] = total;
+    nextScores[p.uid] = (latest.baseScores?.[p.uid] || 0) + total;
+  });
+
+  return {
+    roundResults: nextRoundResults,
+    roundTotals: nextRoundTotals,
+    scores: nextScores,
+  };
 }
 
 export function IsimSehir({
@@ -135,6 +260,9 @@ export function IsimSehir({
     ? players.filter((p) => state.tiedPlayerIds.includes(p.uid))
     : players;
   const amIActive = activePlayers.some((p) => p.uid === uid);
+  const amIVoter = players.some((p) => p.uid === uid);
+  const majorityNeeded = Math.max(1, Math.floor(players.length / 2) + 1);
+
   const hasSubmitted = Boolean(state.submissions?.[uid]);
   const allSubmitted =
     activePlayers.length > 0 &&
@@ -177,7 +305,6 @@ export function IsimSehir({
     const targetIdx = Math.max(0, TURKISH_LETTERS.indexOf(state.currentLetter));
     const delays = [45, 45, 50, 55, 62, 72, 82, 95, 112, 132, 155, 185, 220, 260, 315];
     const totalSteps = delays.length;
-    // Hedef harfe tam sıralı iniş yapması için başlangıç indeksini geri sar
     let currentIdx = (targetIdx - totalSteps + TURKISH_LETTERS.length * 4) % TURKISH_LETTERS.length;
     let step = 0;
     let timerId: ReturnType<typeof setTimeout>;
@@ -298,6 +425,68 @@ export function IsimSehir({
     }
   }, [state.phase]);
 
+  // --- İTİRAZ OYLAMASI ÇOĞUNLUK KONTROLÜ & OTOMATİK PUAN GÜNCELLEME ---
+  useEffect(() => {
+    if (state.phase !== 'round_result') return;
+
+    const appealsMap = state.appeals || {};
+    const openAppeals = Object.values(appealsMap).filter((a) => a.status === 'open');
+    if (openAppeals.length === 0) return;
+
+    const validVoterIds = new Set(players.map((p) => p.uid));
+    let anyResolved = false;
+    let anyApproved = false;
+    const nextAppeals: Record<string, CellAppeal> = { ...appealsMap };
+
+    openAppeals.forEach((appeal) => {
+      const voteEntries = Object.entries(appeal.votes || {}).filter(([voterId]) =>
+        validVoterIds.has(voterId)
+      );
+      const yesCount = voteEntries.filter(([, val]) => val === true).length;
+      const noCount = voteEntries.filter(([, val]) => val === false).length;
+      const canStillPass = players.length - noCount >= majorityNeeded;
+
+      if (yesCount >= majorityNeeded) {
+        nextAppeals[appeal.id] = { ...appeal, status: 'approved' };
+        anyResolved = true;
+        anyApproved = true;
+      } else if (!canStillPass) {
+        nextAppeals[appeal.id] = { ...appeal, status: 'rejected' };
+        anyResolved = true;
+      }
+    });
+
+    if (!anyResolved) return;
+
+    const commitResolution = () => {
+      const latest = stateRef.current;
+      if (latest.phase !== 'round_result') return;
+      const recalculated = recalculateRoundWithAppeals(
+        latest,
+        nextAppeals,
+        activePlayersRef.current
+      );
+      if (anyApproved) {
+        sound.correct(2);
+      }
+      updateGameState({
+        ...latest,
+        appeals: nextAppeals,
+        roundResults: recalculated.roundResults,
+        roundTotals: recalculated.roundTotals,
+        scores: recalculated.scores,
+      });
+    };
+
+    if (isHost) {
+      commitResolution();
+      return;
+    }
+
+    const fallbackTimer = setTimeout(commitResolution, 1200);
+    return () => clearTimeout(fallbackTimer);
+  }, [state.phase, state.appeals, players.length, majorityNeeded, isHost]);
+
   function cleanDraft(raw: Record<CategoryKey, string>): Record<CategoryKey, string> {
     const out = { ...EMPTY_ANSWERS };
     CATEGORIES.forEach((c) => {
@@ -346,7 +535,9 @@ export function IsimSehir({
       submissions: {},
       roundResults: {},
       roundTotals: {},
+      baseScores: initialScores,
       scores: initialScores,
+      appeals: {},
       judgeMode: 'ai',
       tiedPlayerIds: [],
     });
@@ -421,7 +612,7 @@ export function IsimSehir({
             answer,
             preValid: false,
             reason: `'${letter}' ile başlamıyor`,
-            normalizedKey: '',
+            normalizedKey: normalizeTr(answer),
           });
         } else {
           prelimList.push({
@@ -510,6 +701,7 @@ export function IsimSehir({
 
     const roundResults: Record<string, Record<CategoryKey, CellResult>> = {};
     const roundTotals: Record<string, number> = {};
+    const baseScores: Record<string, number> = { ...latest.scores };
     const nextScores: Record<string, number> = { ...latest.scores };
 
     participants.forEach((p) => {
@@ -531,12 +723,13 @@ export function IsimSehir({
         points,
         reason: isDuplicate ? 'Aynı cevap (yarı puan)' : item.reason,
         isDuplicate,
+        normalizedKey: item.normalizedKey,
       };
       roundTotals[item.uid] = (roundTotals[item.uid] || 0) + points;
     });
 
     participants.forEach((p) => {
-      nextScores[p.uid] = (nextScores[p.uid] || 0) + (roundTotals[p.uid] || 0);
+      nextScores[p.uid] = (baseScores[p.uid] || 0) + (roundTotals[p.uid] || 0);
     });
 
     await updateGameState({
@@ -544,9 +737,61 @@ export function IsimSehir({
       phase: 'round_result',
       roundResults,
       roundTotals,
+      baseScores,
       scores: nextScores,
+      appeals: {},
       judgeMode,
     });
+  }
+
+  async function handleOpenAppeal(targetUid: string, category: CategoryKey) {
+    if (state.phase !== 'round_result' || !amIVoter) return;
+    const cell = state.roundResults?.[targetUid]?.[category];
+    if (!cell || !cell.answer.trim()) return;
+
+    const appealId = `${targetUid}__${category}`;
+    if (state.appeals?.[appealId]) return;
+
+    sound.select();
+    const myName = players.find((p) => p.uid === uid)?.name || 'Oyuncu';
+    const proposedValid = !cell.valid;
+
+    const newAppeal: CellAppeal = {
+      id: appealId,
+      targetUid,
+      category,
+      proposedValid,
+      openedBy: uid,
+      openedByName: myName,
+      votes: { [uid]: true },
+      status: majorityNeeded <= 1 ? 'approved' : 'open',
+    };
+
+    if (majorityNeeded <= 1) {
+      const nextAppeals = { ...(state.appeals || {}), [appealId]: newAppeal };
+      const recalculated = recalculateRoundWithAppeals(state, nextAppeals, activePlayers);
+      sound.correct(2);
+      await updateGameState({
+        ...state,
+        appeals: nextAppeals,
+        roundResults: recalculated.roundResults,
+        roundTotals: recalculated.roundTotals,
+        scores: recalculated.scores,
+      });
+      return;
+    }
+
+    await patchGameState(`appeals.${appealId}`, newAppeal);
+  }
+
+  async function handleVoteAppeal(appealId: string, vote: boolean) {
+    if (state.phase !== 'round_result' || !amIVoter) return;
+    const appeal = state.appeals?.[appealId];
+    if (!appeal || appeal.status !== 'open') return;
+    if (appeal.votes?.[uid] === vote) return;
+
+    sound.select();
+    await patchGameState(`appeals.${appealId}.votes.${uid}`, vote);
   }
 
   async function handleNextRound() {
@@ -574,6 +819,8 @@ export function IsimSehir({
           submissions: {},
           roundResults: {},
           roundTotals: {},
+          baseScores: { ...state.scores },
+          appeals: {},
           tiedPlayerIds: leaders.map((l) => l.uid),
         });
         return;
@@ -602,6 +849,8 @@ export function IsimSehir({
       submissions: {},
       roundResults: {},
       roundTotals: {},
+      baseScores: { ...state.scores },
+      appeals: {},
       tiedPlayerIds: [],
     });
   }
@@ -804,7 +1053,6 @@ export function IsimSehir({
                 : 'bg-zinc-100 dark:bg-[#141418] border-amber-500/50 shadow-inner'
             }`}
           >
-            {/* Üst ve alt derinlik gölgeleri */}
             {!spinLanded && (
               <>
                 <div className="pointer-events-none absolute inset-x-0 top-0 h-14 z-10 bg-gradient-to-b from-zinc-100 dark:from-[#141418] to-transparent" />
@@ -812,7 +1060,6 @@ export function IsimSehir({
               </>
             )}
 
-            {/* Orta odak çerçevesi */}
             <div
               className={`pointer-events-none absolute inset-x-2 top-1/2 -translate-y-1/2 h-24 rounded-2xl border-2 z-10 transition-colors ${
                 spinLanded
@@ -821,7 +1068,6 @@ export function IsimSehir({
               }`}
             />
 
-            {/* 3 harfli kayan şerit */}
             <div
               key={spinStepKey}
               className={`h-full flex flex-col items-center justify-center gap-1 ${
@@ -926,7 +1172,8 @@ export function IsimSehir({
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
               {CATEGORIES.map((cat) => {
                 const val = draft[cat.key];
-                const wrongStart = val.trim().length > 0 && !startsWithLetterTr(val, state.currentLetter);
+                const wrongStart =
+                  val.trim().length > 0 && !startsWithLetterTr(val, state.currentLetter);
 
                 return (
                   <div key={cat.key} className="space-y-1">
@@ -1020,8 +1267,11 @@ export function IsimSehir({
     );
   }
 
-  // --- EKRAN 5: TUR SONUCU TABLOSU ---
+  // --- EKRAN 5: TUR SONUCU TABLOSU + İTİRAZ OYLAMASI ---
   if (state.phase === 'round_result') {
+    const allAppeals = Object.values(state.appeals || {});
+    const openAppeals = allAppeals.filter((a) => a.status === 'open');
+
     return (
       <div className="space-y-5 animate-pop-in">
         {TopStatusBar}
@@ -1032,11 +1282,82 @@ export function IsimSehir({
               "{state.currentLetter}" Harfi Sonuçları
             </h3>
             <p className="text-xs font-semibold text-zinc-600 dark:text-zinc-400">
-              Benzersiz doğru: +10 • Aynı cevap: +5 • Geçersiz: 0
-              {state.judgeMode === 'fallback' ? ' (Yedek harf kontrolü)' : ' (AI Hakem)'}
+              Benzersiz: +10 • Aynı: +5 • Hatalı karara hücreden <b>⚖️ İtiraz</b> açabilirsin
+              {state.judgeMode === 'fallback' ? ' (Yedek kontrol)' : ''}
             </p>
           </div>
         </div>
+
+        {/* CANLI İTİRAZ OYLAMA KARTLARI (Mobil & Masaüstü Hızlı Erişim) */}
+        {openAppeals.length > 0 && (
+          <div className="space-y-2.5">
+            {openAppeals.map((appeal) => {
+              const targetPlayer = players.find((p) => p.uid === appeal.targetUid);
+              const catMeta = CATEGORIES.find((c) => c.key === appeal.category);
+              const cell = state.roundResults?.[appeal.targetUid]?.[appeal.category];
+              const myVote = appeal.votes?.[uid];
+              const yesCount = Object.values(appeal.votes || {}).filter((v) => v === true).length;
+              const noCount = Object.values(appeal.votes || {}).filter((v) => v === false).length;
+
+              return (
+                <div
+                  key={appeal.id}
+                  className="p-3.5 rounded-2xl bg-indigo-500/12 dark:bg-indigo-500/15 border border-indigo-400/50 space-y-2.5 animate-pop-in"
+                >
+                  <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
+                    <div className="font-bold text-zinc-900 dark:text-white">
+                      ⚖️ <span className="text-indigo-700 dark:text-indigo-300">{appeal.openedByName}</span> itiraz etti:{' '}
+                      <span>
+                        {targetPlayer?.name} ({catMeta?.icon} {catMeta?.label}:{' '}
+                        <b className="underline">"{cell?.answer}"</b>)
+                      </span>{' '}
+                      →{' '}
+                      <span
+                        className={
+                          appeal.proposedValid
+                            ? 'text-emerald-700 dark:text-emerald-300 font-black'
+                            : 'text-rose-700 dark:text-rose-300 font-black'
+                        }
+                      >
+                        {appeal.proposedValid ? 'Geçerli sayılsın mı?' : 'Geçersiz sayılsın mı?'}
+                      </span>
+                    </div>
+                    <span className="text-[11px] font-mono font-extrabold px-2 py-0.5 rounded-full bg-white/80 dark:bg-zinc-900 text-zinc-700 dark:text-zinc-300">
+                      Çoğunluk: {yesCount}/{majorityNeeded}
+                    </span>
+                  </div>
+
+                  {amIVoter && (
+                    <div className="flex items-center gap-2">
+                      <button
+                        type="button"
+                        onClick={() => handleVoteAppeal(appeal.id, true)}
+                        className={`flex-1 py-2 px-3 rounded-full text-xs font-extrabold border transition cursor-pointer ${
+                          myVote === true
+                            ? 'bg-emerald-500 border-emerald-600 text-zinc-950 shadow-sm'
+                            : 'bg-white dark:bg-zinc-900 border-zinc-300 dark:border-zinc-700 text-zinc-800 dark:text-zinc-200 hover:border-emerald-500'
+                        }`}
+                      >
+                        👍 Evet ({yesCount})
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => handleVoteAppeal(appeal.id, false)}
+                        className={`flex-1 py-2 px-3 rounded-full text-xs font-extrabold border transition cursor-pointer ${
+                          myVote === false
+                            ? 'bg-rose-500 border-rose-600 text-white shadow-sm'
+                            : 'bg-white dark:bg-zinc-900 border-zinc-300 dark:border-zinc-700 text-zinc-800 dark:text-zinc-200 hover:border-rose-500'
+                        }`}
+                      >
+                        👎 Hayır ({noCount})
+                      </button>
+                    </div>
+                  )}
+                </div>
+              );
+            })}
+          </div>
+        )}
 
         <div className="overflow-x-auto rounded-2xl border border-zinc-200 dark:border-zinc-800">
           <table className="w-full text-left border-collapse text-xs">
@@ -1064,6 +1385,12 @@ export function IsimSehir({
                     </td>
                     {CATEGORIES.map((c) => {
                       const cell = row?.[c.key];
+                      const appealId = `${p.uid}__${c.key}`;
+                      const appeal = state.appeals?.[appealId];
+                      const canAppeal = Boolean(
+                        amIVoter && cell && cell.answer.trim().length > 0 && !appeal
+                      );
+
                       const badgeClass =
                         cell?.points === 10
                           ? 'bg-emerald-100 dark:bg-emerald-500/20 text-emerald-800 dark:text-emerald-300'
@@ -1072,20 +1399,58 @@ export function IsimSehir({
                           : 'bg-rose-100 dark:bg-rose-500/20 text-rose-700 dark:text-rose-300';
 
                       return (
-                        <td key={c.key} className="p-3 align-top min-w-[115px]">
+                        <td key={c.key} className="p-3 align-top min-w-[125px]">
                           <div className="font-bold text-zinc-900 dark:text-zinc-100">
                             {cell?.answer || '—'}
                           </div>
                           <div className="mt-1 flex items-center gap-1.5 flex-wrap">
-                            <span className={`px-1.5 py-0.5 rounded font-mono font-black text-[10px] ${badgeClass}`}>
+                            <span
+                              className={`px-1.5 py-0.5 rounded font-mono font-black text-[10px] ${badgeClass}`}
+                            >
                               +{cell?.points ?? 0}
                             </span>
-                            {cell && cell.points < 10 && (
+                            {cell && (cell.points < 10 || cell.overriddenByVote) && (
                               <span className="text-[10px] text-zinc-500 dark:text-zinc-400">
                                 {cell.reason}
                               </span>
                             )}
                           </div>
+
+                          {/* HÜCRE İTİRAZ BUTONU VEYA DURUMU */}
+                          {canAppeal && (
+                            <button
+                              type="button"
+                              onClick={() => handleOpenAppeal(p.uid, c.key)}
+                              title={
+                                cell?.valid
+                                  ? 'Bu cevabın geçersiz sayılması için oylama başlat'
+                                  : 'Bu cevabın geçerli sayılması için oylama başlat'
+                              }
+                              className="mt-1.5 inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-zinc-100 dark:bg-zinc-800 hover:bg-indigo-500/15 border border-zinc-300 dark:border-zinc-700 hover:border-indigo-400 text-[10px] font-bold text-zinc-600 dark:text-zinc-300 hover:text-indigo-700 dark:hover:text-indigo-300 transition cursor-pointer"
+                            >
+                              ⚖️ İtiraz
+                            </button>
+                          )}
+
+                          {appeal && (
+                            <div className="mt-1.5">
+                              {appeal.status === 'open' && (
+                                <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-indigo-500/15 text-indigo-700 dark:text-indigo-300 font-bold text-[10px] animate-pulse">
+                                  ⚖️ Oylanıyor...
+                                </span>
+                              )}
+                              {appeal.status === 'approved' && (
+                                <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-emerald-500/15 text-emerald-700 dark:text-emerald-300 font-bold text-[10px]">
+                                  ✓ Oybirliği/Çoğunlukla Değişti
+                                </span>
+                              )}
+                              {appeal.status === 'rejected' && (
+                                <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-zinc-200 dark:bg-zinc-800 text-zinc-500 font-bold text-[10px]">
+                                  ✕ İtiraz Reddedildi
+                                </span>
+                              )}
+                            </div>
+                          )}
                         </td>
                       );
                     })}
@@ -1117,14 +1482,21 @@ export function IsimSehir({
           ))}
         </div>
 
-        <div className="flex justify-end">
+        <div className="flex flex-wrap items-center justify-end gap-3">
           {isHost ? (
-            <button
-              onClick={handleNextRound}
-              className="px-6 py-2.5 rounded-full bg-amber-500 hover:bg-amber-400 text-zinc-950 font-display font-extrabold text-sm shadow-[0_4px_0_#9a3412] bento-press transition cursor-pointer"
-            >
-              {state.currentRound >= state.totalRounds ? 'Sonuçları Kontrol Et →' : 'Sonraki Harf →'}
-            </button>
+            <>
+              {openAppeals.length > 0 && (
+                <span className="text-[11px] font-bold text-indigo-600 dark:text-indigo-300">
+                  ⚖️ Açık oylama var (istersen yine de geçebilirsin)
+                </span>
+              )}
+              <button
+                onClick={handleNextRound}
+                className="px-6 py-2.5 rounded-full bg-amber-500 hover:bg-amber-400 text-zinc-950 font-display font-extrabold text-sm shadow-[0_4px_0_#9a3412] bento-press transition cursor-pointer"
+              >
+                {state.currentRound >= state.totalRounds ? 'Sonuçları Kontrol Et →' : 'Sonraki Harf →'}
+              </button>
+            </>
           ) : (
             <p className="text-xs text-zinc-600 dark:text-zinc-400">
               Oda kurucusunun sonraki tura geçmesi bekleniyor...

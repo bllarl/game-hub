@@ -29,7 +29,7 @@ export async function onRequestPost(context: {
       entries?: JudgeEntry[];
     };
 
-    const letter = body.letter || '';
+    const letter = (body.letter || '').trim().toLocaleUpperCase('tr-TR');
     const entries = Array.isArray(body.entries) ? body.entries : [];
 
     if (entries.length === 0) {
@@ -39,7 +39,7 @@ export async function onRequestPost(context: {
       });
     }
 
-    const systemPrompt = `Sen Türkçe "İsim Şehir" oyununun adil ve dikkatli hakemisin. Sadece istenen JSON formatında yanıt ver.`;
+    const systemPrompt = `Sen Türkçe "İsim Şehir" oyununun adil, bilgili ve sağduyulu hakemisin. Büyük/küçük harf yazımına takılma; gerçek ve kategoriye uyan cevapları kabul et. Sadece istenen JSON formatında yanıt ver.`;
 
     const userPrompt = `Bu turun harfi: "${letter}"
 
@@ -47,16 +47,16 @@ Aşağıdaki JSON dizisindeki her cevabı değerlendir:
 ${JSON.stringify(entries)}
 
 Kurallar:
-1. Cevap Türkçe kurallarına göre "${letter}" harfiyle başlamalıdır (I ve İ farklı harflerdir; Ö/O, Ü/U, Ç/C, Ş/S farklıdır).
-2. Cevap gerçekten ilgili kategoriye uymalıdır:
-   - İsim: Gerçek insan adı (Türkçe veya bilinen yabancı isimler kabul).
-   - Şehir: Türkiye'den veya dünyadan gerçek bir şehir/il (ülke veya şehir olmayan ilçe/kasaba adlarını reddet).
-   - Hayvan: Gerçek bir hayvan türü.
-   - Bitki: Gerçek bir bitki, çiçek, ağaç, meyve veya sebze.
-   - Eşya: Somut, günlük hayatta veya mesleklerde kullanılan gerçek bir nesne/eşya.
-   - Ünlü: Gerçek bir ünlü kişi (sanatçı, sporcu, bilim insanı, tarihî figür vb. - ad veya soyad baş harfi "${letter}" ise kabul).
-3. Küçük yazım hatalarını tolere et ama uydurma, anlamsız veya yanlış kategorideki kelimeleri reddet.
-4. "normalizedKey": Aynı cevabı farklı yazan oyuncuları yakalamak için standart küçük harfli Türkçe anahtar üret (ör. "Atatürk" ve "Mustafa Kemal Atatürk" -> "mustafa kemal atatürk", "Aslan" ve "Arslan" -> "aslan"). Geçersiz cevaplarda boş string ver.
+1. BÜYÜK/KÜÇÜK HARF DUYARSIZLIĞI: Oyuncular hızlı yazdıkları için tamamen küçük harfle (ör. "tarkan", "istanbul", "aslan") veya tamamen büyük harfle (ör. "ANKARA") yazabilir. Büyük/küçük harf farkını KESİNLİKLE görmezden gel; baş harf kontrolünde Türkçe alfabe kurallarını uygula (küçük "i" -> büyük "İ", küçük "ı" -> büyük "I"; Ö/O, Ü/U, Ç/C, Ş/S farklı harflerdir).
+2. Cevap "${letter}" harfiyle başlamalı ve ilgili kategoriye uymalıdır:
+  - İsim: Gerçek insan adı (Türkçe veya bilinen yabancı isimler kabul).
+  - Şehir: Türkiye'den veya dünyadan gerçek bir şehir/il (ülke adlarını reddet).
+  - Hayvan: Gerçek bir hayvan türü.
+  - Bitki: Gerçek bir bitki, çiçek, ağaç, meyve veya sebze.
+  - Eşya: Somut, günlük hayatta veya mesleklerde kullanılan gerçek bir nesne/eşya.
+  - Ünlü: Türkiye'den veya dünyadan gerçek bir ünlü kişi (müzisyen, şarkıcı, oyuncu, futbolcu/sporcu, YouTuber/yayıncı, yazar, bilim insanı, siyasetçi veya tarihî figür). Sadece adı, sadece soyadı veya sahne adı yazılmış olsa bile (ör. "Tarkan", "Hadise", "Messi", "Atatürk") adının, soyadının veya sahne adının baş harfi "${letter}" ise KESİNLİKLE KABUL ET. Gerçek bir tanınmış kişiyse tereddüt etmeden geçerli say.
+3. Küçük yazım/harf hatalarını tolere et ama tamamen uydurma, anlamsız veya yanlış kategorideki kelimeleri reddet.
+4. "normalizedKey": Aynı cevabı farklı büyük/küçük harfle veya kısa/uzun yazan oyuncuları eşleştirmek için standart küçük harfli Türkçe anahtar üret (ör. "Atatürk", "atatürk" ve "Mustafa Kemal Atatürk" -> "mustafa kemal atatürk", "Aslan" ve "aslan" -> "aslan"). Geçersiz cevaplarda boş string ver.
 5. "reason": Çok kısa (maks 4-5 kelime) Türkçe gerekçe yaz (ör. "Geçerli", "Ülke adı, şehir değil", "Gerçek hayvan değil").
 
 SADECE şu JSON şemasıyla yanıt ver:
@@ -77,7 +77,7 @@ SADECE şu JSON şemasıyla yanıt ver:
       body: JSON.stringify({
         model,
         temperature: 0.1,
-        reasoning_effort: 'low',
+        reasoning_effort: 'medium',
         response_format: { type: 'json_object' },
         messages: [
           { role: 'system', content: systemPrompt },
