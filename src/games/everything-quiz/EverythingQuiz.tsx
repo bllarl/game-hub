@@ -873,10 +873,42 @@ Sadece şu JSON formatında yanıt ver:
           </div>
         )}
 
-        <div className="pt-3 border-t border-zinc-200 dark:border-zinc-800/90 space-y-3">
+<       div className="pt-3 border-t border-zinc-200 dark:border-zinc-800/90 space-y-3">
           <div className="flex flex-wrap gap-2">
             {eligiblePlayers.map((p) => {
-              const hasAnswered = state.answers?.[p.uid] !== undefined;
+              const ansIdx = state.answers?.[p.uid];
+              const hasAnswered = ansIdx !== undefined;
+
+              if (state.phase === 'reveal') {
+                const isCorrect = hasAnswered && ansIdx === currentQuestion.correctIndex;
+                const letter = hasAnswered ? OPTION_LETTERS[ansIdx] || String(ansIdx + 1) : null;
+
+                const revealBadgeStyle = !hasAnswered
+                  ? 'bg-zinc-100 dark:bg-[#27272a] border-zinc-300 dark:border-zinc-700 text-zinc-500 dark:text-zinc-400'
+                  : isCorrect
+                  ? 'bg-emerald-100 dark:bg-emerald-500/15 border-emerald-400 dark:border-emerald-400/40 text-emerald-800 dark:text-emerald-300'
+                  : 'bg-rose-100 dark:bg-rose-500/15 border-rose-400 dark:border-rose-400/40 text-rose-800 dark:text-rose-300';
+
+                return (
+                  <span
+                    key={p.uid}
+                    className={`inline-flex items-center gap-1.5 text-xs font-bold px-3 py-1 rounded-full border transition ${revealBadgeStyle}`}
+                  >
+                    <span>
+                      {p.avatar ? `${p.avatar} ` : ''}
+                      {p.name}
+                    </span>
+                    {hasAnswered ? (
+                      <span className="font-mono font-black">
+                        • {letter} {isCorrect ? '✓' : '✕'}
+                      </span>
+                    ) : (
+                      <span className="font-normal opacity-80">• Boş</span>
+                    )}
+                  </span>
+                );
+              }
+
               return (
                 <span
                   key={p.uid}

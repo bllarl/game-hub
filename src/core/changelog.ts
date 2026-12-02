@@ -7,6 +7,14 @@ export interface ReleaseNote {
 }
 
 export const RELEASES: ReleaseNote[] = [
+{
+    version: '1.7.1',
+    date: '02.12.2026',
+    title: 'Konu Sende: Oyuncu Cevap Rozetleri',
+    highlights: [
+      'Konu Sende oyununda her soru açıklandığında oyuncuların hangi şıkkı işaretlediği ve doğru/yanlış durumu (✓ / ✕) görünür hale getirildi.',
+    ],
+  },
   {
     version: '1.7.0',
     date: '02.12.2026',
