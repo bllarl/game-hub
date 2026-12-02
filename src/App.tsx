@@ -4,6 +4,8 @@ import { applyTheme, getInitialTheme, type ThemeMode } from './core/theme';
 import type { GamePlugin, ReactionEvent } from './core/types';
 import { getRoomCodeFromUrl, useRoom } from './core/useRoom';
 import { GAME_REGISTRY, getGameById } from './games/registry';
+import { useAppUpdate } from './core/useAppUpdate';
+import { WhatsNewModal } from './core/components/WhatsNewModal';
 
 const AVATAR_OPTIONS = [
   '🦊', '🐼', '🦁', '👾', '🤖',
@@ -219,12 +221,31 @@ function AmbientBackdrop({
   );
 }
 
-function PoweredByBadge() {
+function PoweredByBadge({
+  version,
+  updateAvailable,
+  onOpenWhatsNew,
+}: {
+  version: string;
+  updateAvailable: boolean;
+  onOpenWhatsNew: () => void;
+}) {
   return (
     <div className="fixed bottom-3 right-3 sm:right-4 z-40 flex items-center gap-1.5">
-      <span className="px-2.5 py-1.5 rounded-full bg-white/90 dark:bg-[#18181b]/90 backdrop-blur-md border border-zinc-200 dark:border-zinc-800 shadow-sm text-[11px] font-mono font-extrabold text-zinc-600 dark:text-zinc-400">
-        v{__APP_VERSION__}
-      </span>
+      <button
+        type="button"
+        onClick={() => {
+          sound.select();
+          onOpenWhatsNew();
+        }}
+        title="Sürüm notlarını ve yenilikleri gör"
+        className="relative inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-full bg-white/90 dark:bg-[#18181b]/90 hover:bg-indigo-50 dark:hover:bg-indigo-950/60 backdrop-blur-md border border-zinc-200 dark:border-zinc-800 hover:border-indigo-400/60 shadow-sm text-[11px] font-mono font-extrabold text-zinc-600 dark:text-zinc-400 hover:text-indigo-600 dark:hover:text-indigo-300 transition cursor-pointer"
+      >
+        {updateAvailable && (
+          <span className="w-2 h-2 rounded-full bg-indigo-500 animate-pulse" />
+        )}
+        <span>v{version}</span>
+      </button>
       <div className="px-3 py-1.5 rounded-full bg-white/90 dark:bg-[#18181b]/90 backdrop-blur-md border border-zinc-200 dark:border-zinc-800 shadow-sm text-[11px] font-semibold text-zinc-600 dark:text-zinc-400">
         <span className="hidden sm:inline">Powered by </span>
         <a
@@ -390,6 +411,17 @@ export default function App() {
     patchGameState,
     updateRoomStatus,
   } = useRoom();
+
+  const {
+    currentVersion,
+    showWhatsNew,
+    openWhatsNew,
+    dismissWhatsNew,
+    updateAvailable,
+    applyUpdate,
+    notifPermission,
+    requestNotificationPermission,
+  } = useAppUpdate();
 
   const [theme, setTheme] = useState<ThemeMode>(() => getInitialTheme());
   const [playerName, setPlayerName] = useState<string>(() => {
@@ -612,6 +644,32 @@ export default function App() {
   const activeGame = room?.status === 'PLAYING' ? getGameById(room.gameId) : undefined;
   const activeAmbient = getGameMeta(activeGame);
 
+  // Hem giriş ekranında hem oda ekranında çalışan sürüm bildirimi ve Yenilikler modalı
+  const updateOverlays = (
+    <>
+      {updateAvailable && (
+        <div className="fixed top-3 left-1/2 z-50 flex -translate-x-1/2 items-center gap-3 rounded-full border border-indigo-400/50 bg-zinc-900/95 px-4 py-2 text-xs sm:text-sm text-white shadow-xl backdrop-blur-md">
+          <span className="whitespace-nowrap font-semibold">Yeni Game Hub sürümü hazır!</span>
+          <button
+            type="button"
+            onClick={applyUpdate}
+            className="whitespace-nowrap rounded-full bg-indigo-500 px-3 py-1 text-xs font-bold text-white hover:bg-indigo-400 transition cursor-pointer"
+          >
+            Şimdi Güncelle
+          </button>
+        </div>
+      )}
+
+      {showWhatsNew && (
+        <WhatsNewModal
+          onClose={dismissWhatsNew}
+          notifPermission={notifPermission}
+          onRequestNotifications={requestNotificationPermission}
+        />
+      )}
+    </>
+  );
+
   // --- 1. EKRAN: GİRİŞ (ODA KUR / KATIL + AVATAR SEÇİMİ) ---
   if (!room || !uid) {
     const hasPrefilledInvite = joinCode.trim().length === 4;
@@ -731,7 +789,13 @@ export default function App() {
             </button>
           </div>
         </div>
-        <PoweredByBadge />
+
+        <PoweredByBadge
+          version={currentVersion}
+          updateAvailable={updateAvailable}
+          onOpenWhatsNew={openWhatsNew}
+        />
+        {updateOverlays}
       </div>
     );
   }
@@ -1141,7 +1205,12 @@ export default function App() {
       </div>
 
       <ReactionDock onReact={handleSendReaction} cooldown={reactionCooldown} />
-      <PoweredByBadge />
+      <PoweredByBadge
+        version={currentVersion}
+        updateAvailable={updateAvailable}
+        onOpenWhatsNew={openWhatsNew}
+      />
+      {updateOverlays}
     </div>
   );
 }
