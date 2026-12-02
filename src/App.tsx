@@ -880,7 +880,24 @@ export default function App() {
           {/* 1. SATIR: Sol = Oda Kodu & Davet | Sağ (Mobil) = Lobi & Çık */}
           <div className="flex items-center justify-between gap-2 min-w-0">
             <div className="flex items-center gap-1.5 min-w-0">
-              {/* BURADAKİ MEVCUT SSXR ODA KODU VE DAVET BUTONLARINI AYNEN KORU */}
+              <button
+                type="button"
+                onClick={() => handleCopyInvite(room.roomCode)}
+                title="Davet bağlantısını kopyala"
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full bg-indigo-500/15 hover:bg-indigo-500/25 border border-indigo-400/35 text-indigo-700 dark:text-indigo-200 font-mono font-black text-xs sm:text-sm tracking-wider transition cursor-pointer"
+              >
+                <span>{room.roomCode}</span>
+                <span className="text-xs">{copied ? '✓' : '🔗'}</span>
+              </button>
+
+              <button
+                type="button"
+                onClick={() => void handleShareInvite(room.roomCode)}
+                title="Davet linkini paylaş"
+                className="w-8 h-8 rounded-full bg-emerald-500/15 hover:bg-emerald-500/25 border border-emerald-400/35 text-emerald-700 dark:text-emerald-300 flex items-center justify-center text-sm transition cursor-pointer shrink-0"
+              >
+                📤
+              </button>
             </div>
 
             {/* Mobilde sağ üstte Lobi ve Çık */}
