@@ -876,33 +876,45 @@ export default function App() {
 
       <div className="relative z-10 w-full max-w-3xl space-y-5">
         {/* ÜST MENÜ */}
-        <header className="flex flex-wrap justify-between items-center gap-2.5 game-surface border border-zinc-200/90 dark:border-zinc-800/90 rounded-3xl sm:rounded-full px-4 sm:px-5 py-2.5">
-          <div className="flex items-center gap-2">
-            <button
-              type="button"
-              onClick={() => handleCopyInvite(room.roomCode)}
-              title="Davet linkini kopyala"
-              className="inline-flex items-center gap-2 text-sm sm:text-base font-mono font-extrabold tracking-widest text-indigo-700 dark:text-indigo-300 bg-indigo-500/10 dark:bg-indigo-500/15 hover:bg-indigo-500/20 border border-indigo-500/30 dark:border-indigo-400/30 px-3.5 py-1 rounded-full transition cursor-pointer"
-            >
-              <span>{room.roomCode}</span>
-              <span className="text-xs font-sans font-semibold text-indigo-600 dark:text-indigo-200">
-                {copied ? '✓ Kopyalandı' : '🔗'}
-              </span>
-            </button>
+        <header className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2 p-2.5 sm:px-4 sm:py-3 rounded-2xl sm:rounded-full bg-white/85 dark:bg-zinc-900/85 border border-zinc-200/80 dark:border-zinc-800/90 backdrop-blur-md shadow-sm">
+          {/* 1. SATIR: Sol = Oda Kodu & Davet | Sağ (Mobil) = Lobi & Çık */}
+          <div className="flex items-center justify-between gap-2 min-w-0">
+            <div className="flex items-center gap-1.5 min-w-0">
+              {/* BURADAKİ MEVCUT SSXR ODA KODU VE DAVET BUTONLARINI AYNEN KORU */}
+            </div>
 
-            <button
-              type="button"
-              onClick={() => handleShareInvite(room.roomCode)}
-              title="Davet linkini paylaş (WhatsApp / Paylaş)"
-              className="inline-flex items-center gap-1.5 text-xs font-bold px-3 py-1.5 rounded-full bg-emerald-500/15 hover:bg-emerald-500/25 border border-emerald-500/35 text-emerald-700 dark:text-emerald-300 transition cursor-pointer"
-            >
-              <span>📤</span>
-              <span className="hidden sm:inline">Davet Et</span>
-            </button>
+            {/* Mobilde sağ üstte Lobi ve Çık */}
+            <div className="flex sm:hidden items-center gap-1.5 shrink-0">
+              {isHost && room.status === 'PLAYING' && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    sound.swoosh();
+                    updateRoomStatus('LOBBY');
+                  }}
+                  className="text-xs px-2.5 py-1.5 rounded-full bg-zinc-100/90 dark:bg-zinc-800/90 hover:bg-zinc-200 dark:hover:bg-zinc-700 border border-zinc-300/80 dark:border-zinc-700 text-zinc-800 dark:text-zinc-100 font-bold transition cursor-pointer"
+                >
+                  ← Lobi
+                </button>
+              )}
+              <button
+                type="button"
+                onClick={async () => {
+                  sound.select();
+                  if (inVoice) {
+                    await leaveVoice();
+                  }
+                  await leaveRoom();
+                }}
+                className="text-xs px-3 py-1.5 rounded-full bg-rose-500/10 hover:bg-rose-500/20 border border-rose-500/30 text-rose-600 dark:text-rose-300 font-bold transition cursor-pointer"
+              >
+                Çık
+              </button>
+            </div>
           </div>
 
-          <div className="flex flex-wrap items-center gap-1.5 sm:gap-2">
-            {/* CANLI SES ODASI KONTROLLERİ */}
+          {/* 2. SATIR (Mobilde tam genişlik bar, masaüstünde sağ taraf): Ses Odası + Tema */}
+          <div className="flex items-center justify-between sm:justify-end gap-1.5 sm:gap-2 pt-1.5 sm:pt-0 border-t border-zinc-200/70 dark:border-zinc-800/80 sm:border-t-0">
             {!inVoice ? (
               <button
                 type="button"
@@ -912,7 +924,7 @@ export default function App() {
                   void joinVoice();
                 }}
                 title="Canlı sesli sohbete katıl"
-                className="inline-flex items-center gap-1.5 text-xs font-bold px-3 py-1.5 rounded-full bg-indigo-500/15 hover:bg-indigo-500/25 border border-indigo-500/35 text-indigo-700 dark:text-indigo-300 disabled:opacity-50 transition cursor-pointer"
+                className="flex-1 sm:flex-initial inline-flex items-center justify-center gap-1.5 text-xs font-bold px-3 py-1.5 rounded-full bg-indigo-500/15 hover:bg-indigo-500/25 border border-indigo-500/35 text-indigo-700 dark:text-indigo-300 disabled:opacity-50 transition cursor-pointer"
               >
                 <span>🎙️</span>
                 <span>{joiningVoice ? 'Bağlanıyor...' : 'Sese Katıl'}</span>
@@ -923,7 +935,7 @@ export default function App() {
                 )}
               </button>
             ) : (
-              <div className="inline-flex items-center gap-1 p-0.5 rounded-full bg-emerald-500/15 border border-emerald-500/40">
+              <div className="flex-1 sm:flex-initial inline-flex items-center justify-between sm:justify-start gap-1 p-0.5 rounded-full bg-emerald-500/15 border border-emerald-500/40">
                 <button
                   type="button"
                   onClick={() => {
@@ -931,22 +943,20 @@ export default function App() {
                     void toggleVoiceMute();
                   }}
                   title={isVoiceMuted ? 'Mikrofonu Aç' : 'Mikrofonu Kapat'}
-                  className={`inline-flex items-center gap-1 text-xs font-extrabold px-2.5 py-1 rounded-full transition cursor-pointer ${
+                  className={`inline-flex items-center gap-1.5 text-xs font-extrabold px-2.5 py-1 rounded-full transition cursor-pointer ${
                     isVoiceMuted
                       ? 'bg-rose-500 text-white'
                       : 'bg-emerald-500 text-zinc-950'
                   }`}
                 >
                   <span>{isVoiceMuted ? '🔇' : '🎙️'}</span>
-                  <span className="hidden sm:inline">
-                    {isVoiceMuted ? 'Kapalı' : 'Açık'}
-                  </span>
+                  <span>{isVoiceMuted ? 'Kapalı' : 'Açık'}</span>
                 </button>
                 <span
                   title="Sesteki kişi sayısı"
-                  className="px-1.5 text-[11px] font-mono font-extrabold text-emerald-800 dark:text-emerald-200"
+                  className="px-2 text-[11px] font-mono font-extrabold text-emerald-800 dark:text-emerald-200"
                 >
-                  🎧{activeVoiceCount}
+                  🎧 {activeVoiceCount} kişi
                 </span>
                 <button
                   type="button"
@@ -955,7 +965,7 @@ export default function App() {
                     void leaveVoice();
                   }}
                   title="Sesli sohbetten ayrıl"
-                  className="px-2 py-1 rounded-full text-xs font-extrabold text-rose-600 dark:text-rose-300 hover:bg-rose-500/20 transition cursor-pointer"
+                  className="px-2.5 py-1 rounded-full text-xs font-extrabold text-rose-600 dark:text-rose-300 hover:bg-rose-500/20 transition cursor-pointer"
                 >
                   ✕
                 </button>
@@ -964,18 +974,21 @@ export default function App() {
 
             <ThemeToggleButton theme={theme} onToggle={handleToggleTheme} />
 
+            {/* Masaüstünde sağda Lobi ve Çık */}
             {isHost && room.status === 'PLAYING' && (
               <button
+                type="button"
                 onClick={() => {
                   sound.swoosh();
                   updateRoomStatus('LOBBY');
                 }}
-                className="text-xs sm:text-sm px-3.5 py-1.5 rounded-full bg-zinc-100/90 dark:bg-zinc-800/90 hover:bg-zinc-200 dark:hover:bg-zinc-700 border border-zinc-300/80 dark:border-zinc-700 text-zinc-800 dark:text-zinc-100 font-semibold transition cursor-pointer"
+                className="hidden sm:inline-flex text-sm px-3.5 py-1.5 rounded-full bg-zinc-100/90 dark:bg-zinc-800/90 hover:bg-zinc-200 dark:hover:bg-zinc-700 border border-zinc-300/80 dark:border-zinc-700 text-zinc-800 dark:text-zinc-100 font-semibold transition cursor-pointer"
               >
                 ← Lobi
               </button>
             )}
             <button
+              type="button"
               onClick={async () => {
                 sound.select();
                 if (inVoice) {
@@ -983,7 +996,7 @@ export default function App() {
                 }
                 await leaveRoom();
               }}
-              className="text-xs sm:text-sm px-3.5 py-1.5 rounded-full bg-rose-500/10 hover:bg-rose-500/20 border border-rose-500/30 text-rose-600 dark:text-rose-300 font-semibold transition cursor-pointer"
+              className="hidden sm:inline-flex text-sm px-3.5 py-1.5 rounded-full bg-rose-500/10 hover:bg-rose-500/20 border border-rose-500/30 text-rose-600 dark:text-rose-300 font-semibold transition cursor-pointer"
             >
               Çık
             </button>

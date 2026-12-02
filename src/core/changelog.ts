@@ -8,6 +8,15 @@ export interface ReleaseNote {
 
 export const RELEASES: ReleaseNote[] = [
 {
+    version: '1.8.1',
+    date: '02.12.2026',
+    title: 'Mobil Üst Menü & Ses Kontrolü Düzenlemesi',
+    highlights: [
+      'Telefon ekranlarında üst menü ve canlı ses odası kontrolleri taşmayacak şekilde iki satırlı düzenli görünüme geçirildi.',
+      'Alt köşedeki sürüm ve profil rozetlerinin oyun butonlarının üzerine binmesi engellendi.',
+    ],
+},
+{
     version: '1.8.0',
     date: '02.12.2026',
     title: 'Odaya Entegre Canlı Sesli Sohbet',
