@@ -21,6 +21,21 @@ export interface ReactionEvent {
   createdAt: number;
 }
 
+export interface VoicePeerState {
+  uid: string;
+  joinedAt: number;
+  muted: boolean;
+}
+
+export interface VoiceSignalPayload {
+  sessionId: string;
+  offer?: { type: RTCSdpType; sdp: string };
+  answer?: { type: RTCSdpType; sdp: string };
+  offerCandidates?: string[];
+  answerCandidates?: string[];
+  updatedAt: number;
+}
+
 export interface Room {
   roomCode: string;
   hostId: string;
@@ -31,6 +46,8 @@ export interface Room {
   players: Record<string, Player>;
   spectators?: Record<string, Player>;
   reactions?: Record<string, ReactionEvent>;
+  voicePeers?: Record<string, VoicePeerState>;
+  voiceSignals?: Record<string, VoiceSignalPayload>;
   gameState: Record<string, unknown>;
 }
 

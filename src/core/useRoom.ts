@@ -403,12 +403,14 @@ export function useRoom() {
       if (isSpectator) {
         await updateDoc(roomRef, {
           [`spectators.${uid}`]: deleteField(),
+          [`voicePeers.${uid}`]: deleteField(),
         });
         return;
       }
 
       const updates: Record<string, unknown> = {
         [`players.${uid}`]: deleteField(),
+        [`voicePeers.${uid}`]: deleteField(),
       };
 
       if (room.hostId === uid) {
@@ -436,7 +438,9 @@ export function useRoom() {
   async function kickPlayer(targetUid: string) {
     if (!room || !uid || room.hostId !== uid || targetUid === uid) return;
     const roomRef = doc(db, 'rooms', room.roomCode);
-    const updates: Record<string, unknown> = {};
+    const updates: Record<string, unknown> = {
+      [`voicePeers.${targetUid}`]: deleteField(),
+    };
 
     if (room.players?.[targetUid]) {
       updates[`players.${targetUid}`] = deleteField();
@@ -445,9 +449,7 @@ export function useRoom() {
       updates[`spectators.${targetUid}`] = deleteField();
     }
 
-    if (Object.keys(updates).length > 0) {
-      await updateDoc(roomRef, updates);
-    }
+    await updateDoc(roomRef, updates);
   }
 
   // 8. Anlık tepki emojisi gönder

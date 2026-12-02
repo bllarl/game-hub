@@ -8,6 +8,16 @@ export interface ReleaseNote {
 
 export const RELEASES: ReleaseNote[] = [
 {
+    version: '1.8.0',
+    date: '02.12.2026',
+    title: 'Odaya Entegre Canlı Sesli Sohbet',
+    highlights: [
+      'Üst menüye isteğe bağlı "Sese Katıl", mikrofon aç/kapat ve sesten ayrıl kontrolleri eklendi.',
+      'Konuşan oyuncuların avatarının etrafında gerçek zamanlı yeşil konuşma halkası ve mikrofon durum rozeti eklendi.',
+      'Yankı ve gürültü engelleme ile sesli sohbet sırasında mobil ekran uyku kilidi koruması devreye alındı.',
+    ],
+},
+{
     version: '1.7.1',
     date: '02.12.2026',
     title: 'Konu Sende: Oyuncu Cevap Rozetleri',

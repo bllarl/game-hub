@@ -6,6 +6,7 @@ import { getRoomCodeFromUrl, useRoom } from './core/useRoom';
 import { GAME_REGISTRY, getGameById } from './games/registry';
 import { useAppUpdate } from './core/useAppUpdate';
 import { WhatsNewModal } from './core/components/WhatsNewModal';
+import { useVoiceChat } from './core/useVoiceChat';
 
 const AVATAR_OPTIONS = [
   '🦊', '🐼', '🦁', '👾', '🤖',
@@ -423,6 +424,21 @@ export default function App() {
     requestNotificationPermission,
   } = useAppUpdate();
 
+  const {
+    inVoice,
+    isMuted: isVoiceMuted,
+    joining: joiningVoice,
+    voiceError,
+    cgnatWarning,
+    speakingUids,
+    voicePeersMap,
+    activeVoiceCount,
+    joinVoice,
+    leaveVoice,
+    toggleMute: toggleVoiceMute,
+    clearVoiceError,
+  } = useVoiceChat(room, uid);
+
   const [theme, setTheme] = useState<ThemeMode>(() => getInitialTheme());
   const [playerName, setPlayerName] = useState<string>(() => {
     try {
@@ -644,7 +660,7 @@ export default function App() {
   const activeGame = room?.status === 'PLAYING' ? getGameById(room.gameId) : undefined;
   const activeAmbient = getGameMeta(activeGame);
 
-// Hem giriş ekranında hem oda ekranında çalışan sürüm bildirimi ve Yenilikler modalı
+  // Hem giriş ekranında hem oda ekranında çalışan sürüm bildirimi ve Yenilikler modalı
   const updateOverlays = (
     <>
       {updateAvailable && (
@@ -671,7 +687,7 @@ export default function App() {
       )}
     </>
   );
-  
+
   // --- 1. EKRAN: GİRİŞ (ODA KUR / KATIL + AVATAR SEÇİMİ) ---
   if (!room || !uid) {
     const hasPrefilledInvite = joinCode.trim().length === 4;
@@ -885,7 +901,67 @@ export default function App() {
             </button>
           </div>
 
-          <div className="flex items-center gap-2">
+          <div className="flex flex-wrap items-center gap-1.5 sm:gap-2">
+            {/* CANLI SES ODASI KONTROLLERİ */}
+            {!inVoice ? (
+              <button
+                type="button"
+                disabled={joiningVoice}
+                onClick={() => {
+                  sound.select();
+                  void joinVoice();
+                }}
+                title="Canlı sesli sohbete katıl"
+                className="inline-flex items-center gap-1.5 text-xs font-bold px-3 py-1.5 rounded-full bg-indigo-500/15 hover:bg-indigo-500/25 border border-indigo-500/35 text-indigo-700 dark:text-indigo-300 disabled:opacity-50 transition cursor-pointer"
+              >
+                <span>🎙️</span>
+                <span>{joiningVoice ? 'Bağlanıyor...' : 'Sese Katıl'}</span>
+                {activeVoiceCount > 0 && (
+                  <span className="px-1.5 py-0.2 rounded-full bg-emerald-500 text-zinc-950 font-mono text-[10px] font-black">
+                    {activeVoiceCount}
+                  </span>
+                )}
+              </button>
+            ) : (
+              <div className="inline-flex items-center gap-1 p-0.5 rounded-full bg-emerald-500/15 border border-emerald-500/40">
+                <button
+                  type="button"
+                  onClick={() => {
+                    sound.select();
+                    void toggleVoiceMute();
+                  }}
+                  title={isVoiceMuted ? 'Mikrofonu Aç' : 'Mikrofonu Kapat'}
+                  className={`inline-flex items-center gap-1 text-xs font-extrabold px-2.5 py-1 rounded-full transition cursor-pointer ${
+                    isVoiceMuted
+                      ? 'bg-rose-500 text-white'
+                      : 'bg-emerald-500 text-zinc-950'
+                  }`}
+                >
+                  <span>{isVoiceMuted ? '🔇' : '🎙️'}</span>
+                  <span className="hidden sm:inline">
+                    {isVoiceMuted ? 'Kapalı' : 'Açık'}
+                  </span>
+                </button>
+                <span
+                  title="Sesteki kişi sayısı"
+                  className="px-1.5 text-[11px] font-mono font-extrabold text-emerald-800 dark:text-emerald-200"
+                >
+                  🎧{activeVoiceCount}
+                </span>
+                <button
+                  type="button"
+                  onClick={() => {
+                    sound.select();
+                    void leaveVoice();
+                  }}
+                  title="Sesli sohbetten ayrıl"
+                  className="px-2 py-1 rounded-full text-xs font-extrabold text-rose-600 dark:text-rose-300 hover:bg-rose-500/20 transition cursor-pointer"
+                >
+                  ✕
+                </button>
+              </div>
+            )}
+
             <ThemeToggleButton theme={theme} onToggle={handleToggleTheme} />
 
             {isHost && room.status === 'PLAYING' && (
@@ -900,9 +976,12 @@ export default function App() {
               </button>
             )}
             <button
-              onClick={() => {
+              onClick={async () => {
                 sound.select();
-                leaveRoom();
+                if (inVoice) {
+                  await leaveVoice();
+                }
+                await leaveRoom();
               }}
               className="text-xs sm:text-sm px-3.5 py-1.5 rounded-full bg-rose-500/10 hover:bg-rose-500/20 border border-rose-500/30 text-rose-600 dark:text-rose-300 font-semibold transition cursor-pointer"
             >
@@ -910,6 +989,26 @@ export default function App() {
             </button>
           </div>
         </header>
+
+        {/* SES ODASI BİLDİRİM / UYARI BANDI */}
+        {voiceError && (
+          <div className="p-3 rounded-2xl bg-rose-100/95 dark:bg-rose-500/15 border border-rose-300 dark:border-rose-500/40 text-rose-800 dark:text-rose-200 text-xs font-bold flex items-center justify-between gap-2 animate-pop-in">
+            <span>🎙️ {voiceError}</span>
+            <button
+              type="button"
+              onClick={clearVoiceError}
+              className="px-2 py-0.5 rounded-full bg-rose-500/20 hover:bg-rose-500/30 font-black cursor-pointer"
+            >
+              ✕
+            </button>
+          </div>
+        )}
+
+        {inVoice && cgnatWarning && (
+          <div className="p-3 rounded-2xl bg-amber-100/95 dark:bg-amber-500/15 border border-amber-300 dark:border-amber-400/40 text-amber-900 dark:text-amber-200 text-xs font-semibold animate-pop-in">
+            ⚠️ İki taraf da mobil veride (4.5G/5G) olduğunda operatör engeli nedeniyle ses kurulamayabilir; Wi-Fi ağına geçince otomatik bağlanır.
+          </div>
+        )}
 
         {/* SEYİRCİ MODU BİLDİRİMİ */}
         {isSpectator && (
@@ -1062,6 +1161,9 @@ export default function App() {
                 {sortedLobbyPlayers.map((p, idx) => {
                   const isMe = p.uid === uid;
                   const trophies = p.trophies || 0;
+                  const peerVoice = voicePeersMap[p.uid];
+                  const isTalking = Boolean(peerVoice && !peerVoice.muted && speakingUids[p.uid]);
+
                   return (
                     <div
                       key={p.uid}
@@ -1072,8 +1174,21 @@ export default function App() {
                           : 'bg-zinc-100/90 dark:bg-[#27272a]/90 border-zinc-200 dark:border-zinc-700/80 text-zinc-800 dark:text-zinc-200'
                       }`}
                     >
-                      <span className="w-7 h-7 rounded-full bg-white dark:bg-zinc-900 border border-zinc-200 dark:border-zinc-700 flex items-center justify-center text-base leading-none shadow-sm">
+                      <span
+                        className={`relative w-7 h-7 rounded-full bg-white dark:bg-zinc-900 border flex items-center justify-center text-base leading-none shadow-sm transition-all ${
+                          isTalking
+                            ? 'border-emerald-500 ring-2 ring-emerald-500/70 scale-110'
+                            : peerVoice
+                            ? 'border-indigo-400/70'
+                            : 'border-zinc-200 dark:border-zinc-700'
+                        }`}
+                      >
                         {p.avatar || (p.name?.trim()?.[0] || '?').toUpperCase()}
+                        {peerVoice && (
+                          <span className="absolute -bottom-1 -right-1 text-[9px] leading-none bg-zinc-900 text-white rounded-full px-0.5">
+                            {peerVoice.muted ? '🔇' : '🎙️'}
+                          </span>
+                        )}
                       </span>
                       <span>{p.name}</span>
 
