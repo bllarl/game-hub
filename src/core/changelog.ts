@@ -8,6 +8,15 @@ export interface ReleaseNote {
 
 export const RELEASES: ReleaseNote[] = [
 {
+    version: '1.9.0',
+    date: '03.12.2026',
+    title: 'AI Oyun Tasarım Atölyesi & Fikir Öneri Sistemi',
+    highlights: [
+      'Oyun Vitrini altına oyuncuların kendi oyun fikirlerini paylaşabileceği "Aradığın bir oyun mu var?" alanı eklendi.',
+      'AI Tasarım Asistanı ile 1–2 soruda netleştirilen fikirleri tek onayla geliştiriciye ileten özet ve gönderim sistemi devreye alındı.',
+    ],
+},
+{
     version: '1.8.3',
     date: '02.12.2026',
     title: 'İsim Şehir İtiraz Oylaması, Blöf Rozetleri & PWA İyileştirmeleri',

@@ -7,6 +7,7 @@ import { GAME_REGISTRY, getGameById } from './games/registry';
 import { useAppUpdate } from './core/useAppUpdate';
 import { WhatsNewModal } from './core/components/WhatsNewModal';
 import { useVoiceChat } from './core/useVoiceChat';
+import { GameIdeaModal } from './core/components/GameIdeaModal';
 
 const AVATAR_OPTIONS = [
   '🦊', '🐼', '🦁', '👾', '🤖',
@@ -456,6 +457,7 @@ export default function App() {
   });
   const [joinCode, setJoinCode] = useState<string>(() => getRoomCodeFromUrl() || '');
   const [copied, setCopied] = useState(false);
+  const [ideaModalOpen, setIdeaModalOpen] = useState(false);
   const [reactionCooldown, setReactionCooldown] = useState(false);
   const [bubbles, setBubbles] = useState<FloatingBubble[]>([]);
   const [showConfetti, setShowConfetti] = useState(false);
@@ -1346,6 +1348,40 @@ export default function App() {
                   );
                 })}
               </div>
+              {/* OYUN ÖNERİSİ & AI TASARIM ATÖLYESİ KARTI */}
+              <div className="pt-2">
+                <button
+                  type="button"
+                  onClick={() => {
+                    sound.select();
+                    setIdeaModalOpen(true);
+                  }}
+                  className="group w-full text-left p-4 sm:p-5 rounded-3xl border-2 border-dashed border-indigo-400/55 dark:border-indigo-500/40 bg-gradient-to-r from-indigo-500/8 via-violet-500/8 to-amber-500/8 hover:from-indigo-500/15 hover:to-amber-500/15 hover:border-indigo-500 transition flex flex-col sm:flex-row items-start sm:items-center justify-between gap-3 bento-press cursor-pointer"
+                >
+                  <div className="flex items-start sm:items-center gap-3.5">
+                    <div className="w-11 h-11 rounded-2xl bg-indigo-500/15 border border-indigo-400/35 flex items-center justify-center text-2xl shrink-0 group-hover:scale-110 transition-transform">
+                      💡
+                    </div>
+                    <div className="space-y-0.5">
+                      <div className="flex items-center gap-2">
+                        <h3 className="text-base sm:text-lg font-black text-zinc-900 dark:text-white">
+                          Aradığın bir oyun mu var?
+                        </h3>
+                        <span className="text-[10px] font-extrabold uppercase tracking-wider px-2 py-0.5 rounded-full bg-indigo-500/15 text-indigo-700 dark:text-indigo-300">
+                          AI Atölye
+                        </span>
+                      </div>
+                      <p className="text-xs text-zinc-600 dark:text-zinc-300">
+                        Fikrini anlat, AI asistanla birlikte netleştir ve doğrudan bize gönder!
+                      </p>
+                    </div>
+                  </div>
+
+                  <span className="self-end sm:self-center shrink-0 px-4 py-2 rounded-full bg-indigo-600 group-hover:bg-indigo-500 text-white font-display font-extrabold text-xs shadow-[0_3px_0_#312e81] transition">
+                    Fikrini Anlat →
+                  </span>
+                </button>
+              </div>
             </section>
           </main>
         )}
@@ -1357,6 +1393,19 @@ export default function App() {
         updateAvailable={updateAvailable}
         onOpenWhatsNew={openWhatsNew}
       />
+      {ideaModalOpen && (
+        <GameIdeaModal
+          onClose={() => setIdeaModalOpen(false)}
+          senderName={
+            room.players?.[uid]?.name ||
+            room.spectators?.[uid]?.name ||
+            playerName ||
+            'Oyuncu'
+          }
+          senderUid={uid}
+          roomCode={room.roomCode}
+        />
+      )}
       {updateOverlays}
     </div>
   );

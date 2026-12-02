@@ -1,0 +1,455 @@
+import { useEffect, useRef, useState } from 'react';
+import { addDoc, collection } from 'firebase/firestore';
+import { db } from '../firebase';
+import { sound } from '../sound';
+
+interface ChatMessage {
+  role: 'user' | 'assistant';
+  content: string;
+}
+
+interface GameIdeaSummary {
+  title: string;
+  tagline: string;
+  concept: string;
+  howToPlay: string[];
+  playersAndDuration: string;
+  aiFeasibility: string;
+}
+
+interface GameIdeaModalProps {
+  onClose: () => void;
+  senderName: string;
+  senderUid: string;
+  roomCode: string;
+}
+
+const DAILY_LIMIT = 2;
+
+const STARTER_PROMPTS = [
+  'Herkese gizli bir kelime verilsin, yakalanmadan cümle içinde kullansın',
+  'Müzik veya film repliklerinden tahmin yarışı olsun',
+  'Bir kişi casus olsun, diğerleri aynı mekânda rol yapsın',
+];
+
+function getTodayStorageKey(): string {
+  const today = new Date().toISOString().slice(0, 10);
+  return `gamehub_ideas_sent_${today}`;
+}
+
+function getTodaySentCount(): number {
+  try {
+    return Number(localStorage.getItem(getTodayStorageKey()) || '0');
+  } catch {
+    return 0;
+  }
+}
+
+function incrementTodaySentCount(): void {
+  try {
+    const next = getTodaySentCount() + 1;
+    localStorage.setItem(getTodayStorageKey(), String(next));
+  } catch {
+    // ignore
+  }
+}
+
+export function GameIdeaModal({
+  onClose,
+  senderName,
+  senderUid,
+  roomCode,
+}: GameIdeaModalProps) {
+  const [messages, setMessages] = useState<ChatMessage[]>([]);
+  const [input, setInput] = useState('');
+  const [thinking, setThinking] = useState(false);
+  const [summary, setSummary] = useState<GameIdeaSummary | null>(null);
+  const [sending, setSending] = useState(false);
+  const [submitted, setSubmitted] = useState(false);
+  const [errorMsg, setErrorMsg] = useState<string | null>(null);
+
+  const chatEndRef = useRef<HTMLDivElement | null>(null);
+
+  const userTurnCount = messages.filter((m) => m.role === 'user').length;
+  const remainingQuota = Math.max(0, DAILY_LIMIT - getTodaySentCount());
+
+  useEffect(() => {
+    chatEndRef.current?.scrollIntoView({ behavior: 'smooth' });
+  }, [messages, summary, thinking]);
+
+  async function requestBrainstorm(nextMessages: ChatMessage[], forceSummary = false) {
+    setThinking(true);
+    setErrorMsg(null);
+
+    try {
+      const res = await fetch('/api/brainstorm-game', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          messages: nextMessages,
+          forceSummary,
+        }),
+      });
+
+      if (!res.ok) {
+        throw new Error('AI değerlendirme servisine ulaşılamadı.');
+      }
+
+      const data = (await res.json()) as {
+        stage?: 'questioning' | 'summary';
+        reply?: string;
+        summary?: GameIdeaSummary | null;
+      };
+
+      const aiReply =
+        data.reply ||
+        (data.summary
+          ? 'Fikrini harika bir oyun konseptine dönüştürdüm! Aşağıdaki özeti onaylarsan doğrudan geliştiriciye ileteceğim. Okey misin?'
+          : 'Fikrini çok sevdim! Netleştirmek için birkaç küçük detaya bakalım.');
+
+      setMessages((prev) => [...prev, { role: 'assistant', content: aiReply }]);
+
+      if (data.summary) {
+        setSummary(data.summary);
+        sound.correct(1);
+      } else {
+        sound.select();
+      }
+    } catch {
+      setErrorMsg('Bağlantıda kısa bir sorun oldu, mesajını tekrar gönderebilirsin.');
+    } finally {
+      setThinking(false);
+    }
+  }
+
+  async function handleSendMessage(e?: React.FormEvent, overrideText?: string) {
+    if (e) e.preventDefault();
+    const text = (overrideText ?? input).trim();
+    if (!text || thinking || sending || submitted) return;
+
+    if (remainingQuota <= 0) {
+      setErrorMsg('Bugünlük fikir gönderme limitine (2/2) ulaştın. Yarın tekrar gönderebilirsin!');
+      return;
+    }
+
+    sound.select();
+    const updatedMessages: ChatMessage[] = [
+      ...messages,
+      { role: 'user', content: text.slice(0, 400) },
+    ];
+    setMessages(updatedMessages);
+    setInput('');
+    setSummary(null);
+
+    await requestBrainstorm(updatedMessages, false);
+  }
+
+  async function handleSummarizeNow() {
+    if (messages.length === 0 || thinking || sending || submitted) return;
+    sound.select();
+    await requestBrainstorm(messages, true);
+  }
+
+  async function handleApproveAndSend() {
+    if (!summary || sending || submitted) return;
+
+    if (remainingQuota <= 0) {
+      setErrorMsg('Bugünlük fikir gönderme limitine (2/2) ulaştın.');
+      return;
+    }
+
+    setSending(true);
+    setErrorMsg(null);
+    sound.select();
+
+    try {
+      // 1. Firestore yedek kaydı (kurallar kapalıysa mail akışını bozmaz)
+      try {
+        await addDoc(collection(db, 'game_ideas'), {
+          senderName,
+          senderUid,
+          roomCode,
+          summary,
+          transcript: messages,
+          status: 'new',
+          createdAt: Date.now(),
+          createdAtIso: new Date().toISOString(),
+        });
+      } catch {
+        // Firestore kuralı izin vermiyorsa sessizce mail adımına geç
+      }
+
+      // 2. Resend üzerinden geliştiriciye mail gönder
+      const res = await fetch('/api/submit-game-idea', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          senderName,
+          senderUid,
+          summary,
+          transcript: messages,
+        }),
+      });
+
+      if (!res.ok) {
+        throw new Error('Mail servisi yanıt vermedi.');
+      }
+
+      incrementTodaySentCount();
+      sound.correct(3);
+      setSubmitted(true);
+    } catch {
+      setErrorMsg('Fikir gönderilirken bir hata oluştu. Tekrar dene.');
+    } finally {
+      setSending(false);
+    }
+  }
+
+  return (
+    <div className="fixed inset-0 z-50 flex items-center justify-center p-3 sm:p-4 bg-black/70 backdrop-blur-sm animate-fade-in-up">
+      <div className="w-full max-w-xl max-h-[90vh] flex flex-col rounded-3xl bg-white dark:bg-[#16161d] border border-zinc-200 dark:border-zinc-800 shadow-2xl overflow-hidden">
+        {/* Üst Başlık */}
+        <div className="flex items-start justify-between gap-3 p-4 sm:p-5 border-b border-zinc-200 dark:border-zinc-800 bg-gradient-to-r from-indigo-500/10 via-violet-500/10 to-amber-500/10">
+          <div>
+            <div className="flex items-center gap-2">
+              <span className="text-[11px] font-extrabold uppercase tracking-wider px-2 py-0.5 rounded-full bg-indigo-500/15 text-indigo-700 dark:text-indigo-300 border border-indigo-400/35">
+                AI Oyun Atölyesi
+              </span>
+              <span className="text-[11px] font-semibold text-zinc-500 dark:text-zinc-400">
+                Günlük hak: {remainingQuota}/{DAILY_LIMIT}
+              </span>
+            </div>
+            <h2 className="text-lg sm:text-xl font-black text-zinc-900 dark:text-white mt-1">
+              💡 Aklındaki Oyunu Tasarla
+            </h2>
+          </div>
+
+          <button
+            type="button"
+            onClick={() => {
+              sound.select();
+              onClose();
+            }}
+            aria-label="Kapat"
+            className="w-8 h-8 rounded-full bg-zinc-100 dark:bg-zinc-800 hover:bg-zinc-200 dark:hover:bg-zinc-700 text-zinc-600 dark:text-zinc-300 font-bold flex items-center justify-center transition cursor-pointer shrink-0"
+          >
+            ✕
+          </button>
+        </div>
+
+        {/* Gövde */}
+        <div className="flex-1 overflow-y-auto p-4 sm:p-5 space-y-4">
+          {submitted ? (
+            <div className="py-8 px-4 text-center space-y-4 animate-pop-in">
+              <div className="w-16 h-16 mx-auto rounded-3xl bg-emerald-500/15 border border-emerald-400/40 flex items-center justify-center text-4xl">
+                🚀
+              </div>
+              <div className="space-y-1.5">
+                <h3 className="text-2xl font-black text-zinc-900 dark:text-white">
+                  Fikrin Geliştiriciye İletildi!
+                </h3>
+                <p className="text-sm text-zinc-600 dark:text-zinc-300 max-w-md mx-auto">
+                  <b>{summary?.title}</b> önerin inceleme listesine eklendi. Uygun görülürse bir sonraki güncellemelerde Oyun Vitrini'nde yerini alacak!
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => {
+                  sound.select();
+                  onClose();
+                }}
+                className="px-6 py-3 rounded-full bg-indigo-600 hover:bg-indigo-500 text-white font-display font-extrabold text-sm shadow-[0_4px_0_#312e81] bento-press transition cursor-pointer"
+              >
+                Vitrine Dön
+              </button>
+            </div>
+          ) : (
+            <>
+              {/* İlk Karşılama & Hızlı Örnekler */}
+              {messages.length === 0 && (
+                <div className="space-y-3">
+                  <div className="p-3.5 rounded-2xl bg-zinc-100 dark:bg-[#22222b] border border-zinc-200 dark:border-zinc-800 text-xs sm:text-sm text-zinc-700 dark:text-zinc-300 leading-relaxed">
+                    👋 Selam <b>{senderName}</b>! Nasıl bir parti oyunu oynamak isterdin? Kısaca fikrini anlat; AI asistanımız 1–2 soruyla oyunu netleştirsin, sen de <b>"Okey"</b> dediğinde doğrudan geliştiriciye gönderelim.
+                  </div>
+
+                  <div className="space-y-1.5">
+                    <div className="text-[11px] font-bold uppercase tracking-wider text-zinc-500 dark:text-zinc-400">
+                      İlham almak için dokun:
+                    </div>
+                    <div className="flex flex-col gap-1.5">
+                      {STARTER_PROMPTS.map((sample, i) => (
+                        <button
+                          key={i}
+                          type="button"
+                          onClick={() => {
+                            setInput(sample);
+                            sound.select();
+                          }}
+                          className="text-left text-xs font-semibold px-3.5 py-2 rounded-xl bg-indigo-500/8 hover:bg-indigo-500/15 border border-indigo-400/25 text-indigo-800 dark:text-indigo-200 transition cursor-pointer"
+                        >
+                          ✨ “{sample}”
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+                </div>
+              )}
+
+              {/* Sohbet Mesajları */}
+              {messages.length > 0 && (
+                <div className="space-y-2.5">
+                  {messages.map((msg, idx) => {
+                    const isUser = msg.role === 'user';
+                    return (
+                      <div
+                        key={idx}
+                        className={`flex ${isUser ? 'justify-end' : 'justify-start'} animate-fade-in-up`}
+                      >
+                        <div
+                          className={`max-w-[86%] px-3.5 py-2.5 rounded-2xl text-xs sm:text-sm leading-relaxed whitespace-pre-line ${
+                            isUser
+                              ? 'bg-indigo-600 text-white font-semibold rounded-br-sm'
+                              : 'bg-zinc-100 dark:bg-[#24242e] border border-zinc-200 dark:border-zinc-700/80 text-zinc-800 dark:text-zinc-200 rounded-bl-sm'
+                          }`}
+                        >
+                          {!isUser && (
+                            <div className="text-[10px] font-extrabold uppercase tracking-wider text-indigo-600 dark:text-indigo-400 mb-1">
+                              🤖 AI Tasarım Asistanı
+                            </div>
+                          )}
+                          {msg.content}
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
+              )}
+
+              {/* AI Düşünüyor Göstergesi */}
+              {thinking && (
+                <div className="flex items-center gap-2 text-xs font-bold text-indigo-600 dark:text-indigo-300 px-3 py-2 rounded-2xl bg-indigo-500/10 border border-indigo-400/30 w-fit animate-pulse">
+                  <span>🤖</span>
+                  <span>AI fikrini değerlendiriyor...</span>
+                </div>
+              )}
+
+              {/* NETLEŞTİRİLMİŞ ÖZET & ONAY KARTI */}
+              {summary && !thinking && (
+                <div className="p-4 sm:p-5 rounded-3xl bg-gradient-to-br from-emerald-500/10 via-indigo-500/10 to-amber-500/10 border-2 border-emerald-500/45 space-y-3.5 animate-pop-in">
+                  <div className="flex flex-wrap items-start justify-between gap-2">
+                    <div>
+                      <span className="text-[10px] font-extrabold uppercase tracking-wider px-2 py-0.5 rounded-full bg-emerald-500/20 text-emerald-800 dark:text-emerald-300">
+                        ✓ Tasarım Özeti Hazır
+                      </span>
+                      <h3 className="text-lg sm:text-xl font-black text-zinc-900 dark:text-white mt-1">
+                        {summary.title}
+                      </h3>
+                      <p className="text-xs font-semibold text-zinc-600 dark:text-zinc-300">
+                        {summary.tagline}
+                      </p>
+                    </div>
+                    <span className="text-[11px] font-bold px-2.5 py-1 rounded-full bg-white/80 dark:bg-zinc-900 border border-zinc-200 dark:border-zinc-700 text-zinc-700 dark:text-zinc-300">
+                      {summary.playersAndDuration}
+                    </span>
+                  </div>
+
+                  <p className="text-xs sm:text-sm text-zinc-800 dark:text-zinc-200 leading-relaxed">
+                    {summary.concept}
+                  </p>
+
+                  <div className="space-y-1.5 p-3 rounded-2xl bg-white/75 dark:bg-zinc-900/75 border border-zinc-200/80 dark:border-zinc-800">
+                    <div className="text-[11px] font-extrabold uppercase tracking-wider text-zinc-500 dark:text-zinc-400">
+                      Nasıl Oynanır?
+                    </div>
+                    <ol className="list-decimal list-inside space-y-1 text-xs font-medium text-zinc-800 dark:text-zinc-200">
+                      {summary.howToPlay.map((step, i) => (
+                        <li key={i}>{step}</li>
+                      ))}
+                    </ol>
+                  </div>
+
+                  <div className="text-[11px] font-bold text-emerald-700 dark:text-emerald-300">
+                    ⚙️ Teknik Not: {summary.aiFeasibility}
+                  </div>
+
+                  <div className="pt-1 flex flex-col sm:flex-row items-stretch sm:items-center gap-2">
+                    <button
+                      type="button"
+                      disabled={sending}
+                      onClick={handleApproveAndSend}
+                      className="flex-1 py-3 px-5 rounded-full bg-emerald-500 hover:bg-emerald-400 disabled:opacity-50 text-zinc-950 font-display font-extrabold text-xs sm:text-sm shadow-[0_4px_0_#065f46] bento-press transition cursor-pointer"
+                    >
+                      {sending ? 'Gönderiliyor...' : '✅ Okey, Geliştiriciye Gönder!'}
+                    </button>
+                  </div>
+                </div>
+              )}
+
+              {errorMsg && (
+                <div className="p-3 rounded-2xl bg-rose-100 dark:bg-rose-500/15 border border-rose-300 dark:border-rose-500/40 text-rose-800 dark:text-rose-200 text-xs font-bold">
+                  ⚠️ {errorMsg}
+                </div>
+              )}
+
+              <div ref={chatEndRef} />
+            </>
+          )}
+        </div>
+
+        {/* Alt Mesaj Yazma Çubuğu */}
+        {!submitted && (
+          <form
+            onSubmit={handleSendMessage}
+            className="p-3.5 sm:p-4 border-t border-zinc-200 dark:border-zinc-800 bg-zinc-50/90 dark:bg-[#121218] space-y-2"
+          >
+            {userTurnCount >= 1 && !summary && !thinking && (
+              <div className="flex items-center justify-between gap-2 px-1">
+                <span className="text-[11px] text-zinc-500 dark:text-zinc-400">
+                  Detaylar tamamsa hemen özet çıkarabilirsin:
+                </span>
+                <button
+                  type="button"
+                  onClick={handleSummarizeNow}
+                  className="text-[11px] font-extrabold px-3 py-1 rounded-full bg-amber-500/20 hover:bg-amber-500/30 border border-amber-400/50 text-amber-800 dark:text-amber-200 transition cursor-pointer"
+                >
+                  ✨ Konuyu Netleştir & Özetle
+                </button>
+              </div>
+            )}
+
+            <div className="flex items-end gap-2">
+              <textarea
+                rows={2}
+                maxLength={400}
+                disabled={thinking || sending || remainingQuota <= 0}
+                value={input}
+                onChange={(e) => setInput(e.target.value)}
+                onKeyDown={(e) => {
+                  if (e.key === 'Enter' && !e.shiftKey) {
+                    e.preventDefault();
+                    void handleSendMessage();
+                  }
+                }}
+                placeholder={
+                  summary
+                    ? 'Özet üzerinde değiştirmek istediğin bir şey varsa yaz...'
+                    : userTurnCount === 0
+                    ? 'Aklındaki oyun fikrini kısaca anlat...'
+                    : 'AI sorularını yanıtla veya eklemek istediğini yaz...'
+                }
+                className="flex-1 px-3.5 py-2.5 rounded-2xl bg-white dark:bg-[#1e1e26] border border-zinc-300 dark:border-zinc-700 text-xs sm:text-sm font-medium text-zinc-900 dark:text-white placeholder-zinc-400 focus:outline-none focus:border-indigo-500 resize-none disabled:opacity-50"
+              />
+              <button
+                type="submit"
+                disabled={!input.trim() || thinking || sending || remainingQuota <= 0}
+                className="px-4 py-3 rounded-2xl bg-indigo-600 hover:bg-indigo-500 disabled:opacity-40 text-white font-display font-extrabold text-xs sm:text-sm shadow-[0_3px_0_#312e81] bento-press transition cursor-pointer shrink-0"
+              >
+                Gönder →
+              </button>
+            </div>
+          </form>
+        )}
+      </div>
+    </div>
+  );
+}
