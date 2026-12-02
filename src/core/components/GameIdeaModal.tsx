@@ -25,6 +25,7 @@ interface GameIdeaModalProps {
 }
 
 const DAILY_LIMIT = 2;
+const MAX_CHAR_LIMIT = 1200;
 
 const STARTER_PROMPTS = [
   'Herkese gizli bir kelime verilsin, yakalanmadan cümle içinde kullansın',
@@ -135,7 +136,7 @@ export function GameIdeaModal({
     sound.select();
     const updatedMessages: ChatMessage[] = [
       ...messages,
-      { role: 'user', content: text.slice(0, 400) },
+      { role: 'user', content: text.slice(0, MAX_CHAR_LIMIT) },
     ];
     setMessages(updatedMessages);
     setInput('');
@@ -269,7 +270,7 @@ export function GameIdeaModal({
               {messages.length === 0 && (
                 <div className="space-y-3">
                   <div className="p-3.5 rounded-2xl bg-zinc-100 dark:bg-[#22222b] border border-zinc-200 dark:border-zinc-800 text-xs sm:text-sm text-zinc-700 dark:text-zinc-300 leading-relaxed">
-                    👋 Selam <b>{senderName}</b>! Nasıl bir parti oyunu oynamak isterdin? Kısaca fikrini anlat; AI asistanımız 1–2 soruyla oyunu netleştirsin, sen de <b>"Okey"</b> dediğinde doğrudan geliştiriciye gönderelim.
+                    👋 Selam <b>{senderName}</b>! Nasıl bir parti oyunu oynamak isterdin? Fikrini ve kurallarını detaylıca anlat; AI asistanımız birkaç soruyla oyunu netleştirsin, sen de <b>"Okey"</b> dediğinde doğrudan geliştiriciye gönderelim.
                   </div>
 
                   <div className="space-y-1.5">
@@ -418,27 +419,32 @@ export function GameIdeaModal({
             )}
 
             <div className="flex items-end gap-2">
-              <textarea
-                rows={2}
-                maxLength={400}
-                disabled={thinking || sending || remainingQuota <= 0}
-                value={input}
-                onChange={(e) => setInput(e.target.value)}
-                onKeyDown={(e) => {
-                  if (e.key === 'Enter' && !e.shiftKey) {
-                    e.preventDefault();
-                    void handleSendMessage();
+              <div className="relative flex-1">
+                <textarea
+                  rows={3}
+                  maxLength={MAX_CHAR_LIMIT}
+                  disabled={thinking || sending || remainingQuota <= 0}
+                  value={input}
+                  onChange={(e) => setInput(e.target.value)}
+                  onKeyDown={(e) => {
+                    if (e.key === 'Enter' && !e.shiftKey) {
+                      e.preventDefault();
+                      void handleSendMessage();
+                    }
+                  }}
+                  placeholder={
+                    summary
+                      ? 'Özet üzerinde değiştirmek istediğin bir şey varsa yaz...'
+                      : userTurnCount === 0
+                      ? 'Aklındaki oyun fikrini, kurallarını ve nasıl kazanıldığını anlat...'
+                      : 'AI sorularını yanıtla veya eklemek istediğini yaz...'
                   }
-                }}
-                placeholder={
-                  summary
-                    ? 'Özet üzerinde değiştirmek istediğin bir şey varsa yaz...'
-                    : userTurnCount === 0
-                    ? 'Aklındaki oyun fikrini kısaca anlat...'
-                    : 'AI sorularını yanıtla veya eklemek istediğini yaz...'
-                }
-                className="flex-1 px-3.5 py-2.5 rounded-2xl bg-white dark:bg-[#1e1e26] border border-zinc-300 dark:border-zinc-700 text-xs sm:text-sm font-medium text-zinc-900 dark:text-white placeholder-zinc-400 focus:outline-none focus:border-indigo-500 resize-none disabled:opacity-50"
-              />
+                  className="w-full px-3.5 py-2.5 pb-6 rounded-2xl bg-white dark:bg-[#1e1e26] border border-zinc-300 dark:border-zinc-700 text-xs sm:text-sm font-medium text-zinc-900 dark:text-white placeholder-zinc-400 focus:outline-none focus:border-indigo-500 resize-none disabled:opacity-50"
+                />
+                <span className="pointer-events-none absolute bottom-2 right-3 text-[10px] font-mono font-semibold text-zinc-400 dark:text-zinc-500">
+                  {input.length}/{MAX_CHAR_LIMIT}
+                </span>
+              </div>
               <button
                 type="submit"
                 disabled={!input.trim() || thinking || sending || remainingQuota <= 0}

@@ -8,6 +8,15 @@ export interface ReleaseNote {
 
 export const RELEASES: ReleaseNote[] = [
 {
+    version: '1.9.1',
+    date: '03.12.2026',
+    title: 'AI Oyun Atölyesi Mesaj & Sohbet Kapasitesi Artışı',
+    highlights: [
+      'Oyun fikri öneri alanındaki tek seferlik mesaj sınırı 400 karakterden 1.200 karaktere çıkarıldı ve canlı karakter sayacı eklendi.',
+      'AI Tasarım Asistanı ile fikri olgunlaştırma sohbet turu 5 mesaja yükseltildi.',
+    ],
+},
+{
     version: '1.9.0',
     date: '03.12.2026',
     title: 'AI Oyun Tasarım Atölyesi & Fikir Öneri Sistemi',

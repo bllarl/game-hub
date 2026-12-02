@@ -38,10 +38,10 @@ export async function onRequestPost(context: {
           typeof m.content === 'string' &&
           m.content.trim().length > 0
       )
-      .slice(-8)
+      .slice(-12)
       .map((m) => ({
         role: m.role,
-        content: m.content.trim().slice(0, 400),
+        content: m.content.trim().slice(0, 1200),
       }));
 
     const userTurns = sanitizedMessages.filter((m) => m.role === 'user').length;
@@ -52,7 +52,7 @@ export async function onRequestPost(context: {
       });
     }
 
-    const mustSummarize = Boolean(body.forceSummary) || userTurns >= 3;
+    const mustSummarize = Boolean(body.forceSummary) || userTurns >= 5;
 
     const systemPrompt = `Sen "Game Hub" çok oyunculu parti oyunu platformunun Oyun Tasarım Asistanısın.
 Platform altyapısı: React + TypeScript + Firebase Firestore (gerçek zamanlı oda senkronizasyonu) + Groq AI + WebRTC Sesli Sohbet. Oyunlar telefondan kolayca oynanan, 2–10 kişilik, 3–6 dakikalık hızlı parti oyunlarıdır.
