@@ -3,12 +3,20 @@ import { AnimatedScoreBadge, GamePodium } from '../../core/components/GameUI';
 import { getMuted, setMuted, sound } from '../../core/sound';
 import type { GameComponentProps } from '../../core/types';
 
+type MineMode = 'range' | 'grid';
+
 interface MoveRecord {
   uid: string;
   name: string;
-  type: 'guess' | 'reverse' | 'skip' | 'boom' | 'timeout';
+  type: 'guess' | 'cell' | 'reverse' | 'skip' | 'boom' | 'timeout';
   value?: number;
   direction?: 'up' | 'down';
+  adjacent?: number;
+}
+
+interface OpenedCell {
+  uid: string;
+  adjacent: number;
 }
 
 interface PowerUps {
@@ -18,12 +26,21 @@ interface PowerUps {
 
 interface MineState {
   phase: 'setup' | 'playing' | 'round_over' | 'finished';
+  mode: MineMode;
   maxRange: number;
   totalRounds: number;
   currentRound: number;
+  // Aralık Modu
   mine: number;
   minBound: number;
   maxBound: number;
+  // Mayın Tarlası Modu
+  mineCount: number;
+  showHints: boolean;
+  gridCols: number;
+  mineCells: number[];
+  openedCells: Record<string, OpenedCell>;
+  // Ortak
   turnOrder: string[];
   turnIndex: number;
   turnDirection: 1 | -1;
@@ -31,22 +48,32 @@ interface MineState {
   turnStartedAt: number;
   history: MoveRecord[];
   explodedUid: string | null;
-  explodedReason: 'mine' | 'timeout' | null;
+  explodedReason: 'mine' | 'timeout' | 'cleared' | null;
+  explodedCell: number | null;
   powerUps: Record<string, PowerUps>;
   scores: Record<string, number>;
   tiedPlayerIds: string[];
 }
 
 const TURN_DURATION = 12;
+const RANGE_PRESETS = [100, 200, 500];
+const GRID_PRESETS = [16, 25, 36, 49];
+const MINE_COUNTS = [1, 2, 3, 5];
 
 const DEFAULT_STATE: MineState = {
   phase: 'setup',
-  maxRange: 100,
+  mode: 'grid',
+  maxRange: 25,
   totalRounds: 5,
   currentRound: 1,
   mine: 0,
   minBound: 1,
-  maxBound: 100,
+  maxBound: 25,
+  mineCount: 2,
+  showHints: true,
+  gridCols: 5,
+  mineCells: [],
+  openedCells: {},
   turnOrder: [],
   turnIndex: 0,
   turnDirection: 1,
@@ -55,6 +82,7 @@ const DEFAULT_STATE: MineState = {
   history: [],
   explodedUid: null,
   explodedReason: null,
+  explodedCell: null,
   powerUps: {},
   scores: {},
   tiedPlayerIds: [],
@@ -68,6 +96,83 @@ function getNextIndex(current: number, dir: 1 | -1, length: number): number {
   return (current + dir + length) % length;
 }
 
+function getGridCols(total: number): number {
+  if (total <= 16) return 4;
+  if (total <= 25) return 5;
+  if (total <= 36) return 6;
+  if (total <= 49) return 7;
+  return 8;
+}
+
+function pickRandomMines(total: number, count: number): number[] {
+  const safeCount = Math.max(1, Math.min(count, total - 2));
+  const pool = Array.from({ length: total }, (_, i) => i + 1);
+  for (let i = pool.length - 1; i > 0; i--) {
+    const j = Math.floor(Math.random() * (i + 1));
+    [pool[i], pool[j]] = [pool[j], pool[i]];
+  }
+  return pool.slice(0, safeCount).sort((a, b) => a - b);
+}
+
+function countAdjacentMines(
+  cell: number,
+  total: number,
+  cols: number,
+  mineSet: Set<number>
+): number {
+  const idx = cell - 1;
+  const row = Math.floor(idx / cols);
+  const col = idx % cols;
+  let count = 0;
+
+  for (let dr = -1; dr <= 1; dr++) {
+    for (let dc = -1; dc <= 1; dc++) {
+      if (dr === 0 && dc === 0) continue;
+      const nr = row + dr;
+      const nc = col + dc;
+      if (nr < 0 || nc < 0 || nc >= cols) continue;
+      const neighbor = nr * cols + nc + 1;
+      if (neighbor >= 1 && neighbor <= total && mineSet.has(neighbor)) {
+        count++;
+      }
+    }
+  }
+  return count;
+}
+
+function getHintColor(adjacent: number): string {
+  if (adjacent === 1) return 'text-sky-600 dark:text-sky-400';
+  if (adjacent === 2) return 'text-emerald-600 dark:text-emerald-400';
+  if (adjacent === 3) return 'text-rose-600 dark:text-rose-400';
+  if (adjacent >= 4) return 'text-purple-600 dark:text-purple-400';
+  return 'text-zinc-400 dark:text-zinc-500';
+}
+
+function buildRoundBoard(mode: MineMode, maxRange: number, mineCount: number) {
+  if (mode === 'grid') {
+    const safeMines = Math.max(1, Math.min(mineCount, maxRange - 2));
+    return {
+      mine: 0,
+      minBound: 1,
+      maxBound: maxRange,
+      mineCount: safeMines,
+      gridCols: getGridCols(maxRange),
+      mineCells: pickRandomMines(maxRange, safeMines),
+      openedCells: {} as Record<string, OpenedCell>,
+    };
+  }
+
+  return {
+    mine: randomInt(1, maxRange),
+    minBound: 1,
+    maxBound: maxRange,
+    mineCount: 1,
+    gridCols: getGridCols(maxRange),
+    mineCells: [] as number[],
+    openedCells: {} as Record<string, OpenedCell>,
+  };
+}
+
 export function HotCold({
   room,
   uid,
@@ -75,8 +180,13 @@ export function HotCold({
   updateGameState,
   updateRoomStatus,
 }: GameComponentProps) {
-  const [selectedRange, setSelectedRange] = useState<number>(100);
+  const [selectedMode, setSelectedMode] = useState<MineMode>('grid');
+  const [selectedRange, setSelectedRange] = useState<number>(25);
+  const [customRangeInput, setCustomRangeInput] = useState<string>('');
+  const [selectedMineCount, setSelectedMineCount] = useState<number>(2);
+  const [showHints, setShowHints] = useState<boolean>(true);
   const [selectedRounds, setSelectedRounds] = useState<number>(5);
+
   const [guessInput, setGuessInput] = useState<string>('');
   const [inputError, setInputError] = useState<string>('');
   const [muted, setMutedState] = useState<boolean>(getMuted());
@@ -88,6 +198,7 @@ export function HotCold({
     : DEFAULT_STATE;
 
   const players = Object.values(room.players || {});
+  const playersMap = room.players || {};
   const activePlayerUid = state.turnOrder?.[state.turnIndex];
   const activePlayer = players.find((p) => p.uid === activePlayerUid);
   const isMyTurn = state.phase === 'playing' && activePlayerUid === uid;
@@ -102,6 +213,13 @@ export function HotCold({
     const next = !muted;
     setMuted(next);
     setMutedState(next);
+  }
+
+  function handleModeSwitch(nextMode: MineMode) {
+    sound.select();
+    setSelectedMode(nextMode);
+    setCustomRangeInput('');
+    setSelectedRange(nextMode === 'grid' ? 25 : 100);
   }
 
   useEffect(() => {
@@ -182,10 +300,32 @@ export function HotCold({
     }
   }, [state.phase]);
 
-  async function handleStartGame(overrideRange?: number, overrideRounds?: number) {
+  async function handleStartGame(
+    overrideMode?: MineMode,
+    overrideRange?: number,
+    overrideRounds?: number,
+    overrideMines?: number,
+    overrideHints?: boolean
+  ) {
     if (!isHost) return;
-    const range = overrideRange ?? selectedRange;
+    sound.swoosh();
+
+    const mode = overrideMode ?? selectedMode;
+    const parsedCustom = parseInt(customRangeInput.trim(), 10);
+    const rawRange =
+      overrideRange ??
+      (!Number.isNaN(parsedCustom) && customRangeInput.trim() !== ''
+        ? parsedCustom
+        : selectedRange);
+
+    const range =
+      mode === 'grid'
+        ? Math.min(64, Math.max(9, rawRange))
+        : Math.min(5000, Math.max(10, rawRange));
+
     const rounds = overrideRounds ?? selectedRounds;
+    const mineCnt = overrideMines ?? selectedMineCount;
+    const hints = overrideHints ?? showHints;
 
     const order = players.map((p) => p.uid);
     const initialScores: Record<string, number> = {};
@@ -196,15 +336,16 @@ export function HotCold({
     });
 
     autoBoomKeyRef.current = '';
+    const board = buildRoundBoard(mode, range, mineCnt);
 
     await updateGameState({
       phase: 'playing',
+      mode,
       maxRange: range,
       totalRounds: rounds,
       currentRound: 1,
-      mine: randomInt(1, range),
-      minBound: 1,
-      maxBound: range,
+      ...board,
+      showHints: hints,
       turnOrder: order,
       turnIndex: 0,
       turnDirection: 1,
@@ -213,13 +354,18 @@ export function HotCold({
       history: [],
       explodedUid: null,
       explodedReason: null,
+      explodedCell: null,
       powerUps: initialPowers,
       scores: initialScores,
       tiedPlayerIds: [],
     });
   }
 
-  async function handleExplode(victimUid: string, reason: 'mine' | 'timeout', guessedVal?: number) {
+  async function handleExplode(
+    victimUid: string,
+    reason: 'mine' | 'timeout',
+    guessedOrCellVal?: number
+  ) {
     if (state.phase !== 'playing') return;
     const victimName = players.find((p) => p.uid === victimUid)?.name || 'Oyuncu';
 
@@ -235,7 +381,7 @@ export function HotCold({
       uid: victimUid,
       name: victimName,
       type: reason === 'timeout' ? 'timeout' : 'boom',
-      value: guessedVal,
+      value: guessedOrCellVal,
     };
 
     await updateGameState({
@@ -243,14 +389,85 @@ export function HotCold({
       phase: 'round_over',
       explodedUid: victimUid,
       explodedReason: reason,
+      explodedCell: guessedOrCellVal ?? null,
       scores: updatedScores,
       history: [boomRecord, ...(state.history || [])].slice(0, 12),
     });
   }
 
+  // --- MAYIN TARLASI MODU: KUTU AÇMA ---
+  async function handleOpenGridCell(cellNum: number) {
+    if (!isMyTurn || state.mode !== 'grid') return;
+
+    const openedCells = state.openedCells || {};
+    if (openedCells[String(cellNum)]) return;
+
+    const mineCells = state.mineCells || [];
+    const mineSet = new Set(mineCells);
+
+    if (mineSet.has(cellNum)) {
+      await handleExplode(uid, 'mine', cellNum);
+      return;
+    }
+
+    sound.select();
+    const myName = players.find((p) => p.uid === uid)?.name || 'Oyuncu';
+    const adjacent = countAdjacentMines(cellNum, state.maxRange, state.gridCols, mineSet);
+    const nextOpened: Record<string, OpenedCell> = {
+      ...openedCells,
+      [String(cellNum)]: { uid, adjacent },
+    };
+
+    const record: MoveRecord = {
+      uid,
+      name: myName,
+      type: 'cell',
+      value: cellNum,
+      adjacent,
+    };
+
+    const totalSafe = state.maxRange - mineCells.length;
+    const openedCount = Object.keys(nextOpened).length;
+
+    // Tüm güvenli kutular açıldıysa herkes hayatta kalır (+100 puan)
+    if (openedCount >= totalSafe) {
+      const updatedScores = { ...state.scores };
+      const activeIds = new Set(state.turnOrder);
+      players.forEach((p) => {
+        if (activeIds.has(p.uid)) {
+          updatedScores[p.uid] = (updatedScores[p.uid] || 0) + 100;
+        }
+      });
+
+      await updateGameState({
+        ...state,
+        phase: 'round_over',
+        openedCells: nextOpened,
+        explodedUid: null,
+        explodedReason: 'cleared',
+        explodedCell: null,
+        scores: updatedScores,
+        history: [record, ...(state.history || [])].slice(0, 12),
+      });
+      return;
+    }
+
+    const nextIdx = getNextIndex(state.turnIndex, state.turnDirection, state.turnOrder.length);
+
+    await updateGameState({
+      ...state,
+      openedCells: nextOpened,
+      turnIndex: nextIdx,
+      turnCount: state.turnCount + 1,
+      turnStartedAt: Date.now(),
+      history: [record, ...(state.history || [])].slice(0, 12),
+    });
+  }
+
+  // --- ARALIK MODU: SAYI TAHMİNİ ---
   async function handleSubmitGuess(e: React.FormEvent) {
     e.preventDefault();
-    if (!isMyTurn) return;
+    if (!isMyTurn || state.mode !== 'range') return;
 
     const val = parseInt(guessInput.trim(), 10);
     if (Number.isNaN(val)) {
@@ -345,13 +562,12 @@ export function HotCold({
       if (leaders.length > 1) {
         sound.tieBreaker();
         autoBoomKeyRef.current = '';
+        const board = buildRoundBoard(state.mode, state.maxRange, state.mineCount);
         await updateGameState({
           ...state,
           phase: 'playing',
           currentRound: state.currentRound + 1,
-          mine: randomInt(1, state.maxRange),
-          minBound: 1,
-          maxBound: state.maxRange,
+          ...board,
           turnOrder: leaders.map((l) => l.uid),
           turnIndex: 0,
           turnDirection: 1,
@@ -360,6 +576,7 @@ export function HotCold({
           history: [],
           explodedUid: null,
           explodedReason: null,
+          explodedCell: null,
           tiedPlayerIds: leaders.map((l) => l.uid),
         });
         return;
@@ -376,14 +593,13 @@ export function HotCold({
     const shift = state.currentRound % baseOrder.length;
     const rotatedOrder = [...baseOrder.slice(shift), ...baseOrder.slice(0, shift)];
     autoBoomKeyRef.current = '';
+    const board = buildRoundBoard(state.mode, state.maxRange, state.mineCount);
 
     await updateGameState({
       ...state,
       phase: 'playing',
       currentRound: state.currentRound + 1,
-      mine: randomInt(1, state.maxRange),
-      minBound: 1,
-      maxBound: state.maxRange,
+      ...board,
       turnOrder: rotatedOrder,
       turnIndex: 0,
       turnDirection: 1,
@@ -392,6 +608,7 @@ export function HotCold({
       history: [],
       explodedUid: null,
       explodedReason: null,
+      explodedCell: null,
       tiedPlayerIds: [],
     });
   }
@@ -401,7 +618,7 @@ export function HotCold({
   );
 
   const TopStatusBar = (
-    <div className="flex items-center justify-between pb-3.5 mb-5 border-b border-zinc-200 dark:border-zinc-800/90">
+    <div className="flex items-center justify-between gap-2 pb-3.5 mb-5 border-b border-zinc-200 dark:border-zinc-800/90">
       <div className="flex items-center gap-2">
         <AnimatedScoreBadge score={state.scores?.[uid] || 0} accent="rose" />
         <span className="px-2.5 py-1 rounded-full bg-zinc-100 dark:bg-[#27272a] border border-zinc-300 dark:border-zinc-700 text-zinc-800 dark:text-zinc-200 font-bold text-xs">
@@ -419,12 +636,14 @@ export function HotCold({
 
   // --- EKRAN 1: KURULUM ---
   if (state.phase === 'setup') {
+    const activePresets = selectedMode === 'grid' ? GRID_PRESETS : RANGE_PRESETS;
+
     return (
       <div className="space-y-5 animate-fade-in-up">
         <div className="flex justify-between items-center">
           <div>
             <span className="text-[11px] font-extrabold uppercase tracking-wider text-rose-700 dark:text-rose-400">
-              Ters Daralan Aralık & Sabotaj
+              Sabotaj & Gerilim
             </span>
             <h2 className="text-2xl font-black text-zinc-900 dark:text-white">
               💣 Mayına Bastın!
@@ -440,35 +659,154 @@ export function HotCold({
 
         {isHost ? (
           <div className="space-y-5">
-            <p className="text-zinc-700 dark:text-zinc-300 text-sm font-medium">
-              Gizli bir mayın sayısı var! Sırayla sayı söyleyip aralığı daraltın; mayına basan veya süresi biten patlar, hayatta kalan herkes +100 puan alır. Sıkıştığında <b>Yön Değiştir</b> veya <b>Pas Geç</b> kartını kullan!
-            </p>
-
+            {/* MOD SEÇİCİ */}
             <div className="space-y-2">
               <label className="block text-xs font-bold text-zinc-600 dark:text-zinc-400 uppercase tracking-wider">
-                Mayın Tarlası Aralığı
+                Oyun Modu
               </label>
-              <div className="grid grid-cols-3 gap-2.5">
-                {[100, 200, 500].map((rng) => (
-                  <button
-                    key={rng}
-                    type="button"
-                    onClick={() => {
-                      setSelectedRange(rng);
-                      sound.select();
-                    }}
-                    className={`py-2.5 rounded-full font-extrabold text-sm border transition bento-press cursor-pointer ${
-                      selectedRange === rng
-                        ? 'bg-rose-600 dark:bg-rose-500 border-rose-700 dark:border-rose-400 text-white shadow-[0_3px_0_#881337]'
-                        : 'bg-zinc-100 dark:bg-[#27272a] border-zinc-300 dark:border-zinc-700 text-zinc-800 dark:text-zinc-300 hover:border-zinc-400'
-                    }`}
-                  >
-                    1 – {rng}
-                  </button>
-                ))}
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                <button
+                  type="button"
+                  onClick={() => handleModeSwitch('grid')}
+                  className={`text-left p-3.5 rounded-2xl border-2 transition bento-press cursor-pointer ${
+                    selectedMode === 'grid'
+                      ? 'bg-rose-500/12 dark:bg-rose-500/18 border-rose-500 shadow-sm'
+                      : 'bg-zinc-100 dark:bg-[#27272a] border-zinc-300 dark:border-zinc-700 hover:border-zinc-400'
+                  }`}
+                >
+                  <div className="flex items-center justify-between mb-1">
+                    <span className="font-black text-sm text-zinc-900 dark:text-white">
+                      💣 Mayın Tarlası Modu
+                    </span>
+                    <span className="text-[10px] font-extrabold px-2 py-0.5 rounded-full bg-rose-600 text-white">
+                      YENİ
+                    </span>
+                  </div>
+                  <p className="text-xs text-zinc-600 dark:text-zinc-300">
+                    Seçilen aralıkta kutular açılır, sırayla kutu seçilir; bombaya basan patlar!
+                  </p>
+                </button>
+
+                <button
+                  type="button"
+                  onClick={() => handleModeSwitch('range')}
+                  className={`text-left p-3.5 rounded-2xl border-2 transition bento-press cursor-pointer ${
+                    selectedMode === 'range'
+                      ? 'bg-rose-500/12 dark:bg-rose-500/18 border-rose-500 shadow-sm'
+                      : 'bg-zinc-100 dark:bg-[#27272a] border-zinc-300 dark:border-zinc-700 hover:border-zinc-400'
+                  }`}
+                >
+                  <div className="flex items-center justify-between mb-1">
+                    <span className="font-black text-sm text-zinc-900 dark:text-white">
+                      🎯 Aralık Modu
+                    </span>
+                    <span className="text-[10px] font-bold px-2 py-0.5 rounded-full bg-zinc-200 dark:bg-zinc-700 text-zinc-700 dark:text-zinc-300">
+                      KLASİK
+                    </span>
+                  </div>
+                  <p className="text-xs text-zinc-600 dark:text-zinc-300">
+                    Sırayla sayı söyleyip aralığı daraltın; gizli mayın sayısını söyleyen patlar!
+                  </p>
+                </button>
               </div>
             </div>
 
+            {/* ARALIK / KUTU SAYISI */}
+            <div className="space-y-2">
+              <label className="block text-xs font-bold text-zinc-600 dark:text-zinc-400 uppercase tracking-wider">
+                {selectedMode === 'grid' ? 'Kutu Aralığı (1 – N)' : 'Mayın Tarlası Aralığı'}
+              </label>
+              <div className="grid grid-cols-2 sm:grid-cols-5 gap-2">
+                {activePresets.map((rng) => {
+                  const active = customRangeInput === '' && selectedRange === rng;
+                  return (
+                    <button
+                      key={rng}
+                      type="button"
+                      onClick={() => {
+                        setSelectedRange(rng);
+                        setCustomRangeInput('');
+                        sound.select();
+                      }}
+                      className={`py-2.5 px-2 rounded-full font-extrabold text-xs sm:text-sm border transition bento-press cursor-pointer ${
+                        active
+                          ? 'bg-rose-600 dark:bg-rose-500 border-rose-700 dark:border-rose-400 text-white shadow-[0_3px_0_#881337]'
+                          : 'bg-zinc-100 dark:bg-[#27272a] border-zinc-300 dark:border-zinc-700 text-zinc-800 dark:text-zinc-300 hover:border-zinc-400'
+                      }`}
+                    >
+                      1 – {rng}
+                    </button>
+                  );
+                })}
+                <input
+                  type="number"
+                  inputMode="numeric"
+                  min={selectedMode === 'grid' ? 9 : 10}
+                  max={selectedMode === 'grid' ? 64 : 5000}
+                  value={customRangeInput}
+                  onChange={(e) => setCustomRangeInput(e.target.value)}
+                  placeholder={selectedMode === 'grid' ? 'Özel (9-64)' : 'Özel'}
+                  className="col-span-2 sm:col-span-1 min-w-0 py-2 px-3 rounded-full text-center font-mono font-extrabold text-xs bg-zinc-100 dark:bg-[#27272a] border border-zinc-300 dark:border-zinc-700 text-zinc-900 dark:text-white focus:outline-none focus:border-rose-500"
+                />
+              </div>
+            </div>
+
+            {/* MAYIN TARLASI EK AYARLARI */}
+            {selectedMode === 'grid' && (
+              <div className="p-4 rounded-2xl bg-zinc-100/90 dark:bg-[#27272a]/70 border border-zinc-200 dark:border-zinc-700/80 space-y-3.5">
+                <div className="space-y-2">
+                  <label className="block text-xs font-bold text-zinc-600 dark:text-zinc-400 uppercase tracking-wider">
+                    Gizli Mayın Sayısı
+                  </label>
+                  <div className="grid grid-cols-4 gap-2">
+                    {MINE_COUNTS.map((cnt) => (
+                      <button
+                        key={cnt}
+                        type="button"
+                        onClick={() => {
+                          setSelectedMineCount(cnt);
+                          sound.select();
+                        }}
+                        className={`py-2 rounded-full font-extrabold text-xs border transition bento-press cursor-pointer ${
+                          selectedMineCount === cnt
+                            ? 'bg-amber-500 border-amber-600 text-zinc-950'
+                            : 'bg-white dark:bg-zinc-800 border-zinc-300 dark:border-zinc-700 text-zinc-800 dark:text-zinc-300'
+                        }`}
+                      >
+                        💣 {cnt}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+
+                <div className="flex items-center justify-between gap-3 pt-2 border-t border-zinc-200 dark:border-zinc-700">
+                  <div>
+                    <div className="text-xs font-extrabold text-zinc-900 dark:text-white">
+                      🧭 Komşu İpuçları (0-1-2)
+                    </div>
+                    <div className="text-[11px] text-zinc-500 dark:text-zinc-400">
+                      Açılan kutuda etrafındaki 8 komşuda kaç bomba olduğu yazar
+                    </div>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setShowHints((prev) => !prev);
+                      sound.select();
+                    }}
+                    className={`shrink-0 px-3.5 py-1.5 rounded-full text-xs font-extrabold transition cursor-pointer ${
+                      showHints
+                        ? 'bg-emerald-500 text-zinc-950'
+                        : 'bg-zinc-300 dark:bg-zinc-700 text-zinc-700 dark:text-zinc-300'
+                    }`}
+                  >
+                    {showHints ? 'Açık' : 'Kapalı'}
+                  </button>
+                </div>
+              </div>
+            )}
+
+            {/* TUR SAYISI */}
             <div className="space-y-2">
               <label className="block text-xs font-bold text-zinc-600 dark:text-zinc-400 uppercase tracking-wider">
                 Tur Sayısı
@@ -498,7 +836,7 @@ export function HotCold({
               onClick={() => handleStartGame()}
               className="w-full py-3.5 rounded-full bg-rose-600 hover:bg-rose-500 dark:bg-rose-500 dark:hover:bg-rose-400 font-display font-extrabold text-white shadow-[0_4px_0_#881337] bento-press transition cursor-pointer"
             >
-              Mayını Kur ve Başla →
+              {selectedMode === 'grid' ? 'Mayın Tarlasını Kur ve Başla →' : 'Mayını Kur ve Başla →'}
             </button>
           </div>
         ) : (
@@ -516,8 +854,16 @@ export function HotCold({
   // --- EKRAN 2: AKTİF OYUN ---
   if (state.phase === 'playing') {
     const progressPct = (timeLeft / TURN_DURATION) * 100;
-    const isDangerZone = state.maxBound - state.minBound <= 5;
-    const isLastNumber = state.minBound === state.maxBound;
+    const openedCells = state.openedCells || {};
+    const openedCount = Object.keys(openedCells).length;
+    const remainingSafe = state.maxRange - state.mineCount - openedCount;
+
+    const isDangerZone =
+      state.mode === 'grid'
+        ? remainingSafe <= Math.max(2, players.length)
+        : state.maxBound - state.minBound <= 5;
+    const isLastChoice =
+      state.mode === 'grid' ? remainingSafe <= 1 : state.minBound === state.maxBound;
 
     return (
       <div className="space-y-5 animate-fade-in-up">
@@ -530,7 +876,7 @@ export function HotCold({
         )}
 
         <div className="space-y-2.5">
-          <div className="flex justify-between items-center text-sm">
+          <div className="flex flex-wrap justify-between items-center gap-2 text-sm">
             <div className="flex items-center gap-2">
               <span className="px-3 py-1 rounded-full bg-rose-100 dark:bg-rose-500/15 text-rose-900 dark:text-rose-300 font-bold text-xs">
                 {isTieBreaker ? 'Uzatma Turu' : `Tur ${state.currentRound} / ${state.totalRounds}`}
@@ -560,77 +906,149 @@ export function HotCold({
           </div>
         </div>
 
+        {/* SIRA & DURUM BANNERI */}
         <div
-          className={`p-6 rounded-3xl border text-center space-y-2 transition ${
+          className={`p-4 sm:p-5 rounded-3xl border text-center space-y-2 transition ${
             isDangerZone
-              ? 'bg-rose-100 dark:bg-rose-500/15 border-rose-400 animate-pulse'
+              ? 'bg-rose-100 dark:bg-rose-500/15 border-rose-400'
               : 'bg-zinc-100 dark:bg-[#27272a]/80 border-zinc-200 dark:border-zinc-700/80'
           }`}
         >
           <div className="text-[11px] font-extrabold uppercase tracking-wider text-zinc-600 dark:text-zinc-400">
-            {isLastNumber
+            {state.mode === 'grid'
+              ? isLastChoice
+                ? '💀 SON GÜVENLİ KUTU KALDI! DİKKAT ET!'
+                : `💣 Sahada ${state.mineCount} Mayın Gizli • Kalan Güvenli Kutu: ${remainingSafe}`
+              : isLastChoice
               ? '💀 TEK SAYI KALDI! KARTIN YOKSA PATLADIN!'
               : isDangerZone
               ? '🚨 TEHLİKE BÖLGESİ!'
               : 'Mayın Bu Aralıkta Gizli'}
           </div>
-          <div className="text-4xl font-black font-mono text-zinc-900 dark:text-white tracking-tight">
-            {state.minBound} <span className="text-rose-600 dark:text-rose-400">—</span>{' '}
-            {state.maxBound}
-          </div>
-          <div className="pt-1">
+
+          {state.mode === 'range' && (
+            <div className="text-4xl font-black font-mono text-zinc-900 dark:text-white tracking-tight">
+              {state.minBound} <span className="text-rose-600 dark:text-rose-400">—</span>{' '}
+              {state.maxBound}
+            </div>
+          )}
+
+          <div>
             <span
               className={`inline-flex items-center gap-1.5 text-xs font-extrabold px-3.5 py-1 rounded-full border ${
                 isMyTurn
-                  ? 'bg-rose-600 text-white border-rose-700'
+                  ? 'bg-rose-600 text-white border-rose-700 animate-pulse'
                   : 'bg-white dark:bg-zinc-900 text-zinc-800 dark:text-zinc-200 border-zinc-300 dark:border-zinc-700'
               }`}
             >
-              {isMyTurn ? '💣 Sıra Sende! Basmadan Geç' : `⏳ Sıra: ${activePlayer?.name || '...'}`}
+              {isMyTurn
+                ? state.mode === 'grid'
+                  ? '💣 Sıra Sende! Güvenli Bir Kutuya Bas'
+                  : '💣 Sıra Sende! Basmadan Geç'
+                : `⏳ Sıra: ${activePlayer?.avatar || '🎮'} ${activePlayer?.name || '...'}`}
             </span>
           </div>
         </div>
 
-        <form onSubmit={handleSubmitGuess} className="space-y-2">
-          <div className="flex gap-2.5">
-            <input
-              type="number"
-              min={state.minBound}
-              max={state.maxBound}
-              value={guessInput}
-              onChange={(e) => {
-                setGuessInput(e.target.value);
-                setInputError('');
-              }}
-              disabled={!isMyTurn}
-              placeholder={
-                isMyTurn
-                  ? `${state.minBound} - ${state.maxBound} arası sayı...`
-                  : `${activePlayer?.name || 'Oyuncu'} hamle yapıyor...`
-              }
-              className="flex-1 p-4 rounded-2xl bg-zinc-100 dark:bg-[#27272a] border border-zinc-300 dark:border-zinc-700/80 text-zinc-900 dark:text-white text-lg font-mono font-extrabold placeholder-zinc-500 focus:outline-none focus:border-rose-600 dark:focus:border-rose-400 disabled:opacity-45"
-            />
-            <button
-              type="submit"
-              disabled={!isMyTurn || guessInput.trim() === ''}
-              className="px-6 py-4 rounded-full bg-rose-600 hover:bg-rose-500 disabled:opacity-40 text-white font-display font-extrabold shadow-[0_4px_0_#881337] bento-press transition cursor-pointer"
-            >
-              Söyle
-            </button>
-          </div>
-          {inputError && (
-            <p className="text-xs font-bold text-rose-600 dark:text-rose-400 px-1 animate-shake">
-              {inputError}
-            </p>
-          )}
-        </form>
+        {/* MOD 1: MAYIN TARLASI IZGARASI */}
+        {state.mode === 'grid' ? (
+          <div
+            className="grid gap-1.5 sm:gap-2"
+            style={{ gridTemplateColumns: `repeat(${state.gridCols}, minmax(0, 1fr))` }}
+          >
+            {Array.from({ length: state.maxRange }, (_, idx) => {
+              const cellNum = idx + 1;
+              const opened = openedCells[String(cellNum)];
+              const opener = opened ? playersMap[opened.uid] : undefined;
 
-        <div className="grid grid-cols-2 gap-3">
+              if (opened) {
+                return (
+                  <div
+                    key={cellNum}
+                    className="min-w-0 aspect-square rounded-xl bg-zinc-200/80 dark:bg-zinc-900/90 border border-zinc-300 dark:border-zinc-800 flex flex-col items-center justify-center select-none animate-pop-in"
+                  >
+                    {state.showHints ? (
+                      <span
+                        className={`text-sm sm:text-lg font-black leading-none ${getHintColor(
+                          opened.adjacent
+                        )}`}
+                      >
+                        {opened.adjacent === 0 ? '·' : opened.adjacent}
+                      </span>
+                    ) : (
+                      <span className="text-xs sm:text-sm font-black text-emerald-600 dark:text-emerald-400 leading-none">
+                        ✓
+                      </span>
+                    )}
+                    <span className="text-[10px] leading-none mt-0.5 opacity-85">
+                      {opener?.avatar || '✓'}
+                    </span>
+                  </div>
+                );
+              }
+
+              return (
+                <button
+                  key={cellNum}
+                  type="button"
+                  disabled={!isMyTurn}
+                  onClick={() => handleOpenGridCell(cellNum)}
+                  className={`min-w-0 aspect-square rounded-xl border font-mono font-extrabold text-xs sm:text-sm flex items-center justify-center transition select-none ${
+                    isMyTurn
+                      ? 'bg-white dark:bg-[#27272a] hover:bg-rose-50 dark:hover:bg-rose-500/15 border-zinc-300 dark:border-zinc-700 hover:border-rose-500 text-zinc-900 dark:text-zinc-100 shadow-sm bento-press cursor-pointer'
+                      : 'bg-zinc-100/90 dark:bg-[#222227] border-zinc-200 dark:border-zinc-800 text-zinc-500 dark:text-zinc-400 cursor-not-allowed'
+                  }`}
+                >
+                  {cellNum}
+                </button>
+              );
+            })}
+          </div>
+        ) : (
+          /* MOD 2: ARALIK MODU TAHMİN FORMU (MOBİL TAŞMA DÜZELTMELİ) */
+          <form onSubmit={handleSubmitGuess} className="space-y-2">
+            <div className="flex items-stretch gap-2 w-full">
+              <input
+                type="number"
+                inputMode="numeric"
+                min={state.minBound}
+                max={state.maxBound}
+                value={guessInput}
+                onChange={(e) => {
+                  setGuessInput(e.target.value);
+                  setInputError('');
+                }}
+                disabled={!isMyTurn}
+                placeholder={
+                  isMyTurn
+                    ? `${state.minBound} - ${state.maxBound}`
+                    : `${activePlayer?.name || 'Oyuncu'} bekliyor...`
+                }
+                className="min-w-0 flex-1 px-3.5 py-3.5 rounded-2xl bg-zinc-100 dark:bg-[#27272a] border border-zinc-300 dark:border-zinc-700/80 text-zinc-900 dark:text-white text-base sm:text-lg font-mono font-extrabold placeholder-zinc-500 focus:outline-none focus:border-rose-600 dark:focus:border-rose-400 disabled:opacity-45"
+              />
+              <button
+                type="submit"
+                disabled={!isMyTurn || guessInput.trim() === ''}
+                className="shrink-0 px-4 sm:px-6 py-3.5 rounded-full bg-rose-600 hover:bg-rose-500 disabled:opacity-40 text-white font-display font-extrabold text-sm shadow-[0_4px_0_#881337] bento-press transition cursor-pointer"
+              >
+                Gönder
+              </button>
+            </div>
+            {inputError && (
+              <p className="text-xs font-bold text-rose-600 dark:text-rose-400 px-1 animate-shake">
+                {inputError}
+              </p>
+            )}
+          </form>
+        )}
+
+        {/* GÜÇ KARTLARI */}
+        <div className="grid grid-cols-2 gap-2.5">
           <button
             type="button"
             onClick={() => handleUsePower('reverse')}
             disabled={!isMyTurn || myPowers.reverse <= 0}
-            className="py-3 px-4 rounded-2xl bg-amber-100 dark:bg-amber-500/20 hover:bg-amber-200 dark:hover:bg-amber-500/30 border border-amber-400/70 text-amber-950 dark:text-amber-200 font-extrabold text-xs disabled:opacity-35 disabled:cursor-not-allowed bento-press transition cursor-pointer"
+            className="py-3 px-3 rounded-2xl bg-amber-100 dark:bg-amber-500/20 hover:bg-amber-200 dark:hover:bg-amber-500/30 border border-amber-400/70 text-amber-950 dark:text-amber-200 font-extrabold text-xs disabled:opacity-35 disabled:cursor-not-allowed bento-press transition cursor-pointer"
           >
             🔄 Yön Değiştir ({myPowers.reverse})
           </button>
@@ -638,12 +1056,13 @@ export function HotCold({
             type="button"
             onClick={() => handleUsePower('skip')}
             disabled={!isMyTurn || myPowers.skip <= 0}
-            className="py-3 px-4 rounded-2xl bg-sky-100 dark:bg-sky-500/20 hover:bg-sky-200 dark:hover:bg-sky-500/30 border border-sky-400/70 text-sky-950 dark:text-sky-200 font-extrabold text-xs disabled:opacity-35 disabled:cursor-not-allowed bento-press transition cursor-pointer"
+            className="py-3 px-3 rounded-2xl bg-sky-100 dark:bg-sky-500/20 hover:bg-sky-200 dark:hover:bg-sky-500/30 border border-sky-400/70 text-sky-950 dark:text-sky-200 font-extrabold text-xs disabled:opacity-35 disabled:cursor-not-allowed bento-press transition cursor-pointer"
           >
             ⏭️ Pas Geç ({myPowers.skip})
           </button>
         </div>
 
+        {/* SON HAMLELER */}
         <div className="space-y-2">
           <div className="text-[11px] font-extrabold uppercase tracking-wider text-zinc-600 dark:text-zinc-400">
             Son Hamleler
@@ -653,21 +1072,29 @@ export function HotCold({
               {state.history.map((item, idx) => (
                 <div
                   key={`${item.uid}-${idx}`}
-                  className="flex justify-between items-center p-3 rounded-2xl bg-zinc-100 dark:bg-[#27272a]/70 border border-zinc-200 dark:border-zinc-700/70 text-sm animate-fade-in-up"
+                  className="flex justify-between items-center gap-2 p-3 rounded-2xl bg-zinc-100 dark:bg-[#27272a]/70 border border-zinc-200 dark:border-zinc-700/70 text-xs sm:text-sm animate-fade-in-up"
                 >
-                  <span className="font-bold text-zinc-900 dark:text-white">{item.name}</span>
+                  <span className="font-bold text-zinc-900 dark:text-white truncate">
+                    {item.name}
+                  </span>
                   {item.type === 'guess' && (
-                    <span className="font-mono font-black text-emerald-700 dark:text-emerald-300">
-                      {item.value} • Güvenli ✓ ({item.direction === 'up' ? 'Yukarıda ↑' : 'Aşağıda ↓'})
+                    <span className="shrink-0 font-mono font-black text-emerald-700 dark:text-emerald-300">
+                      {item.value} • Güvenli ✓ ({item.direction === 'up' ? 'Yukarı ↑' : 'Aşağı ↓'})
+                    </span>
+                  )}
+                  {item.type === 'cell' && (
+                    <span className="shrink-0 font-mono font-black text-emerald-700 dark:text-emerald-300">
+                      Kutu #{item.value} • Temiz ✓
+                      {state.showHints ? ` (${item.adjacent} mayın)` : ''}
                     </span>
                   )}
                   {item.type === 'reverse' && (
-                    <span className="text-xs font-extrabold text-amber-800 dark:text-amber-300">
+                    <span className="shrink-0 text-xs font-extrabold text-amber-800 dark:text-amber-300">
                       🔄 Yönü Ters Çevirdi!
                     </span>
                   )}
                   {item.type === 'skip' && (
-                    <span className="text-xs font-extrabold text-sky-800 dark:text-sky-300">
+                    <span className="shrink-0 text-xs font-extrabold text-sky-800 dark:text-sky-300">
                       ⏭️ Pas Geçti!
                     </span>
                   )}
@@ -687,30 +1114,99 @@ export function HotCold({
   // --- EKRAN 3: PATLAMA / TUR SONU ---
   if (state.phase === 'round_over') {
     const victim = players.find((p) => p.uid === state.explodedUid);
+    const mineSet = new Set(state.mineCells || []);
+    const openedCells = state.openedCells || {};
 
     return (
       <div className="space-y-5 animate-pop-in">
         {TopStatusBar}
 
         <div className="p-6 rounded-3xl bg-rose-100 dark:bg-rose-500/15 border border-rose-400/70 text-center space-y-2 animate-shake">
-          <div className="text-5xl">💥</div>
+          <div className="text-5xl">{state.explodedReason === 'cleared' ? '🎉' : '💥'}</div>
           <div className="text-xs font-extrabold uppercase tracking-wider text-rose-800 dark:text-rose-300">
-            {state.explodedReason === 'timeout'
+            {state.explodedReason === 'cleared'
+              ? 'Tüm Güvenli Kutular Açıldı!'
+              : state.explodedReason === 'timeout'
               ? 'Süre Bitti — Mayın Elinde Patladı!'
               : 'Mayına Bastı!'}
           </div>
-          <div className="text-3xl font-black text-zinc-900 dark:text-white">
-            {victim?.avatar ? `${victim.avatar} ` : ''}
-            {victim?.name} PATLADI!
+          <div className="text-2xl sm:text-3xl font-black text-zinc-900 dark:text-white">
+            {state.explodedReason === 'cleared'
+              ? 'HERKES HAYATTA KALDI!'
+              : `${victim?.avatar ? `${victim.avatar} ` : ''}${victim?.name} PATLADI!`}
           </div>
           <p className="text-sm font-bold text-zinc-800 dark:text-zinc-200">
-            Gizli Mayın:{' '}
-            <span className="font-mono font-black text-rose-700 dark:text-rose-300">
-              {state.mine}
-            </span>{' '}
-            • Hayatta kalan herkese +100 puan!
+            {state.mode === 'grid' ? (
+              <>
+                Gizli Mayınlar:{' '}
+                <span className="font-mono font-black text-rose-700 dark:text-rose-300">
+                  {(state.mineCells || []).join(', ')}
+                </span>{' '}
+                — Hayatta kalanlara +100 puan!
+              </>
+            ) : (
+              <>
+                Gizli Mayın:{' '}
+                <span className="font-mono font-black text-rose-700 dark:text-rose-300">
+                  {state.mine}
+                </span>{' '}
+                — Hayatta kalan herkese +100 puan!
+              </>
+            )}
           </p>
         </div>
+
+        {/* MAYIN TARLASI TUR SONU İFŞASI */}
+        {state.mode === 'grid' && (
+          <div
+            className="grid gap-1 sm:gap-1.5"
+            style={{ gridTemplateColumns: `repeat(${state.gridCols}, minmax(0, 1fr))` }}
+          >
+            {Array.from({ length: state.maxRange }, (_, idx) => {
+              const cellNum = idx + 1;
+              const isBoomCell = state.explodedCell === cellNum;
+              const isMine = mineSet.has(cellNum);
+              const opened = openedCells[String(cellNum)];
+
+              if (isBoomCell) {
+                return (
+                  <div
+                    key={cellNum}
+                    className="min-w-0 aspect-square rounded-lg bg-rose-600 text-white flex flex-col items-center justify-center font-mono text-[10px] font-black"
+                  >
+                    <span>💥</span>
+                    <span>{cellNum}</span>
+                  </div>
+                );
+              }
+
+              if (isMine) {
+                return (
+                  <div
+                    key={cellNum}
+                    className="min-w-0 aspect-square rounded-lg bg-amber-500/25 border border-amber-500/60 text-amber-900 dark:text-amber-200 flex flex-col items-center justify-center font-mono text-[10px] font-black"
+                  >
+                    <span>💣</span>
+                    <span>{cellNum}</span>
+                  </div>
+                );
+              }
+
+              return (
+                <div
+                  key={cellNum}
+                  className={`min-w-0 aspect-square rounded-lg border flex items-center justify-center font-mono text-[10px] font-bold ${
+                    opened
+                      ? 'bg-emerald-500/15 border-emerald-500/40 text-emerald-800 dark:text-emerald-300'
+                      : 'bg-zinc-100/70 dark:bg-zinc-900/60 border-zinc-200 dark:border-zinc-800 text-zinc-400'
+                  }`}
+                >
+                  {cellNum}
+                </div>
+              );
+            })}
+          </div>
+        )}
 
         <div className="p-4 rounded-2xl bg-zinc-100 dark:bg-[#09090b]/70 border border-zinc-200 dark:border-zinc-800 space-y-2.5">
           <div className="text-[11px] font-extrabold uppercase tracking-wider text-zinc-600 dark:text-zinc-400">
@@ -766,7 +1262,15 @@ export function HotCold({
       {isHost ? (
         <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 pt-2">
           <button
-            onClick={() => handleStartGame(state.maxRange, state.totalRounds)}
+            onClick={() =>
+              handleStartGame(
+                state.mode,
+                state.maxRange,
+                state.totalRounds,
+                state.mineCount,
+                state.showHints
+              )
+            }
             className="py-3 px-4 rounded-full bg-emerald-500 hover:bg-emerald-400 text-zinc-950 font-display font-extrabold text-xs shadow-[0_4px_0_#065f46] bento-press transition cursor-pointer"
           >
             Tekrar Oyna

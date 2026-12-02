@@ -644,18 +644,20 @@ export default function App() {
   const activeGame = room?.status === 'PLAYING' ? getGameById(room.gameId) : undefined;
   const activeAmbient = getGameMeta(activeGame);
 
-  // Hem giriş ekranında hem oda ekranında çalışan sürüm bildirimi ve Yenilikler modalı
+// Hem giriş ekranında hem oda ekranında çalışan sürüm bildirimi ve Yenilikler modalı
   const updateOverlays = (
     <>
       {updateAvailable && (
-        <div className="fixed top-3 left-1/2 z-50 flex -translate-x-1/2 items-center gap-3 rounded-full border border-indigo-400/50 bg-zinc-900/95 px-4 py-2 text-xs sm:text-sm text-white shadow-xl backdrop-blur-md">
-          <span className="whitespace-nowrap font-semibold">Yeni Game Hub sürümü hazır!</span>
+        <div className="fixed top-3 inset-x-3 sm:inset-x-auto sm:left-1/2 sm:-translate-x-1/2 z-50 mx-auto max-w-md flex items-center justify-between gap-2.5 rounded-2xl sm:rounded-full border border-indigo-400/50 bg-zinc-900/95 px-3.5 sm:px-4 py-2 text-xs sm:text-sm text-white shadow-xl backdrop-blur-md">
+          <span className="min-w-0 font-semibold leading-snug">
+            Yeni Game Hub sürümü hazır!
+          </span>
           <button
             type="button"
             onClick={applyUpdate}
-            className="whitespace-nowrap rounded-full bg-indigo-500 px-3 py-1 text-xs font-bold text-white hover:bg-indigo-400 transition cursor-pointer"
+            className="shrink-0 whitespace-nowrap rounded-full bg-indigo-500 px-3 py-1.5 text-xs font-bold text-white hover:bg-indigo-400 transition cursor-pointer"
           >
-            Şimdi Güncelle
+            Güncelle
           </button>
         </div>
       )}
@@ -669,7 +671,7 @@ export default function App() {
       )}
     </>
   );
-
+  
   // --- 1. EKRAN: GİRİŞ (ODA KUR / KATIL + AVATAR SEÇİMİ) ---
   if (!room || !uid) {
     const hasPrefilledInvite = joinCode.trim().length === 4;

@@ -8,6 +8,19 @@ export interface ReleaseNote {
 
 export const RELEASES: ReleaseNote[] = [
   {
+    version: '1.6.0',
+    date: '02.12.2026',
+    title: 'Mayına Bastın: Mayın Tarlası Modu & Mobil İyileştirmeler',
+    highlights: [
+      'Mayına Bastın! oyununa yeni "Mayın Tarlası Modu" eklendi: Seçilen aralıkta (1–16’dan 1–64’e kadar) kapalı kutular açılır, oyuncular sırayla kutu seçer ve bombaya basan patlar.',
+      'Mayın Tarlası moduna gizli mayın sayısı seçimi (1, 2, 3, 5) ve komşu mayın sayısını gösteren ipucu (0-1-2) seçeneği eklendi.',
+      'Tur sonunda sahadaki tüm gizli mayınları gösteren harita ifşası eklendi.',
+    ],
+    fixes: [
+      'Mobil ekranlarda sayı tahmin formundaki "Gönder" butonunun ve üst güncelleme çubuğunun ekrandan taşma sorunu giderildi.',
+    ],
+  },
+  {
     version: '1.5.0',
     date: '02.12.2026',
     title: 'Özel Alan Adı & Sürüm Bildirimleri',
