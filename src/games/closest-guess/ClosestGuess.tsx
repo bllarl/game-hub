@@ -1,6 +1,12 @@
 import { useEffect, useRef, useState } from 'react';
 import { AnimatedScoreBadge, GamePodium, SmartAILoading } from '../../core/components/GameUI';
 import { generateGameContent } from '../../core/ai';
+import {
+  DIFFICULTY_OPTIONS,
+  getDifficultyMeta,
+  getDifficultyPrompt,
+  type DifficultyLevel,
+} from '../../core/difficulty';
 import { buildDiversityPrompt, saveAskedQuestions } from '../../core/questionHistory';
 import {
   buildMixedTopicInstruction,
@@ -26,6 +32,7 @@ interface PlayerGuess {
 interface ClosestGuessState {
   phase: 'setup' | 'loading' | 'question' | 'reveal' | 'finished';
   topic: string;
+  difficulty: DifficultyLevel;
   questions: NumericQuestion[];
   mainQuestionCount: number;
   roundEndIndex: number;
@@ -55,9 +62,9 @@ const POSITIVE_NUMERIC_RULES = `KRİTİK KURALLAR — KESİN DOĞRULUK, CEVAP G�
 5. Cevap ondalıklı olacaksa (ör. 5.89 km) soruyu tam sayı çıkacak birimle sor (ör. metre) ya da başka bir net tam sayı olgusu seç.
 6. "explanation" içindeki sayı ile "answer" alanı BİREBİR aynı olmalıdır.
 7. Tüm "answer" değerleri KESİNLİKLE 0 veya POZİTİF (answer >= 0) tam sayı olmalıdır; eksi sıcaklık, M.Ö. tarih veya derinlik için soruyu pozitif çerçevele:
-   * DOĞRU: "Plüton'un yüzey sıcaklığı sıfırın altında (eksi) kaç derecedir?" -> answer: 229, unit: "eksi °C"
-   * DOĞRU: "Büyük İskender M.Ö. kaç yılında doğmuştur?" -> answer: 356, unit: "M.Ö. yıl"
-   * DOĞRU: "Mariana Çukuru deniz seviyesinin kaç metre altındadır?" -> answer: 10984, unit: "metre derinlik"`;
+  - DOĞRU: "Plüton'un yüzey sıcaklığı sıfırın altında (eksi) kaç derecedir?" -> answer: 229, unit: "eksi °C"
+  - DOĞRU: "Büyük İskender M.Ö. kaç yılında doğmuştur?" -> answer: 356, unit: "M.Ö. yıl"
+  - DOĞRU: "Mariana Çukuru deniz seviyesinin kaç metre altındadır?" -> answer: 10984, unit: "metre derinlik"`;
 
 const NEGATIVE_FRAMING_REGEX =
   /(eksi|sıfırın altında|m\.ö\.?|milattan önce|deniz seviyesinin altında|derinliğ|su altında)/i;
@@ -65,6 +72,7 @@ const NEGATIVE_FRAMING_REGEX =
 const DEFAULT_STATE: ClosestGuessState = {
   phase: 'setup',
   topic: '',
+  difficulty: 'medium',
   questions: [],
   mainQuestionCount: 10,
   roundEndIndex: 10,
@@ -146,6 +154,7 @@ export function ClosestGuess({
 }: GameComponentProps) {
   const [topicMode, setTopicMode] = useState<'custom' | 'mixed'>('custom');
   const [topicInput, setTopicInput] = useState('');
+  const [difficulty, setDifficulty] = useState<DifficultyLevel>('medium');
   const [questionCount, setQuestionCount] = useState<number>(10);
   const [customCount, setCustomCount] = useState<string>('');
   const [guessInput, setGuessInput] = useState<string>('');
@@ -154,13 +163,14 @@ export function ClosestGuess({
 
   const rawState = room.gameState as Partial<ClosestGuessState> | undefined;
   const state: ClosestGuessState = rawState?.phase
-    ? (rawState as ClosestGuessState)
+    ? { ...DEFAULT_STATE, ...(rawState as ClosestGuessState) }
     : DEFAULT_STATE;
 
   const players = Object.values(room.players || {});
   const currentQuestion = state.questions?.[state.currentIndex];
   const myGuess = state.answers?.[uid];
   const isTieBreaker = (state.tiedPlayerIds?.length || 0) > 0;
+  const activeDifficultyMeta = getDifficultyMeta(state.difficulty);
 
   const eligiblePlayers = isTieBreaker
     ? players.filter((p) => state.tiedPlayerIds.includes(p.uid))
@@ -238,9 +248,13 @@ export function ClosestGuess({
     }
   }, [state.phase]);
 
-  async function handleStartGame(overrideTopic?: string) {
+  async function handleStartGame(
+    overrideTopic?: string,
+    overrideDifficulty?: DifficultyLevel
+  ) {
     const cleanTopic =
       overrideTopic ?? (topicMode === 'mixed' ? MIXED_TOPIC_LABEL : topicInput.trim());
+    const chosenDifficulty = overrideDifficulty ?? difficulty;
     const targetCount = customCount ? Math.min(30, Math.max(1, Number(customCount))) : questionCount;
     if (!cleanTopic || !isHost) return;
 
@@ -251,14 +265,17 @@ export function ClosestGuess({
       ...DEFAULT_STATE,
       phase: 'loading',
       topic: cleanTopic,
+      difficulty: chosenDifficulty,
       mainQuestionCount: targetCount,
       roundEndIndex: targetCount,
     });
 
     try {
+      const difficultyRules = getDifficultyPrompt('closest-guess', chosenDifficulty);
       const systemPrompt = `Sen eğlenceli bir Türkçe sayısal tahmin yarışması sunucususun.
 Tam ${totalToFetch} adet, cevabı KESİN BİR POZİTİF TAM SAYI olan ilginç sorular üret (ör. çıkış yılı, uzunluk, yükseklik, kişi sayısı, bölüm sayısı, rekor vb.).
 Sorunun içinde birimi açıkça belirt (ör. "kaç yılındadır?", "kaç metredir?").
+${difficultyRules}
 ${POSITIVE_NUMERIC_RULES}
 Sadece şu JSON formatında yanıt ver:
 {
@@ -309,6 +326,7 @@ Sadece şu JSON formatında yanıt ver:
       await updateGameState({
         phase: 'question',
         topic: cleanTopic,
+        difficulty: chosenDifficulty,
         questions: cleanQuestions,
         mainQuestionCount: actualMainCount,
         roundEndIndex: actualMainCount,
@@ -433,8 +451,13 @@ Sadece şu JSON formatında yanıt ver:
 
         try {
           const askedQuestions = state.questions.map((q) => q.question).join(' | ');
+          const difficultyRules = getDifficultyPrompt(
+            'closest-guess',
+            state.difficulty || 'medium'
+          );
           const systemPrompt = `Sen eğlenceli bir Türkçe sayısal tahmin yarışması sunucususun.
 Eşitlik bozulmadı! Tam 5 adet, öncekilerden tamamen farklı, cevabı KESİN BİR POZİTİF TAM SAYI olan uzatma sorusu üret.
+${difficultyRules}
 ${POSITIVE_NUMERIC_RULES}
 Sadece şu JSON formatında yanıt ver:
 {
@@ -536,6 +559,7 @@ Sadece şu JSON formatında yanıt ver:
 
   if (state.phase === 'setup') {
     const canStart = topicMode === 'mixed' || Boolean(topicInput.trim());
+    const selectedDiffMeta = getDifficultyMeta(difficulty);
 
     return (
       <div className="space-y-5 animate-fade-in-up">
@@ -611,6 +635,39 @@ Sadece şu JSON formatında yanıt ver:
               </div>
             )}
 
+            {/* ZORLUK SEVİYESİ SEÇİMİ */}
+            <div className="space-y-2">
+              <label className="block text-xs font-bold text-zinc-600 dark:text-zinc-400 uppercase tracking-wider">
+                Zorluk Seviyesi
+              </label>
+              <div className="grid grid-cols-3 gap-2.5">
+                {DIFFICULTY_OPTIONS.map((opt) => {
+                  const isSelected = difficulty === opt.id;
+                  return (
+                    <button
+                      key={opt.id}
+                      type="button"
+                      onClick={() => {
+                        setDifficulty(opt.id);
+                        sound.select();
+                      }}
+                      className={`py-2.5 px-3 rounded-full font-extrabold text-xs sm:text-sm border transition bento-press cursor-pointer flex items-center justify-center gap-1.5 ${
+                        isSelected
+                          ? 'bg-emerald-500 border-emerald-600 dark:border-emerald-400 text-zinc-950 shadow-[0_3px_0_#065f46]'
+                          : 'bg-zinc-100 dark:bg-[#27272a] border-zinc-300 dark:border-zinc-700 text-zinc-800 dark:text-zinc-300 hover:border-zinc-400'
+                      }`}
+                    >
+                      <span>{opt.icon}</span>
+                      <span>{opt.label}</span>
+                    </button>
+                  );
+                })}
+              </div>
+              <p className="text-[11px] font-medium text-zinc-600 dark:text-zinc-400 px-1">
+                {selectedDiffMeta.shortDesc}
+              </p>
+            </div>
+
             <div className="space-y-2">
               <label className="block text-xs font-bold text-zinc-600 dark:text-zinc-400 uppercase tracking-wider">
                 Soru Sayısı
@@ -679,8 +736,8 @@ Sadece şu JSON formatında yanıt ver:
           isTieBreaker
             ? 'Eşitlik bozulmadı! Uzatma soruları hazırlanıyor...'
             : isMixedTopic(state.topic)
-            ? 'Sürpriz sayısal sorular hazırlanıyor...'
-            : `"${state.topic}" soruları hazırlanıyor...`
+            ? `Sürpriz sayısal sorular (${activeDifficultyMeta.label}) hazırlanıyor...`
+            : `"${state.topic}" (${activeDifficultyMeta.label}) soruları hazırlanıyor...`
         }
         tips={
           isTieBreaker
@@ -732,10 +789,17 @@ Sadece şu JSON formatında yanıt ver:
         )}
 
         <div className="space-y-2.5">
-          <div className="flex justify-between items-center text-sm">
-            <span className="px-3 py-1 rounded-full bg-emerald-100 dark:bg-emerald-500/15 text-emerald-800 dark:text-emerald-300 font-bold text-xs truncate max-w-[55%]">
-              {state.topic}
-            </span>
+          <div className="flex flex-wrap justify-between items-center gap-2 text-sm">
+            <div className="flex items-center gap-1.5 min-w-0 max-w-full">
+              <span className="px-3 py-1 rounded-full bg-emerald-100 dark:bg-emerald-500/15 text-emerald-800 dark:text-emerald-300 font-bold text-xs truncate">
+                {state.topic}
+              </span>
+              <span
+                className={`shrink-0 px-2.5 py-1 rounded-full border font-bold text-[11px] ${activeDifficultyMeta.badgeClass}`}
+              >
+                {activeDifficultyMeta.icon} {activeDifficultyMeta.label}
+              </span>
+            </div>
             <div className="flex items-center gap-2.5">
               <span className="text-xs font-bold text-zinc-600 dark:text-zinc-400">
                 Soru {state.currentIndex + 1} / {state.roundEndIndex}
@@ -774,7 +838,7 @@ Sadece şu JSON formatında yanıt ver:
 
         {state.phase === 'question' && (
           <form onSubmit={handleSubmitGuess} className="space-y-3">
-            <div className="flex gap-2.5">
+            <div className="flex items-stretch gap-2 w-full">
               <input
                 type="number"
                 min={0}
@@ -790,15 +854,15 @@ Sadece şu JSON formatında yanıt ver:
                 disabled={!canIAnswer}
                 placeholder={
                   currentQuestion.unit
-                    ? `Tahminini yaz (${currentQuestion.unit})...`
-                    : 'Pozitif sayısal tahminini yaz...'
+                    ? `Tahmin (${currentQuestion.unit})...`
+                    : 'Pozitif sayısal tahmin...'
                 }
-                className="flex-1 p-4 rounded-2xl bg-zinc-100 dark:bg-[#27272a] border border-zinc-300 dark:border-zinc-700/80 text-zinc-900 dark:text-white text-lg font-mono font-extrabold placeholder-zinc-500 focus:outline-none focus:border-emerald-600 dark:focus:border-emerald-400 disabled:opacity-40"
+                className="min-w-0 flex-1 px-3.5 py-3.5 rounded-2xl bg-zinc-100 dark:bg-[#27272a] border border-zinc-300 dark:border-zinc-700/80 text-zinc-900 dark:text-white text-base sm:text-lg font-mono font-extrabold placeholder-zinc-500 focus:outline-none focus:border-emerald-600 dark:focus:border-emerald-400 disabled:opacity-40"
               />
               <button
                 type="submit"
                 disabled={!canIAnswer || guessInput.trim() === ''}
-                className="px-6 py-4 rounded-full bg-emerald-500 hover:bg-emerald-400 disabled:opacity-40 text-zinc-950 font-display font-extrabold shadow-[0_4px_0_#065f46] bento-press transition cursor-pointer"
+                className="shrink-0 px-4 sm:px-6 py-3.5 rounded-full bg-emerald-500 hover:bg-emerald-400 disabled:opacity-40 text-zinc-950 font-display font-extrabold text-sm shadow-[0_4px_0_#065f46] bento-press transition cursor-pointer"
               >
                 {myGuess ? 'Güncelle' : 'Gönder'}
               </button>
@@ -953,7 +1017,7 @@ Sadece şu JSON formatında yanıt ver:
   return (
     <div className="space-y-6">
       <GamePodium
-        subtitle={`Konu: ${state.topic}`}
+        subtitle={`Konu: ${state.topic} (${activeDifficultyMeta.label})`}
         players={players}
         scores={state.scores || {}}
         accent="emerald"
@@ -962,7 +1026,7 @@ Sadece şu JSON formatında yanıt ver:
       {isHost ? (
         <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 pt-2">
           <button
-            onClick={() => handleStartGame(state.topic)}
+            onClick={() => handleStartGame(state.topic, state.difficulty)}
             className="py-3 px-4 rounded-full bg-emerald-500 hover:bg-emerald-400 text-zinc-950 font-display font-extrabold text-xs shadow-[0_4px_0_#065f46] bento-press transition cursor-pointer"
           >
             {isMixedTopic(state.topic) ? 'Yeni Karışık Paket' : 'Aynı Konudan Devam'}

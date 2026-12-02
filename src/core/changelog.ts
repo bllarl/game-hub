@@ -8,6 +8,18 @@ export interface ReleaseNote {
 
 export const RELEASES: ReleaseNote[] = [
   {
+    version: '1.7.0',
+    date: '02.12.2026',
+    title: 'Yapay Zeka Oyunlarına Zorluk Seviyeleri',
+    highlights: [
+      'Konu Sende, Tam İsabet ve Gerçek mi, Blöf mü? oyunlarına Kolay, Orta ve Zor zorluk seçenekleri eklendi.',
+      'Her oyunun mantığına özel yapay zeka soru kalibrasyonu ve oyun içi zorluk rozeti eklendi.',
+    ],
+    fixes: [
+      'Tam İsabet oyununda mobil ekranlarda tahmin gönderme butonunun taşma sorunu giderildi.',
+    ],
+   },
+   {
     version: '1.6.0',
     date: '02.12.2026',
     title: 'Mayına Bastın: Mayın Tarlası Modu & Mobil İyileştirmeler',

@@ -1,6 +1,12 @@
 import { useEffect, useRef, useState } from 'react';
 import { AnimatedScoreBadge, GamePodium, SmartAILoading } from '../../core/components/GameUI';
 import { generateGameContent } from '../../core/ai';
+import {
+  DIFFICULTY_OPTIONS,
+  getDifficultyMeta,
+  getDifficultyPrompt,
+  type DifficultyLevel,
+} from '../../core/difficulty';
 import { buildDiversityPrompt, saveAskedQuestions } from '../../core/questionHistory';
 import {
   buildMixedTopicInstruction,
@@ -20,6 +26,7 @@ interface BluffItem {
 interface BluffState {
   phase: 'setup' | 'loading' | 'question' | 'reveal' | 'finished';
   topic: string;
+  difficulty: DifficultyLevel;
   items: BluffItem[];
   mainQuestionCount: number;
   roundEndIndex: number;
@@ -43,6 +50,7 @@ const LOADING_TIPS = [
 const DEFAULT_STATE: BluffState = {
   phase: 'setup',
   topic: '',
+  difficulty: 'medium',
   items: [],
   mainQuestionCount: 10,
   roundEndIndex: 10,
@@ -91,18 +99,22 @@ export function TrueOrBluff({
 }: GameComponentProps) {
   const [topicMode, setTopicMode] = useState<'custom' | 'mixed'>('custom');
   const [topicInput, setTopicInput] = useState('');
+  const [difficulty, setDifficulty] = useState<DifficultyLevel>('medium');
   const [questionCount, setQuestionCount] = useState<number>(10);
   const [customCount, setCustomCount] = useState<string>('');
   const [muted, setMutedState] = useState<boolean>(getMuted());
   const [timeLeft, setTimeLeft] = useState<number>(QUESTION_DURATION);
 
   const rawState = room.gameState as Partial<BluffState> | undefined;
-  const state: BluffState = rawState?.phase ? (rawState as BluffState) : DEFAULT_STATE;
+  const state: BluffState = rawState?.phase
+    ? { ...DEFAULT_STATE, ...(rawState as BluffState) }
+    : DEFAULT_STATE;
 
   const players = Object.values(room.players || {});
   const currentItem = state.items?.[state.currentIndex];
   const myAnswer = state.answers?.[uid];
   const isTieBreaker = (state.tiedPlayerIds?.length || 0) > 0;
+  const activeDifficultyMeta = getDifficultyMeta(state.difficulty);
 
   const eligiblePlayers = isTieBreaker
     ? players.filter((p) => state.tiedPlayerIds.includes(p.uid))
@@ -178,9 +190,13 @@ export function TrueOrBluff({
     }
   }, [state.phase]);
 
-  async function handleStartGame(overrideTopic?: string) {
+  async function handleStartGame(
+    overrideTopic?: string,
+    overrideDifficulty?: DifficultyLevel
+  ) {
     const cleanTopic =
       overrideTopic ?? (topicMode === 'mixed' ? MIXED_TOPIC_LABEL : topicInput.trim());
+    const chosenDifficulty = overrideDifficulty ?? difficulty;
     const targetCount = customCount ? Math.min(30, Math.max(1, Number(customCount))) : questionCount;
     if (!cleanTopic || !isHost) return;
 
@@ -191,14 +207,17 @@ export function TrueOrBluff({
       ...DEFAULT_STATE,
       phase: 'loading',
       topic: cleanTopic,
+      difficulty: chosenDifficulty,
       mainQuestionCount: targetCount,
       roundEndIndex: targetCount,
     });
 
     try {
+      const difficultyRules = getDifficultyPrompt('true-or-bluff', chosenDifficulty);
       const systemPrompt = `Sen eğlenceli bir "Gerçek mi, Blöf mü?" yarışması sunucususun.
 Tam ${totalToFetch} adet şaşırtıcı ifade üret.
 Yarısı kulağa inanılmaz gelse de GERÇEK (isTrue: true), yarısı ise çok inandırıcı ama tamamen UYDURMA/BLÖF (isTrue: false) olsun ve rastgele sıralansın.
+${difficultyRules}
 Sadece şu JSON formatında yanıt ver:
 {
   "items": [
@@ -243,6 +262,7 @@ Sadece şu JSON formatında yanıt ver:
       await updateGameState({
         phase: 'question',
         topic: cleanTopic,
+        difficulty: chosenDifficulty,
         items: preparedItems,
         mainQuestionCount: actualMainCount,
         roundEndIndex: actualMainCount,
@@ -327,8 +347,13 @@ Sadece şu JSON formatında yanıt ver:
 
         try {
           const asked = state.items.map((i) => i.statement).join(' | ');
+          const difficultyRules = getDifficultyPrompt(
+            'true-or-bluff',
+            state.difficulty || 'medium'
+          );
           const systemPrompt = `Sen eğlenceli bir "Gerçek mi, Blöf mü?" yarışması sunucususun.
 Eşitlik bozulmadı! Tam 3 adet, öncekilerden tamamen farklı, çok zorlayıcı ifade üret (karışık olarak gerçek ve blöf olsun).
+${difficultyRules}
 Sadece şu JSON formatında yanıt ver:
 {
   "items": [
@@ -425,6 +450,7 @@ Sadece şu JSON formatında yanıt ver:
 
   if (state.phase === 'setup') {
     const canStart = topicMode === 'mixed' || Boolean(topicInput.trim());
+    const selectedDiffMeta = getDifficultyMeta(difficulty);
 
     return (
       <div className="space-y-5 animate-fade-in-up">
@@ -502,6 +528,39 @@ Sadece şu JSON formatında yanıt ver:
               </div>
             )}
 
+            {/* ZORLUK SEVİYESİ SEÇİMİ */}
+            <div className="space-y-2">
+              <label className="block text-xs font-bold text-zinc-600 dark:text-zinc-400 uppercase tracking-wider">
+                Zorluk Seviyesi
+              </label>
+              <div className="grid grid-cols-3 gap-2.5">
+                {DIFFICULTY_OPTIONS.map((opt) => {
+                  const isSelected = difficulty === opt.id;
+                  return (
+                    <button
+                      key={opt.id}
+                      type="button"
+                      onClick={() => {
+                        setDifficulty(opt.id);
+                        sound.select();
+                      }}
+                      className={`py-2.5 px-3 rounded-full font-extrabold text-xs sm:text-sm border transition bento-press cursor-pointer flex items-center justify-center gap-1.5 ${
+                        isSelected
+                          ? 'bg-amber-500 border-amber-600 dark:border-amber-400 text-zinc-950 shadow-[0_3px_0_#9a3412]'
+                          : 'bg-zinc-100 dark:bg-[#27272a] border-zinc-300 dark:border-zinc-700 text-zinc-800 dark:text-zinc-300 hover:border-zinc-400'
+                      }`}
+                    >
+                      <span>{opt.icon}</span>
+                      <span>{opt.label}</span>
+                    </button>
+                  );
+                })}
+              </div>
+              <p className="text-[11px] font-medium text-zinc-600 dark:text-zinc-400 px-1">
+                {selectedDiffMeta.shortDesc}
+              </p>
+            </div>
+
             <div className="space-y-2">
               <label className="block text-xs font-bold text-zinc-600 dark:text-zinc-400 uppercase tracking-wider">
                 Tur Sayısı
@@ -570,8 +629,8 @@ Sadece şu JSON formatında yanıt ver:
           isTieBreaker
             ? 'Eşitlik bozulmadı! Uzatma turları hazırlanıyor...'
             : isMixedTopic(state.topic)
-            ? 'Gerçekler ve blöfler harmanlanıyor...'
-            : `"${state.topic}" için blöfler hazırlanıyor...`
+            ? `Gerçekler ve blöfler (${activeDifficultyMeta.label}) harmanlanıyor...`
+            : `"${state.topic}" (${activeDifficultyMeta.label}) için blöfler hazırlanıyor...`
         }
         tips={
           isTieBreaker
@@ -607,10 +666,17 @@ Sadece şu JSON formatında yanıt ver:
         )}
 
         <div className="space-y-2.5">
-          <div className="flex justify-between items-center text-sm">
-            <span className="px-3 py-1 rounded-full bg-amber-100 dark:bg-amber-500/15 text-amber-900 dark:text-amber-300 font-bold text-xs truncate max-w-[55%]">
-              {state.topic}
-            </span>
+          <div className="flex flex-wrap justify-between items-center gap-2 text-sm">
+            <div className="flex items-center gap-1.5 min-w-0 max-w-full">
+              <span className="px-3 py-1 rounded-full bg-amber-100 dark:bg-amber-500/15 text-amber-900 dark:text-amber-300 font-bold text-xs truncate">
+                {state.topic}
+              </span>
+              <span
+                className={`shrink-0 px-2.5 py-1 rounded-full border font-bold text-[11px] ${activeDifficultyMeta.badgeClass}`}
+              >
+                {activeDifficultyMeta.icon} {activeDifficultyMeta.label}
+              </span>
+            </div>
             <div className="flex items-center gap-2.5">
               <span className="text-xs font-bold text-zinc-600 dark:text-zinc-400">
                 Tur {state.currentIndex + 1} / {state.roundEndIndex}
@@ -778,7 +844,7 @@ Sadece şu JSON formatında yanıt ver:
   return (
     <div className="space-y-6">
       <GamePodium
-        subtitle={`Konu: ${state.topic}`}
+        subtitle={`Konu: ${state.topic} (${activeDifficultyMeta.label})`}
         players={players}
         scores={state.scores || {}}
         accent="amber"
@@ -787,7 +853,7 @@ Sadece şu JSON formatında yanıt ver:
       {isHost ? (
         <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 pt-2">
           <button
-            onClick={() => handleStartGame(state.topic)}
+            onClick={() => handleStartGame(state.topic, state.difficulty)}
             className="py-3 px-4 rounded-full bg-emerald-500 hover:bg-emerald-400 text-zinc-950 font-display font-extrabold text-xs shadow-[0_4px_0_#065f46] bento-press transition cursor-pointer"
           >
             {isMixedTopic(state.topic) ? 'Yeni Karışık Paket' : 'Aynı Konudan Devam'}
