@@ -1,10 +1,55 @@
 import { RELEASES } from '../changelog';
-import type { NotifPermission } from '../useAppUpdate';
+import { sound } from '../sound';
+import { usePWAInstall, type BrowserPlatform } from '../usePWAInstall';
+import type { NotifPermissionState } from '../useAppUpdate';
 
 interface WhatsNewModalProps {
   onClose: () => void;
-  notifPermission: NotifPermission;
-  onRequestNotifications: () => void;
+  notifPermission: NotifPermissionState;
+  onRequestNotifications: () => Promise<void> | void;
+}
+
+function getManualInstallInstructions(platform: BrowserPlatform): {
+  title: string;
+  steps: string[];
+} {
+  if (platform === 'in-app') {
+    return {
+      title: 'Önce Ana Tarayıcıda Aç',
+      steps: [
+        'Sağ üst veya sağ alttaki üç nokta (⋮ / ⋯) menüsüne dokun.',
+        '"Tarayıcıda Aç" (Chrome veya Safari) seçeneğine bas, ardından Ana Ekrana Ekle.',
+      ],
+    };
+  }
+
+  if (platform === 'ios') {
+    return {
+      title: 'iPhone / iPad Ana Ekrana Ekleme',
+      steps: [
+        'Alt çubuktaki Paylaş (📤) simgesine dokun.',
+        'Listeyi aşağı kaydırıp "Ana Ekrana Ekle" seçeneğine bas.',
+      ],
+    };
+  }
+
+  if (platform === 'mi-browser') {
+    return {
+      title: 'Mi Tarayıcı Ana Ekrana Ekleme',
+      steps: [
+        'Sağ alttaki üç çizgi (≡) menüsüne dokun.',
+        '"Ana ekrana ekle" veya "Kısayol ekle" seçeneğine bas.',
+      ],
+    };
+  }
+
+  return {
+    title: 'Tarayıcıdan Ana Ekrana Ekleme',
+    steps: [
+      'Tarayıcının sağ üst veya sağ alt menüsünü (⋮ / ≡) aç.',
+      '"Ana ekrana ekle" veya "Uygulamayı yükle" seçeneğine dokun.',
+    ],
+  };
 }
 
 export function WhatsNewModal({
@@ -12,98 +57,173 @@ export function WhatsNewModal({
   notifPermission,
   onRequestNotifications,
 }: WhatsNewModalProps) {
+  const {
+    platform,
+    isStandalone,
+    canNativePrompt,
+    showManualGuide,
+    triggerInstall,
+  } = usePWAInstall();
+
+  const manualGuide = getManualInstallInstructions(platform);
+
   return (
-    <div
-      className="fixed inset-0 z-50 flex items-center justify-center bg-black/70 p-4 backdrop-blur-sm"
-      onClick={onClose}
-    >
-      <div
-        className="flex max-h-[85vh] w-full max-w-lg flex-col overflow-hidden rounded-2xl border border-white/10 bg-slate-900 text-slate-100 shadow-2xl"
-        onClick={(e) => e.stopPropagation()}
-      >
-        <div className="flex items-center justify-between border-b border-white/10 px-5 py-4">
+    <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/65 backdrop-blur-sm animate-fade-in-up">
+      <div className="w-full max-w-lg max-h-[88vh] flex flex-col rounded-3xl bg-white dark:bg-[#16161d] border border-zinc-200 dark:border-zinc-800 shadow-2xl overflow-hidden">
+        {/* Üst Başlık */}
+        <div className="flex items-start justify-between gap-3 p-5 sm:p-6 border-b border-zinc-200 dark:border-zinc-800">
           <div>
-            <h2 className="text-lg font-bold tracking-tight">Neler Yeni?</h2>
-            <p className="text-xs text-slate-400">Game Hub sürüm geçmişi ve güncelleme notları</p>
+            <h2 className="text-xl sm:text-2xl font-black text-zinc-900 dark:text-white">
+              Neler Yeni?
+            </h2>
+            <p className="text-xs font-medium text-zinc-600 dark:text-zinc-400 mt-0.5">
+              Game Hub sürüm geçmişi ve uygulama ayarları
+            </p>
           </div>
           <button
             type="button"
-            onClick={onClose}
-            className="rounded-lg px-2.5 py-1 text-sm text-slate-400 transition hover:bg-white/10 hover:text-white"
+            onClick={() => {
+              sound.select();
+              onClose();
+            }}
             aria-label="Kapat"
+            className="w-8 h-8 rounded-full bg-zinc-100 dark:bg-zinc-800 hover:bg-zinc-200 dark:hover:bg-zinc-700 text-zinc-600 dark:text-zinc-300 font-bold flex items-center justify-center transition cursor-pointer shrink-0"
           >
             ✕
           </button>
         </div>
 
-        <div className="flex-1 space-y-5 overflow-y-auto px-5 py-4">
-          {RELEASES.map((release, idx) => {
-            const isLatest = idx === 0;
-            return (
-              <section
-                key={release.version}
-                className={`rounded-xl border p-4 ${
-                  isLatest
-                    ? 'border-indigo-500/40 bg-indigo-500/10'
-                    : 'border-white/10 bg-white/[0.03]'
-                }`}
+        {/* Uygulama Kurulum & Bildirim Merkezi */}
+        <div className="px-5 sm:px-6 pt-4 space-y-2.5">
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+            {/* ANA EKRANA EKLE BUTONU */}
+            {isStandalone ? (
+              <div className="px-3.5 py-2.5 rounded-2xl bg-emerald-500/12 border border-emerald-500/35 text-emerald-800 dark:text-emerald-300 text-xs font-extrabold flex items-center justify-center gap-1.5">
+                <span>📲</span>
+                <span>Uygulama Yüklü ✓</span>
+              </div>
+            ) : (
+              <button
+                type="button"
+                onClick={() => {
+                  sound.select();
+                  void triggerInstall();
+                }}
+                className="px-3.5 py-2.5 rounded-2xl bg-indigo-500/15 hover:bg-indigo-500/25 border border-indigo-400/45 text-indigo-800 dark:text-indigo-200 text-xs font-extrabold flex items-center justify-center gap-1.5 transition cursor-pointer"
               >
-                <div className="mb-2 flex flex-wrap items-center gap-2">
-                  <span className="rounded-md bg-white/10 px-2 py-0.5 font-mono text-xs font-semibold text-white">
-                    v{release.version}
+                <span>📲</span>
+                <span>
+                  {canNativePrompt ? 'Ana Ekrana Ekle' : 'Ana Ekrana Ekle (Nasıl?)'}
+                </span>
+              </button>
+            )}
+
+            {/* BİLDİRİM BUTONU / DURUMU */}
+            {notifPermission === 'granted' ? (
+              <div className="px-3.5 py-2.5 rounded-2xl bg-emerald-500/12 border border-emerald-500/35 text-emerald-800 dark:text-emerald-300 text-xs font-extrabold flex items-center justify-center gap-1.5">
+                <span>🔔</span>
+                <span>Bildirimler Açık ✓</span>
+              </div>
+            ) : notifPermission === 'default' ? (
+              <button
+                type="button"
+                onClick={() => {
+                  sound.select();
+                  void onRequestNotifications();
+                }}
+                className="px-3.5 py-2.5 rounded-2xl bg-amber-500/15 hover:bg-amber-500/25 border border-amber-400/45 text-amber-900 dark:text-amber-200 text-xs font-extrabold flex items-center justify-center gap-1.5 transition cursor-pointer"
+              >
+                <span>🔔</span>
+                <span>Bildirimleri Etkinleştir</span>
+              </button>
+            ) : notifPermission === 'denied' ? (
+              <div className="px-3.5 py-2.5 rounded-2xl bg-rose-500/12 border border-rose-400/40 text-rose-800 dark:text-rose-300 text-xs font-bold flex items-center justify-center gap-1.5 text-center">
+                <span>🔕</span>
+                <span>Bildirim Engelli (Site Ayarından Aç)</span>
+              </div>
+            ) : (
+              <div className="px-3.5 py-2.5 rounded-2xl bg-zinc-100 dark:bg-zinc-800/90 border border-zinc-300 dark:border-zinc-700 text-zinc-700 dark:text-zinc-300 text-xs font-bold flex items-center justify-center gap-1.5 text-center">
+                <span>ℹ️</span>
+                <span>
+                  {platform === 'ios'
+                    ? 'Bildirim için önce Ana Ekrana Ekle'
+                    : 'Bu tarayıcı bildirimi desteklemiyor'}
+                </span>
+              </div>
+            )}
+          </div>
+
+          {/* MANUEL KURULUM REHBERİ (İptal edildiyse veya tarayıcı desteklemiyorsa açılır) */}
+          {!isStandalone && showManualGuide && (
+            <div className="p-3.5 rounded-2xl bg-indigo-50 dark:bg-indigo-950/40 border border-indigo-300/70 dark:border-indigo-500/35 space-y-1.5 animate-fade-in-up">
+              <div className="text-xs font-black text-indigo-900 dark:text-indigo-200">
+                📲 {manualGuide.title}
+              </div>
+              <ol className="list-decimal list-inside space-y-1 text-[11px] font-medium text-zinc-700 dark:text-zinc-300">
+                {manualGuide.steps.map((step, i) => (
+                  <li key={i}>{step}</li>
+                ))}
+              </ol>
+            </div>
+          )}
+        </div>
+
+        {/* Sürüm Listesi */}
+        <div className="p-5 sm:p-6 overflow-y-auto space-y-4">
+          {RELEASES.map((rel, index) => (
+            <div
+              key={rel.version}
+              className={`p-4 rounded-2xl border space-y-2.5 ${
+                index === 0
+                  ? 'bg-indigo-50/70 dark:bg-indigo-950/30 border-indigo-300/70 dark:border-indigo-500/35'
+                  : 'bg-zinc-50 dark:bg-[#1e1e26] border-zinc-200 dark:border-zinc-800'
+              }`}
+            >
+              <div className="flex items-center justify-between gap-2">
+                <div className="flex items-center gap-2">
+                  <span className="font-mono font-black text-sm text-indigo-700 dark:text-indigo-300">
+                    v{rel.version}
                   </span>
-                  {isLatest && (
-                    <span className="rounded-md bg-indigo-500 px-2 py-0.5 text-[11px] font-bold text-white">
+                  {index === 0 && (
+                    <span className="px-2 py-0.5 rounded-md bg-indigo-600 text-white text-[10px] font-extrabold tracking-wider">
                       YENİ
                     </span>
                   )}
-                  <span className="ml-auto text-xs text-slate-400">{release.date}</span>
                 </div>
+                <span className="text-xs font-mono text-zinc-500 dark:text-zinc-400">
+                  {rel.date}
+                </span>
+              </div>
 
-                <h3 className="mb-2 text-sm font-semibold text-white">{release.title}</h3>
+              <h3 className="text-sm sm:text-base font-extrabold text-zinc-900 dark:text-white">
+                {rel.title}
+              </h3>
 
-                <ul className="list-disc space-y-1.5 pl-4 text-sm text-slate-300">
-                  {release.highlights.map((item, i) => (
-                    <li key={i}>{item}</li>
-                  ))}
-                </ul>
-
-                {release.fixes && release.fixes.length > 0 && (
-                  <div className="mt-3 border-t border-white/10 pt-2.5">
-                    <p className="mb-1 text-xs font-semibold uppercase tracking-wider text-emerald-400">
-                      Düzeltmeler
-                    </p>
-                    <ul className="list-disc space-y-1 pl-4 text-xs text-slate-300">
-                      {release.fixes.map((fix, i) => (
-                        <li key={i}>{fix}</li>
-                      ))}
-                    </ul>
-                  </div>
-                )}
-              </section>
-            );
-          })}
+              <ul className="space-y-1.5 text-xs text-zinc-700 dark:text-zinc-300 list-disc list-inside">
+                {rel.highlights.map((item, i) => (
+                  <li key={i} className="leading-relaxed">
+                    {item}
+                  </li>
+                ))}
+                {rel.fixes?.map((fix, i) => (
+                  <li key={`fix-${i}`} className="leading-relaxed text-zinc-600 dark:text-zinc-400">
+                    {fix}
+                  </li>
+                ))}
+              </ul>
+            </div>
+          ))}
         </div>
 
-        <div className="flex flex-wrap items-center justify-between gap-2 border-t border-white/10 bg-slate-950/60 px-5 py-3.5">
-          {notifPermission === 'default' ? (
-            <button
-              type="button"
-              onClick={onRequestNotifications}
-              className="rounded-lg border border-indigo-400/40 bg-indigo-500/15 px-3 py-2 text-xs font-medium text-indigo-200 transition hover:bg-indigo-500/25"
-            >
-              Yeni sürüm bildirimlerini aç
-            </button>
-          ) : notifPermission === 'granted' ? (
-            <span className="text-xs text-emerald-400">Sürüm bildirimleri aktif</span>
-          ) : (
-            <span className="text-xs text-slate-500" />
-          )}
-
+        {/* Alt Kapat Butonu */}
+        <div className="p-4 sm:px-6 border-t border-zinc-200 dark:border-zinc-800 flex justify-end">
           <button
             type="button"
-            onClick={onClose}
-            className="rounded-lg bg-indigo-600 px-4 py-2 text-sm font-semibold text-white transition hover:bg-indigo-500"
+            onClick={() => {
+              sound.select();
+              onClose();
+            }}
+            className="w-full sm:w-auto px-6 py-3 rounded-2xl bg-indigo-600 hover:bg-indigo-500 text-white font-display font-extrabold text-sm shadow-[0_4px_0_#312e81] bento-press transition cursor-pointer"
           >
             Harika, Devam Et
           </button>

@@ -8,6 +8,20 @@ export interface ReleaseNote {
 
 export const RELEASES: ReleaseNote[] = [
 {
+    version: '1.8.3',
+    date: '02.12.2026',
+    title: 'İsim Şehir İtiraz Oylaması, Blöf Rozetleri & PWA İyileştirmeleri',
+    highlights: [
+      'İsim Şehir tur sonuçlarına AI hakem kararlarına karşı çoğunluk oylamasıyla sonuç ve puan değiştiren canlı "İtiraz" sistemi eklendi.',
+      'Gerçek mi, Blöf mü? oyununda her tur sonunda oyuncuların Gerçek veya Blöf seçimi ve doğruluğu rozetlerle görünür hale getirildi.',
+      'Neler Yeni? penceresine tüm mobil tarayıcılara uyumlu adım adım "Ana Ekrana Ekle" rehberi eklendi.',
+    ],
+    fixes: [
+      'İsim Şehir AI hakeminin büyük/küçük harf duyarlılığı ve Ünlü kategorisi tanıma hassasiyeti düzeltildi.',
+      'Farklı mobil tarayıcılarda bildirim izni isteme ve durum gösterimi kararlı hale getirildi.',
+    ],
+},
+{
     version: '1.8.2',
     date: '02.12.2026',
     title: 'İsim Şehir İtiraz Oylaması & Blöf Cevap Rozetleri',

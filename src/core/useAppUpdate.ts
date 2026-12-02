@@ -1,11 +1,11 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useState } from 'react';
 import { CURRENT_VERSION } from './changelog';
 
-const LAST_SEEN_KEY = 'gamehub_last_seen_version';
+export type NotifPermissionState = NotificationPermission | 'unsupported';
 
-export type NotifPermission = NotificationPermission | 'unsupported';
+const STORAGE_VERSION_KEY = 'gamehub_seen_version';
 
-function getNotificationPermission(): NotifPermission {
+function getInitialNotifPermission(): NotifPermissionState {
   if (typeof window === 'undefined' || !('Notification' in window)) {
     return 'unsupported';
   }
@@ -13,49 +13,52 @@ function getNotificationPermission(): NotifPermission {
 }
 
 export function useAppUpdate() {
-  const [showWhatsNew, setShowWhatsNew] = useState(false);
-  const [updateAvailable, setUpdateAvailable] = useState(false);
-  const [notifPermission, setNotifPermission] = useState<NotifPermission>(
-    getNotificationPermission
+  const [showWhatsNew, setShowWhatsNew] = useState<boolean>(() => {
+    try {
+      return localStorage.getItem(STORAGE_VERSION_KEY) !== CURRENT_VERSION;
+    } catch {
+      return false;
+    }
+  });
+
+  const [updateAvailable, setUpdateAvailable] = useState<boolean>(false);
+  const [waitingWorker, setWaitingWorker] = useState<ServiceWorker | null>(null);
+  const [notifPermission, setNotifPermission] = useState<NotifPermissionState>(() =>
+    getInitialNotifPermission()
   );
 
-  const waitingWorkerRef = useRef<ServiceWorker | null>(null);
-  const registrationRef = useRef<ServiceWorkerRegistration | null>(null);
-
   useEffect(() => {
-    try {
-      const lastSeen = localStorage.getItem(LAST_SEEN_KEY);
-      if (lastSeen !== CURRENT_VERSION) {
-        setShowWhatsNew(true);
-      }
-    } catch {
-      // localStorage erişilemezse geç
-    }
-  }, []);
+    if (!('serviceWorker' in navigator)) return;
 
-  const notifyNewVersion = useCallback(async () => {
-    if (getNotificationPermission() !== 'granted') return;
+    let cancelled = false;
 
-    const title = 'Game Hub güncellendi!';
-    const options: NotificationOptions = {
-      body: 'Yeni sürüm hazır. Güncellemek ve yenilikleri görmek için tıkla.',
-      icon: '/icon-192.png',
-      tag: 'gamehub-version-update',
-    };
+    navigator.serviceWorker
+      .getRegistration()
+      .then((reg) => {
+        if (!reg || cancelled) return;
 
-    try {
-      if (registrationRef.current) {
-        await registrationRef.current.showNotification(title, options);
-      } else {
-        new Notification(title, options);
-      }
-    } catch (err) {
-      console.warn('Notification display skipped:', err);
-    }
-  }, []);
+        if (reg.waiting) {
+          setWaitingWorker(reg.waiting);
+          setUpdateAvailable(true);
+        }
 
-  useEffect(() => {
-    if (!import.meta.env.PROD || !('serviceWorker' in navigator)) return;
+        reg.addEventListener('updatefound', () => {
+          const newWorker = reg.installing;
+          if (!newWorker) return;
+
+          newWorker.addEventListener('statechange', () => {
+            if (
+              newWorker.state === 'installed' &&
+              navigator.serviceWorker.controller &&
+              !cancelled
+            ) {
+              setWaitingWorker(newWorker);
+              setUpdateAvailable(true);
+            }
+          });
+        });
+      })
+      .catch(() => {});
 
     let refreshing = false;
     const onControllerChange = () => {
@@ -65,75 +68,53 @@ export function useAppUpdate() {
     };
 
     navigator.serviceWorker.addEventListener('controllerchange', onControllerChange);
-
-    let intervalId: number | undefined;
-
-    navigator.serviceWorker
-      .register('/sw.js')
-      .then((reg) => {
-        registrationRef.current = reg;
-
-        if (reg.waiting) {
-          waitingWorkerRef.current = reg.waiting;
-          setUpdateAvailable(true);
-        }
-
-        reg.addEventListener('updatefound', () => {
-          const newWorker = reg.installing;
-          if (!newWorker) return;
-
-          newWorker.addEventListener('statechange', () => {
-            if (newWorker.state === 'installed' && navigator.serviceWorker.controller) {
-              waitingWorkerRef.current = newWorker;
-              setUpdateAvailable(true);
-              void notifyNewVersion();
-            }
-          });
-        });
-
-        intervalId = window.setInterval(() => {
-          reg.update().catch(() => {});
-        }, 15 * 60 * 1000);
-      })
-      .catch((err) => {
-        console.warn('Service Worker registration failed:', err);
-      });
-
     return () => {
+      cancelled = true;
       navigator.serviceWorker.removeEventListener('controllerchange', onControllerChange);
-      if (intervalId) window.clearInterval(intervalId);
     };
-  }, [notifyNewVersion]);
-
-  const dismissWhatsNew = useCallback(() => {
-    setShowWhatsNew(false);
-    try {
-      localStorage.setItem(LAST_SEEN_KEY, CURRENT_VERSION);
-    } catch {
-      // ignore
-    }
   }, []);
 
   const openWhatsNew = useCallback(() => {
     setShowWhatsNew(true);
   }, []);
 
-  const applyUpdate = useCallback(() => {
-    const waiting = waitingWorkerRef.current;
-    if (waiting) {
-      waiting.postMessage({ type: 'SKIP_WAITING' });
-    } else {
-      window.location.reload();
+  const dismissWhatsNew = useCallback(() => {
+    setShowWhatsNew(false);
+    try {
+      localStorage.setItem(STORAGE_VERSION_KEY, CURRENT_VERSION);
+    } catch {
+      // ignore
     }
   }, []);
 
+  const applyUpdate = useCallback(() => {
+    if (waitingWorker) {
+      waitingWorker.postMessage({ type: 'SKIP_WAITING' });
+    } else {
+      window.location.reload();
+    }
+  }, [waitingWorker]);
+
   const requestNotificationPermission = useCallback(async () => {
-    if (!('Notification' in window)) return;
+    if (typeof window === 'undefined' || !('Notification' in window)) {
+      setNotifPermission('unsupported');
+      return;
+    }
+
     try {
       const result = await Notification.requestPermission();
       setNotifPermission(result);
+
+      if (result === 'granted') {
+        const reg = await navigator.serviceWorker?.getRegistration();
+        if (reg && 'showNotification' in reg) {
+          await reg.showNotification('🎮 Game Hub', {
+            body: 'Bildirimler etkinleştirildi! Yeni sürümlerden anında haberdar olacaksın.',
+          });
+        }
+      }
     } catch {
-      // ignore
+      setNotifPermission(getInitialNotifPermission());
     }
   }, []);
 
