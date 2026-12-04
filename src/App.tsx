@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { sound } from './core/sound';
 import { applyTheme, getInitialTheme, type ThemeMode } from './core/theme';
-import type { GamePlugin, ReactionEvent } from './core/types';
+import type { GamePlugin, Player, ReactionEvent } from './core/types';
 import { getRoomCodeFromUrl, useRoom } from './core/useRoom';
 import { GAME_REGISTRY, getGameById } from './games/registry';
 import { useAppUpdate } from './core/useAppUpdate';
@@ -25,6 +25,52 @@ const CONFETTI_COLORS = [
 const STORAGE_NAME_KEY = 'gamehub_player_name';
 const STORAGE_AVATAR_KEY = 'gamehub_player_avatar';
 const PLAYER_STALE_MS = 16000;
+
+function getPlayerPrestige(player: Player): {
+  tier: 'champion' | 'streak' | 'none';
+  crownIcon: string | null;
+  avatarFrame: string;
+  pillAccent: string;
+  title: string;
+} {
+  const trophies = player.trophies || 0;
+  const streak = player.winStreak || 0;
+
+  if (trophies >= 3 || streak >= 3) {
+    return {
+      tier: 'champion',
+      crownIcon: '👑',
+      avatarFrame:
+        'border-amber-400 ring-2 ring-amber-400/85 bg-gradient-to-br from-amber-100 via-yellow-50 to-amber-200 dark:from-amber-500/35 dark:via-yellow-500/20 dark:to-orange-500/30 shadow-[0_0_14px_rgba(245,158,11,0.55)]',
+      pillAccent:
+        'border-amber-400/75 bg-gradient-to-r from-amber-500/12 via-yellow-500/10 to-orange-500/12 shadow-[0_0_20px_-10px_rgba(245,158,11,0.5)]',
+      title:
+        streak >= 3
+          ? `🔥 ${streak} Maçlık Yenilmezlik Serisi & Altın Taç!`
+          : `👑 ${trophies} Kupa ile Oda Şampiyonu!`,
+    };
+  }
+
+  if (streak >= 2) {
+    return {
+      tier: 'streak',
+      crownIcon: '🔥',
+      avatarFrame:
+        'border-orange-400 ring-2 ring-orange-500/75 bg-gradient-to-br from-orange-100 to-amber-100 dark:from-orange-500/30 dark:to-amber-500/20 shadow-[0_0_12px_rgba(249,115,22,0.5)]',
+      pillAccent:
+        'border-orange-400/70 bg-orange-500/10 shadow-[0_0_18px_-10px_rgba(249,115,22,0.45)]',
+      title: `🔥 ${streak} Oyun Üst Üste Galibiyet Serisi!`,
+    };
+  }
+
+  return {
+    tier: 'none',
+    crownIcon: null,
+    avatarFrame: '',
+    pillAccent: '',
+    title: '',
+  };
+}
 
 function ReactionGlyph({
   emoji,
@@ -591,7 +637,7 @@ export default function App() {
     });
   }, [room?.roomCode, room?.reactions, uid]);
 
-  // --- OYUN SONU KONFETİSİ + OTOMATİK KUPA (🏆) ÖDÜLLENDİRME ---
+  // --- OYUN SONU KONFETİSİ + OTOMATİK KUPA (🏆) & SERİ ÖDÜLLENDİRME ---
   const gs = (room?.gameState || {}) as {
     phase?: string;
     briefingPassed?: boolean;
@@ -865,7 +911,9 @@ export default function App() {
   const isSpectator = Boolean(room.spectators?.[uid] && !room.players?.[uid]);
 
   const sortedLobbyPlayers = [...players].sort(
-    (a, b) => (b.trophies || 0) - (a.trophies || 0)
+    (a, b) =>
+      (b.trophies || 0) - (a.trophies || 0) ||
+      (b.winStreak || 0) - (a.winStreak || 0)
   );
 
   const showBriefing = Boolean(
@@ -1156,15 +1204,18 @@ export default function App() {
                 <div className="flex flex-wrap gap-2">
                   {players.map((p) => {
                     const isReady = Boolean(readyMap[p.uid]);
+                    const prestige = getPlayerPrestige(p);
                     return (
                       <span
                         key={p.uid}
+                        title={prestige.title || undefined}
                         className={`inline-flex items-center gap-1.5 text-xs font-bold px-3.5 py-1.5 rounded-full border transition ${
                           isReady
                             ? 'bg-emerald-100 dark:bg-emerald-500/20 border-emerald-400 text-emerald-800 dark:text-emerald-300'
                             : 'bg-zinc-100 dark:bg-[#27272a] border-zinc-300 dark:border-zinc-700 text-zinc-600 dark:text-zinc-400'
                         }`}
                       >
+                        {prestige.crownIcon && <span>{prestige.crownIcon}</span>}
                         <span>{p.avatar || '🎮'}</span>
                         <span>
                           {isReady ? '✓ Hazır' : '⏳ Bekleniyor'} • {p.name}
@@ -1248,6 +1299,8 @@ export default function App() {
                 {sortedLobbyPlayers.map((p, idx) => {
                   const isMe = p.uid === uid;
                   const trophies = p.trophies || 0;
+                  const winStreak = p.winStreak || 0;
+                  const prestige = getPlayerPrestige(p);
                   const peerVoice = voicePeersMap[p.uid];
                   const isTalking = Boolean(peerVoice && !peerVoice.muted && speakingUids[p.uid]);
                   const isStale =
@@ -1255,27 +1308,40 @@ export default function App() {
                     typeof p.lastSeen === 'number' &&
                     lobbyNowMs - p.lastSeen > PLAYER_STALE_MS;
 
+                  const pillStyle = isStale
+                    ? 'opacity-60 bg-zinc-100/70 dark:bg-[#27272a]/50 border-dashed border-zinc-300 dark:border-zinc-700 text-zinc-500 dark:text-zinc-400'
+                    : prestige.tier !== 'none'
+                    ? `${prestige.pillAccent} text-zinc-900 dark:text-white`
+                    : isMe
+                    ? 'bg-indigo-500/12 dark:bg-indigo-500/18 border-indigo-500/45 text-zinc-900 dark:text-white'
+                    : 'bg-zinc-100/90 dark:bg-[#27272a]/90 border-zinc-200 dark:border-zinc-700/80 text-zinc-800 dark:text-zinc-200';
+
+                  const avatarRingStyle = isTalking
+                    ? 'bg-white dark:bg-zinc-900 border-emerald-500 ring-2 ring-emerald-500/75 scale-110'
+                    : prestige.tier !== 'none'
+                    ? prestige.avatarFrame
+                    : peerVoice
+                    ? 'bg-white dark:bg-zinc-900 border-indigo-400/70'
+                    : 'bg-white dark:bg-zinc-900 border-zinc-200 dark:border-zinc-700';
+
                   return (
                     <div
                       key={p.uid}
+                      title={prestige.title || undefined}
                       style={{ animationDelay: `${idx * 35}ms` }}
-                      className={`animate-pop-in pl-1.5 pr-3 py-1.5 rounded-full border text-sm font-semibold flex items-center gap-2 transition ${
-                        isStale
-                          ? 'opacity-60 bg-zinc-100/70 dark:bg-[#27272a]/50 border-dashed border-zinc-300 dark:border-zinc-700 text-zinc-500 dark:text-zinc-400'
-                          : isMe
-                          ? 'bg-indigo-500/12 dark:bg-indigo-500/18 border-indigo-500/45 text-zinc-900 dark:text-white'
-                          : 'bg-zinc-100/90 dark:bg-[#27272a]/90 border-zinc-200 dark:border-zinc-700/80 text-zinc-800 dark:text-zinc-200'
-                      }`}
+                      className={`animate-pop-in pl-1.5 pr-3 py-1.5 rounded-full border text-sm font-semibold flex items-center gap-2 transition ${pillStyle}`}
                     >
                       <span
-                        className={`relative w-7 h-7 rounded-full bg-white dark:bg-zinc-900 border flex items-center justify-center text-base leading-none shadow-sm transition-all ${
-                          isTalking
-                            ? 'border-emerald-500 ring-2 ring-emerald-500/70 scale-110'
-                            : peerVoice
-                            ? 'border-indigo-400/70'
-                            : 'border-zinc-200 dark:border-zinc-700'
-                        }`}
+                        className={`relative w-7 h-7 rounded-full border flex items-center justify-center text-base leading-none shadow-sm transition-all ${avatarRingStyle}`}
                       >
+                        {prestige.crownIcon && (
+                          <span
+                            aria-hidden="true"
+                            className="absolute -top-2 -left-1.5 text-[11px] leading-none drop-shadow select-none"
+                          >
+                            {prestige.crownIcon}
+                          </span>
+                        )}
                         {p.avatar || (p.name?.trim()?.[0] || '?').toUpperCase()}
                         {peerVoice && (
                           <span className="absolute -bottom-1 -right-1 text-[9px] leading-none bg-zinc-900 text-white rounded-full px-0.5">
@@ -1291,6 +1357,15 @@ export default function App() {
                           className="text-[10px] font-bold px-1.5 py-0.5 rounded-full bg-zinc-200 dark:bg-zinc-800 text-zinc-600 dark:text-zinc-400"
                         >
                           💤
+                        </span>
+                      )}
+
+                      {winStreak >= 2 && (
+                        <span
+                          title={`${winStreak} maç üst üste galibiyet serisi!`}
+                          className="text-[11px] font-black bg-orange-100 dark:bg-orange-500/25 text-orange-800 dark:text-orange-200 border border-orange-400/60 px-2 py-0.5 rounded-full font-mono"
+                        >
+                          🔥 {winStreak} Seri
                         </span>
                       )}
 

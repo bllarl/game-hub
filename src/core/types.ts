@@ -8,6 +8,7 @@ export interface Player {
   avatar?: string;
   score: number;
   trophies?: number;
+  winStreak?: number;
   isReady: boolean;
   joinedAt?: number;
   lastSeen?: number;

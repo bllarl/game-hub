@@ -8,6 +8,14 @@ export interface ReleaseNote {
 
 export const RELEASES: ReleaseNote[] = [
 {
+    version: '1.12.0',
+    date: '05.12.2026',
+    title: 'Seri Galibiyet Çerçevesi & Şampiyon Tacı',
+    highlights: [
+      'Üst üste 2 oyun kazanan oyunculara ateşli galibiyet çerçevesi, 3+ kupa veya 3+ seri yakalayanlara altın taç çerçevesi eklendi.',
+    ],
+},
+{
     version: '1.11.0',
     date: '05.12.2026',
     title: 'Otomatik Host Devri',
