@@ -8,6 +8,14 @@ export interface ReleaseNote {
 
 export const RELEASES: ReleaseNote[] = [
 {
+    version: '1.11.0',
+    date: '05.12.2026',
+    title: 'Otomatik Host Devri',
+    highlights: [
+      'Oda kurucusu sekmesini kapattığında veya bağlantısı 18 saniyeden uzun süre koptuğunda kurucu yetkisi otomatik olarak sıradaki aktif oyuncuya devredilir.',
+    ],
+},
+{
     version: '1.10.0',
     date: '05.12.2026',
     title: 'Canlı Oyun Kurulum Ekranları',

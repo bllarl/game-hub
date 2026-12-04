@@ -24,6 +24,7 @@ const CONFETTI_COLORS = [
 
 const STORAGE_NAME_KEY = 'gamehub_player_name';
 const STORAGE_AVATAR_KEY = 'gamehub_player_avatar';
+const PLAYER_STALE_MS = 16000;
 
 function ReactionGlyph({
   emoji,
@@ -424,6 +425,8 @@ export default function App() {
     uid,
     error,
     loading,
+    hostMigrationNotice,
+    clearHostMigrationNotice,
     createRoom,
     joinRoom,
     leaveRoom,
@@ -483,6 +486,7 @@ export default function App() {
   const [reactionCooldown, setReactionCooldown] = useState(false);
   const [bubbles, setBubbles] = useState<FloatingBubble[]>([]);
   const [showConfetti, setShowConfetti] = useState(false);
+  const [lobbyNowMs, setLobbyNowMs] = useState(() => Date.now());
 
   const seenReactionIdsRef = useRef<Set<string>>(new Set());
   const reactionInitializedRef = useRef<boolean>(false);
@@ -510,6 +514,19 @@ export default function App() {
       // ignore
     }
   }, [avatar]);
+
+  useEffect(() => {
+    if (!room || room.status !== 'LOBBY') return;
+    setLobbyNowMs(Date.now());
+    const interval = setInterval(() => setLobbyNowMs(Date.now()), 5000);
+    return () => clearInterval(interval);
+  }, [room?.status]);
+
+  useEffect(() => {
+    if (hostMigrationNotice) {
+      sound.select();
+    }
+  }, [hostMigrationNotice]);
 
   // --- YENİ OYUNCU KATILINCA KARŞILAMA SESİ ---
   useEffect(() => {
@@ -1046,6 +1063,20 @@ export default function App() {
           </div>
         </header>
 
+        {/* OTOMATİK HOST DEVRİ BİLDİRİMİ */}
+        {hostMigrationNotice && (
+          <div className="p-3 rounded-2xl bg-indigo-100/95 dark:bg-indigo-500/15 border border-indigo-300 dark:border-indigo-400/45 text-indigo-900 dark:text-indigo-200 text-xs sm:text-sm font-bold flex items-center justify-between gap-2 animate-pop-in">
+            <span>{hostMigrationNotice}</span>
+            <button
+              type="button"
+              onClick={clearHostMigrationNotice}
+              className="px-2 py-0.5 rounded-full bg-indigo-500/20 hover:bg-indigo-500/30 font-black cursor-pointer shrink-0"
+            >
+              ✕
+            </button>
+          </div>
+        )}
+
         {/* SES ODASI BİLDİRİM / UYARI BANDI */}
         {voiceError && (
           <div className="p-3 rounded-2xl bg-rose-100/95 dark:bg-rose-500/15 border border-rose-300 dark:border-rose-500/40 text-rose-800 dark:text-rose-200 text-xs font-bold flex items-center justify-between gap-2 animate-pop-in">
@@ -1219,13 +1250,19 @@ export default function App() {
                   const trophies = p.trophies || 0;
                   const peerVoice = voicePeersMap[p.uid];
                   const isTalking = Boolean(peerVoice && !peerVoice.muted && speakingUids[p.uid]);
+                  const isStale =
+                    !isMe &&
+                    typeof p.lastSeen === 'number' &&
+                    lobbyNowMs - p.lastSeen > PLAYER_STALE_MS;
 
                   return (
                     <div
                       key={p.uid}
                       style={{ animationDelay: `${idx * 35}ms` }}
                       className={`animate-pop-in pl-1.5 pr-3 py-1.5 rounded-full border text-sm font-semibold flex items-center gap-2 transition ${
-                        isMe
+                        isStale
+                          ? 'opacity-60 bg-zinc-100/70 dark:bg-[#27272a]/50 border-dashed border-zinc-300 dark:border-zinc-700 text-zinc-500 dark:text-zinc-400'
+                          : isMe
                           ? 'bg-indigo-500/12 dark:bg-indigo-500/18 border-indigo-500/45 text-zinc-900 dark:text-white'
                           : 'bg-zinc-100/90 dark:bg-[#27272a]/90 border-zinc-200 dark:border-zinc-700/80 text-zinc-800 dark:text-zinc-200'
                       }`}
@@ -1247,6 +1284,15 @@ export default function App() {
                         )}
                       </span>
                       <span>{p.name}</span>
+
+                      {isStale && (
+                        <span
+                          title="Bağlantı sinyali gecikiyor"
+                          className="text-[10px] font-bold px-1.5 py-0.5 rounded-full bg-zinc-200 dark:bg-zinc-800 text-zinc-600 dark:text-zinc-400"
+                        >
+                          💤
+                        </span>
+                      )}
 
                       {trophies > 0 && (
                         <span

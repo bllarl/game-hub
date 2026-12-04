@@ -30,6 +30,8 @@ import type { Player, ReactionEvent, Room, RoomStatus } from './types';
 const STORAGE_ROOM_KEY = 'gamehub_active_room';
 const CODE_CHARS = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
 const ROOM_TTL_MS = 24 * 60 * 60 * 1000; // 1 gün
+const HEARTBEAT_INTERVAL_MS = 7000; // 7 saniyede bir canlılık sinyali
+const HOST_TIMEOUT_MS = 18000; // 18 saniye sinyal yoksa otomatik host devri
 
 function generateRoomCode(): string {
   let code = '';
@@ -45,6 +47,25 @@ function nextRoomExpiryDate(): string {
 
 function normalizePlayerName(name: string): string {
   return name.trim().replace(/\s+/g, ' ').toLocaleLowerCase('tr-TR');
+}
+
+function pickNextHostCandidate(
+  playersMap: Record<string, Player>,
+  excludeUid: string,
+  nowMs: number
+): Player | null {
+  const others = Object.values(playersMap || {}).filter((p) => p && p.uid !== excludeUid);
+  if (others.length === 0) return null;
+
+  const activeOthers = others.filter(
+    (p) => typeof p.lastSeen === 'number' && nowMs - p.lastSeen <= HOST_TIMEOUT_MS
+  );
+  const pool = activeOthers.length > 0 ? activeOthers : others;
+
+  pool.sort(
+    (a, b) => (a.joinedAt || 0) - (b.joinedAt || 0) || a.uid.localeCompare(b.uid)
+  );
+  return pool[0] || null;
 }
 
 async function cleanupExpiredRooms(): Promise<void> {
@@ -106,9 +127,15 @@ export function useRoom() {
   const [room, setRoom] = useState<Room | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [loading, setLoading] = useState<boolean>(false);
+  const [hostMigrationNotice, setHostMigrationNotice] = useState<string | null>(null);
 
   const leavingRef = useRef<boolean>(false);
   const confirmedMemberRef = useRef<boolean>(false);
+  const roomRefLatest = useRef<Room | null>(null);
+  const prevHostRef = useRef<{ roomCode: string; hostId: string } | null>(null);
+  const migrationInFlightRef = useRef<boolean>(false);
+
+  roomRefLatest.current = room;
 
   // 0. Uygulama açılışında sunucu saatini senkronize et
   useEffect(() => {
@@ -174,15 +201,17 @@ export function useRoom() {
   useEffect(() => {
     if (!roomCode) {
       confirmedMemberRef.current = false;
+      prevHostRef.current = null;
+      setHostMigrationNotice(null);
       setRoom(null);
       return;
     }
 
     confirmedMemberRef.current = false;
-    const roomRef = doc(db, 'rooms', roomCode);
+    const roomDocRef = doc(db, 'rooms', roomCode);
 
     const unsubscribe = onSnapshot(
-      roomRef,
+      roomDocRef,
       (snap) => {
         if (leavingRef.current) return;
 
@@ -201,7 +230,6 @@ export function useRoom() {
         );
 
         if (!isMember) {
-          // Odaya yeni girerken Firestore eski önbellek snapshot'ı gönderebilir; sunucuyu bekle
           if (!confirmedMemberRef.current && snap.metadata.fromCache) {
             return;
           }
@@ -219,6 +247,28 @@ export function useRoom() {
 
         confirmedMemberRef.current = true;
 
+        // Otomatik host devri gerçekleştiyse odadaki oyunculara bildir
+        const prevHost = prevHostRef.current;
+        if (
+          prevHost &&
+          prevHost.roomCode === raw.roomCode &&
+          prevHost.hostId !== raw.hostId &&
+          raw.players?.[prevHost.hostId]
+        ) {
+          const oldHostName = raw.players[prevHost.hostId]?.name || 'Önceki kurucu';
+          const newHostName = raw.players?.[raw.hostId]?.name || 'Yeni kurucu';
+          if (raw.hostId === uid) {
+            setHostMigrationNotice(
+              `👑 ${oldHostName} bağlantısı koptuğu için oda kuruculuğu sana devredildi!`
+            );
+          } else {
+            setHostMigrationNotice(
+              `👑 ${oldHostName} bağlantısı koptuğu için oda kuruculuğu ${newHostName} kişisine devredildi.`
+            );
+          }
+        }
+        prevHostRef.current = { roomCode: raw.roomCode, hostId: raw.hostId };
+
         const normalizedRoom: Room = {
           ...raw,
           gameState: toLocalTimestamps(raw.gameState || {}),
@@ -233,6 +283,142 @@ export function useRoom() {
 
     return () => unsubscribe();
   }, [roomCode, uid]);
+
+  // 3B. Canlılık Sinyali (Heartbeat) — Bağlı olunduğu sürece lastSeen güncellenir
+  useEffect(() => {
+    if (!roomCode || !uid) return;
+
+    const sendHeartbeat = async () => {
+      if (leavingRef.current || !confirmedMemberRef.current) return;
+      if (typeof navigator !== 'undefined' && navigator.onLine === false) return;
+
+      const currentRoom = roomRefLatest.current;
+      if (!currentRoom || currentRoom.roomCode !== roomCode) return;
+
+      const bucket = currentRoom.players?.[uid]
+        ? 'players'
+        : currentRoom.spectators?.[uid]
+        ? 'spectators'
+        : null;
+      if (!bucket) return;
+
+      try {
+        await updateDoc(doc(db, 'rooms', roomCode), {
+          [`${bucket}.${uid}.lastSeen`]: Date.now(),
+        });
+      } catch {
+        // Ağ geçici kesilirse bir sonraki periyotta tekrar dener
+      }
+    };
+
+    const initialTimer = setTimeout(() => {
+      void sendHeartbeat();
+    }, 1000);
+
+    const interval = setInterval(() => {
+      void sendHeartbeat();
+    }, HEARTBEAT_INTERVAL_MS);
+
+    const handleVisibility = () => {
+      if (document.visibilityState === 'visible') {
+        void sendHeartbeat();
+      }
+    };
+
+    window.addEventListener('focus', handleVisibility);
+    document.addEventListener('visibilitychange', handleVisibility);
+
+    return () => {
+      clearTimeout(initialTimer);
+      clearInterval(interval);
+      window.removeEventListener('focus', handleVisibility);
+      document.removeEventListener('visibilitychange', handleVisibility);
+    };
+  }, [roomCode, uid]);
+
+  // 3C. Otomatik Host Devri Denetleyicisi — Kurucu 18sn çevrimdışı kalırsa yetkiyi devral
+  useEffect(() => {
+    if (!roomCode || !uid) return;
+
+    const checkAndMigrateHost = async () => {
+      if (leavingRef.current || migrationInFlightRef.current) return;
+      if (typeof navigator !== 'undefined' && navigator.onLine === false) return;
+
+      const currentRoom = roomRefLatest.current;
+      if (!currentRoom || currentRoom.roomCode !== roomCode) return;
+      if (currentRoom.hostId === uid) return;
+
+      // Sadece aktif oyuncular host olabilir
+      if (!currentRoom.players?.[uid]) return;
+
+      const now = Date.now();
+      const hostPlayer = currentRoom.players?.[currentRoom.hostId];
+      const hostMissing = !hostPlayer;
+      const hostTimedOut =
+        Boolean(hostPlayer) &&
+        typeof hostPlayer.lastSeen === 'number' &&
+        now - hostPlayer.lastSeen > HOST_TIMEOUT_MS;
+
+      if (!hostMissing && !hostTimedOut) return;
+
+      const nextHost = pickNextHostCandidate(currentRoom.players, currentRoom.hostId, now);
+      if (!nextHost) return;
+
+      // Öncelik 1. adayda; eğer 1. aday da 4sn içinde devralmazsa 2. aday devreye girer
+      const staleDuration = hostPlayer?.lastSeen ? now - hostPlayer.lastSeen : HOST_TIMEOUT_MS + 5000;
+      const isPrimaryCandidate = nextHost.uid === uid;
+      if (!isPrimaryCandidate && staleDuration < HOST_TIMEOUT_MS + 4000) return;
+
+      migrationInFlightRef.current = true;
+      try {
+        const roomDocRef = doc(db, 'rooms', roomCode);
+        await runTransaction(db, async (tx) => {
+          const snap = await tx.get(roomDocRef);
+          if (!snap.exists()) return;
+
+          const latest = snap.data() as Room;
+          if (latest.hostId === uid) return;
+          if (!latest.players?.[uid]) return;
+
+          const txNow = Date.now();
+          const latestHost = latest.players?.[latest.hostId];
+          const stillMissing = !latestHost;
+          const stillTimedOut =
+            Boolean(latestHost) &&
+            typeof latestHost.lastSeen === 'number' &&
+            txNow - latestHost.lastSeen > HOST_TIMEOUT_MS;
+
+          if (!stillMissing && !stillTimedOut) return;
+
+          const chosenHost = pickNextHostCandidate(latest.players, latest.hostId, txNow);
+          const targetHostId = chosenHost ? chosenHost.uid : uid;
+
+          tx.update(roomDocRef, {
+            hostId: targetHostId,
+            [`players.${uid}.lastSeen`]: txNow,
+            expiresAt: nextRoomExpiryDate(),
+          });
+        });
+      } catch (err) {
+        console.warn('Auto host migration skipped:', err);
+      } finally {
+        migrationInFlightRef.current = false;
+      }
+    };
+
+    const interval = setInterval(() => {
+      void checkAndMigrateHost();
+    }, 3000);
+
+    return () => clearInterval(interval);
+  }, [roomCode, uid]);
+
+  // Bildirimi 7 saniye sonra otomatik kapat
+  useEffect(() => {
+    if (!hostMigrationNotice) return;
+    const timer = setTimeout(() => setHostMigrationNotice(null), 7000);
+    return () => clearTimeout(timer);
+  }, [hostMigrationNotice]);
 
   // 4. Yeni oda kur (arka planda 1 günden eski odaları da temizler)
   async function createRoom(playerName: string, avatar = '🦊') {
@@ -249,17 +435,18 @@ export function useRoom() {
       await syncServerClock();
 
       let code = generateRoomCode();
-      let roomRef = doc(db, 'rooms', code);
-      let existing = await getDoc(roomRef);
+      let roomDocRef = doc(db, 'rooms', code);
+      let existing = await getDoc(roomDocRef);
 
       let attempts = 0;
       while (existing.exists() && attempts < 5) {
         code = generateRoomCode();
-        roomRef = doc(db, 'rooms', code);
-        existing = await getDoc(roomRef);
+        roomDocRef = doc(db, 'rooms', code);
+        existing = await getDoc(roomDocRef);
         attempts++;
       }
 
+      const now = Date.now();
       const newRoom: Room = {
         roomCode: code,
         hostId: uid,
@@ -273,17 +460,18 @@ export function useRoom() {
             score: 0,
             trophies: 0,
             isReady: false,
-            joinedAt: Date.now(),
+            joinedAt: now,
+            lastSeen: now,
           },
         },
         spectators: {},
         reactions: {},
         gameState: {},
-        createdAt: Date.now(),
+        createdAt: now,
         expiresAt: nextRoomExpiryDate(),
       };
 
-      await setDoc(roomRef, newRoom);
+      await setDoc(roomDocRef, newRoom);
       setRoomCodeInUrl(code);
       setRoomCode(code);
     } catch (err) {
@@ -307,11 +495,11 @@ export function useRoom() {
     try {
       await syncServerClock();
 
-      const roomRef = doc(db, 'rooms', normalizedCode);
+      const roomDocRef = doc(db, 'rooms', normalizedCode);
       const targetNormName = normalizePlayerName(trimmedName);
 
       await runTransaction(db, async (tx) => {
-        const snap = await tx.get(roomRef);
+        const snap = await tx.get(roomDocRef);
 
         if (!snap.exists()) {
           throw new Error('ROOM_NOT_FOUND');
@@ -331,6 +519,7 @@ export function useRoom() {
           throw new Error('NAME_TAKEN');
         }
 
+        const now = Date.now();
         const existingPlayer = data.players?.[uid];
         const playerObj: Player = {
           uid,
@@ -339,16 +528,30 @@ export function useRoom() {
           score: existingPlayer?.score || 0,
           trophies: existingPlayer?.trophies || 0,
           isReady: false,
-          joinedAt: existingPlayer?.joinedAt || Date.now(),
+          joinedAt: existingPlayer?.joinedAt || now,
+          lastSeen: now,
         };
 
         const joinAsSpectator = data.status === 'PLAYING' && !existingPlayer;
         const targetBucket = joinAsSpectator ? 'spectators' : 'players';
 
-        tx.update(roomRef, {
+        const updates: Record<string, unknown> = {
           [`${targetBucket}.${uid}`]: playerObj,
           expiresAt: nextRoomExpiryDate(),
-        });
+        };
+
+        // Eğer odadaki mevcut host zaten uzun süredir kopuksa yeni katılan aktif oyuncu host olsun
+        const currentHost = data.players?.[data.hostId];
+        if (
+          !joinAsSpectator &&
+          (!currentHost ||
+            (typeof currentHost.lastSeen === 'number' &&
+              now - currentHost.lastSeen > HOST_TIMEOUT_MS))
+        ) {
+          updates.hostId = uid;
+        }
+
+        tx.update(roomDocRef, updates);
       });
 
       setRoomCodeInUrl(normalizedCode);
@@ -370,7 +573,7 @@ export function useRoom() {
     }
   }
 
-  // 6. Odadan çık (Host çıkarsa liderliği devret, oda tamamen boşalırsa sil)
+  // 6. Odadan çık (Host çıkarsa liderliği aktif oyuncuya devret, oda tamamen boşalırsa sil)
   async function leaveRoom() {
     leavingRef.current = true;
     confirmedMemberRef.current = false;
@@ -384,7 +587,7 @@ export function useRoom() {
     }
 
     const currentCode = room.roomCode;
-    const roomRef = doc(db, 'rooms', currentCode);
+    const roomDocRef = doc(db, 'rooms', currentCode);
     const isSpectator = Boolean(room.spectators?.[uid] && !room.players?.[uid]);
     const remainingPlayerIds = Object.keys(room.players || {}).filter((id) => id !== uid);
     const remainingSpectatorIds = Object.keys(room.spectators || {}).filter((id) => id !== uid);
@@ -396,12 +599,12 @@ export function useRoom() {
 
     try {
       if (remainingPlayerIds.length === 0 && remainingSpectatorIds.length === 0) {
-        await deleteDoc(roomRef);
+        await deleteDoc(roomDocRef);
         return;
       }
 
       if (isSpectator) {
-        await updateDoc(roomRef, {
+        await updateDoc(roomDocRef, {
           [`spectators.${uid}`]: deleteField(),
           [`voicePeers.${uid}`]: deleteField(),
         });
@@ -415,10 +618,14 @@ export function useRoom() {
 
       if (room.hostId === uid) {
         if (remainingPlayerIds.length > 0) {
-          updates.hostId = remainingPlayerIds[0];
+          const nextHost = pickNextHostCandidate(room.players || {}, uid, Date.now());
+          updates.hostId = nextHost ? nextHost.uid : remainingPlayerIds[0];
         } else if (remainingSpectatorIds.length > 0) {
           const promotedId = remainingSpectatorIds[0];
-          updates[`players.${promotedId}`] = room.spectators?.[promotedId];
+          updates[`players.${promotedId}`] = {
+            ...room.spectators?.[promotedId],
+            lastSeen: Date.now(),
+          };
           updates[`spectators.${promotedId}`] = deleteField();
           updates.hostId = promotedId;
           updates.status = 'LOBBY';
@@ -426,7 +633,7 @@ export function useRoom() {
         }
       }
 
-      await updateDoc(roomRef, updates);
+      await updateDoc(roomDocRef, updates);
     } catch (err) {
       console.error('leaveRoom error:', err);
     } finally {
@@ -437,7 +644,7 @@ export function useRoom() {
   // 7. Host: AFK / istenmeyen oyuncuyu veya seyirciyi odadan çıkar
   async function kickPlayer(targetUid: string) {
     if (!room || !uid || room.hostId !== uid || targetUid === uid) return;
-    const roomRef = doc(db, 'rooms', room.roomCode);
+    const roomDocRef = doc(db, 'rooms', room.roomCode);
     const updates: Record<string, unknown> = {
       [`voicePeers.${targetUid}`]: deleteField(),
     };
@@ -449,7 +656,7 @@ export function useRoom() {
       updates[`spectators.${targetUid}`] = deleteField();
     }
 
-    await updateDoc(roomRef, updates);
+    await updateDoc(roomDocRef, updates);
   }
 
   // 8. Anlık tepki emojisi gönder
@@ -467,8 +674,8 @@ export function useRoom() {
       createdAt: Date.now(),
     };
 
-    const roomRef = doc(db, 'rooms', room.roomCode);
-    await updateDoc(roomRef, {
+    const roomDocRef = doc(db, 'rooms', room.roomCode);
+    await updateDoc(roomDocRef, {
       [`reactions.${uid}`]: reaction,
     });
   }
@@ -476,7 +683,7 @@ export function useRoom() {
   // 9. Oyun sonu kupa ödüllendirme
   async function awardGameTrophies(winnerUids: string[]) {
     if (!room || !uid || room.hostId !== uid) return;
-    const roomRef = doc(db, 'rooms', room.roomCode);
+    const roomDocRef = doc(db, 'rooms', room.roomCode);
     const updates: Record<string, unknown> = {
       'gameState.trophyAwarded': true,
     };
@@ -485,13 +692,13 @@ export function useRoom() {
         updates[`players.${winnerId}.trophies`] = increment(1);
       }
     });
-    await updateDoc(roomRef, updates);
+    await updateDoc(roomDocRef, updates);
   }
 
   // 10. Oyun seç ve bilgilendirme/hazır ekranına geç
   async function startGame(gameId: string) {
     if (!room) return;
-    const roomRef = doc(db, 'rooms', room.roomCode);
+    const roomDocRef = doc(db, 'rooms', room.roomCode);
     const updates: Record<string, unknown> = {
       gameId,
       status: 'PLAYING',
@@ -501,20 +708,21 @@ export function useRoom() {
 
     const specs = Object.values(room.spectators || {});
     if (specs.length > 0) {
+      const now = Date.now();
       specs.forEach((spec) => {
-        updates[`players.${spec.uid}`] = spec;
+        updates[`players.${spec.uid}`] = { ...spec, lastSeen: now };
       });
       updates.spectators = {};
     }
 
-    await updateDoc(roomRef, updates);
+    await updateDoc(roomDocRef, updates);
   }
 
   // 11. Tüm gameState nesnesini güncelle
   async function updateGameState(newState: Record<string, unknown>) {
     if (!room) return;
-    const roomRef = doc(db, 'rooms', room.roomCode);
-    await updateDoc(roomRef, {
+    const roomDocRef = doc(db, 'rooms', room.roomCode);
+    await updateDoc(roomDocRef, {
       gameState: toServerTimestamps(newState),
     });
   }
@@ -522,8 +730,8 @@ export function useRoom() {
   // 12. Kısmi alt alan güncellemesi
   async function patchGameState(path: string, value: unknown) {
     if (!room) return;
-    const roomRef = doc(db, 'rooms', room.roomCode);
-    await updateDoc(roomRef, {
+    const roomDocRef = doc(db, 'rooms', room.roomCode);
+    await updateDoc(roomDocRef, {
       [`gameState.${path}`]: toServerTimestampValue(path, value),
     });
   }
@@ -531,7 +739,7 @@ export function useRoom() {
   // 13. Oda durumunu değiştir
   async function updateRoomStatus(status: RoomStatus) {
     if (!room) return;
-    const roomRef = doc(db, 'rooms', room.roomCode);
+    const roomDocRef = doc(db, 'rooms', room.roomCode);
     const payload: Record<string, unknown> = {
       status,
       expiresAt: nextRoomExpiryDate(),
@@ -541,14 +749,15 @@ export function useRoom() {
       payload.gameState = {};
       const specs = Object.values(room.spectators || {});
       if (specs.length > 0) {
+        const now = Date.now();
         specs.forEach((spec) => {
-          payload[`players.${spec.uid}`] = spec;
+          payload[`players.${spec.uid}`] = { ...spec, lastSeen: now };
         });
         payload.spectators = {};
       }
     }
 
-    await updateDoc(roomRef, payload);
+    await updateDoc(roomDocRef, payload);
   }
 
   return {
@@ -556,6 +765,8 @@ export function useRoom() {
     uid,
     error,
     loading,
+    hostMigrationNotice,
+    clearHostMigrationNotice: () => setHostMigrationNotice(null),
     createRoom,
     joinRoom,
     leaveRoom,

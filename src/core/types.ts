@@ -10,6 +10,7 @@ export interface Player {
   trophies?: number;
   isReady: boolean;
   joinedAt?: number;
+  lastSeen?: number;
 }
 
 export interface ReactionEvent {
