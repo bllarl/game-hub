@@ -35,8 +35,10 @@ import type {
   MarathonLegResult,
   MarathonLength,
   MarathonState,
+  MatchSummaryState,
   Player,
   ReactionEvent,
+  RefereePersona,
   Room,
   RoomStatus,
 } from './types';
@@ -466,6 +468,7 @@ export function useRoom() {
         hostId: uid,
         status: 'LOBBY',
         gameId: '',
+        refereePersona: 'standard',
         players: {
           [uid]: {
             uid,
@@ -1206,6 +1209,38 @@ export function useRoom() {
     });
   }
 
+  // 23. AI Hakem Karakteri: Host odanın hakem karakterini canlı değiştirir
+  async function setRefereePersona(persona: RefereePersona) {
+    if (!room || !uid || room.hostId !== uid) return;
+    const roomDocRef = doc(db, 'rooms', room.roomCode);
+    await updateDoc(roomDocRef, {
+      refereePersona: persona,
+      expiresAt: nextRoomExpiryDate(),
+    });
+  }
+
+  // 24. Parti Maratonu: Final podyumu için AI maç özetini kaydet (undefined bırakmadan)
+  async function setMarathonMatchSummary(summary: MatchSummaryState) {
+    if (!room || !uid || room.hostId !== uid) return;
+    if (!room.marathon || room.marathon.status !== 'FINISHED') return;
+    const cleanSummary: MatchSummaryState = {
+      matchKey: summary.matchKey,
+      status: summary.status,
+      persona: summary.persona,
+      commentary: summary.commentary,
+      titles: summary.titles,
+      generatedAt: summary.generatedAt,
+      ...(typeof summary.isFallback === 'boolean'
+        ? { isFallback: summary.isFallback }
+        : {}),
+    };
+    const roomDocRef = doc(db, 'rooms', room.roomCode);
+    await updateDoc(roomDocRef, {
+      'marathon.matchSummary': cleanSummary,
+      expiresAt: nextRoomExpiryDate(),
+    });
+  }
+
   return {
     room,
     uid,
@@ -1232,5 +1267,7 @@ export function useRoom() {
     swapUpcomingMarathonGame,
     skipMarathonGame,
     finishMarathonEarly,
+    setRefereePersona,
+    setMarathonMatchSummary,
   };
 }

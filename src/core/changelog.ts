@@ -8,6 +8,16 @@ export interface ReleaseNote {
 
 export const RELEASES: ReleaseNote[] = [
 {
+    version: '1.14.0',
+    date: '05.12.2026',
+    title: 'AI Hakem Karakteri & Maç Özeti',
+    highlights: [
+      'Lobi, oyun briefing ekranı ve Parti Maratonu kurulumuna canlı-senkron AI Hakem Karakteri seçimi eklendi: 🎙️ Standart, 🌶️ Acımasız ve 🌀 Absürt.',
+      'Her tekli oyun ve Parti Maratonu final podyumunda Groq AI destekli 2 cümlelik esprili maç yorumu ve tüm oyuncular için benzersiz mini ünvanlar (ör. "Günün Blöfçüsü", "Son Saniye Kahramanı") otomatik üretilir.',
+      'Seçilen hakem karakteri İsim Şehir AI değerlendirme gerekçelerinin üslubuna da adil doğruluk kurallarını bozmadan yansıtılır; API gecikmelerinde yerel yedek hakem kesintisiz devreye girer.',
+    ],
+},
+{
     version: '1.13.0',
     date: '05.12.2026',
     title: 'Parti Maratonu (3 & 5 Oyunluk Turnuva)',

@@ -1,12 +1,15 @@
 import { GAME_REGISTRY, getGameById } from '../../games/registry';
 import { pickRandomMarathonQueue } from '../marathon';
 import { sound } from '../sound';
-import type { MarathonLength, MarathonState } from '../types';
+import type { MarathonLength, MarathonState, RefereePersona } from '../types';
+import { RefereePersonaSelector } from './RefereePersonaSelector';
 
 interface MarathonSetupPanelProps {
   marathon: MarathonState;
   playerCount: number;
   isHost: boolean;
+  refereePersona?: RefereePersona;
+  onChangeRefereePersona: (persona: RefereePersona) => void;
   onUpdateDraft: (length: MarathonLength, queue: string[]) => void;
   onCancel: () => void;
   onStart: () => void;
@@ -16,6 +19,8 @@ export function MarathonSetupPanel({
   marathon,
   playerCount,
   isHost,
+  refereePersona,
+  onChangeRefereePersona,
   onUpdateDraft,
   onCancel,
   onStart,
@@ -174,6 +179,14 @@ export function MarathonSetupPanel({
             })}
           </div>
         </div>
+
+        {/* AI HAKEM KARAKTERİ SEÇİMİ */}
+        <RefereePersonaSelector
+          value={refereePersona}
+          isHost={isHost}
+          onChange={onChangeRefereePersona}
+          compact
+        />
 
         {/* SEÇİLİ OYUN SIRASI */}
         <div className="space-y-2">

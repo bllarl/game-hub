@@ -1,7 +1,24 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { sound } from './core/sound';
 import { applyTheme, getInitialTheme, type ThemeMode } from './core/theme';
-import type { GamePlugin, Player, ReactionEvent, RoomStatus } from './core/types';
+import type {
+  GamePlugin,
+  MatchSummaryState,
+  Player,
+  ReactionEvent,
+  RoomStatus,
+} from './core/types';
+import {
+  buildMarathonMatchFacts,
+  buildSingleGameMatchFacts,
+  fetchMatchSummary,
+  normalizeRefereePersona,
+} from './core/referee';
+import {
+  MatchSummaryContext,
+  type MatchSummaryContextValue,
+} from './core/matchSummaryContext';
+import { RefereePersonaSelector } from './core/components/RefereePersonaSelector';
 import { getRoomCodeFromUrl, useRoom } from './core/useRoom';
 import { GAME_REGISTRY, getGameById } from './games/registry';
 import { useAppUpdate } from './core/useAppUpdate';
@@ -496,6 +513,8 @@ export default function App() {
     swapUpcomingMarathonGame,
     skipMarathonGame,
     finishMarathonEarly,
+    setRefereePersona,
+    setMarathonMatchSummary,
   } = useRoom();
 
   const {
@@ -553,6 +572,8 @@ export default function App() {
   const prevFinishedRef = useRef<boolean>(false);
   const trophyAwardedRef = useRef<string>('');
   const marathonCommitRef = useRef<string>('');
+  const summaryRequestedRef = useRef<string>('');
+  const activeSummaryKeyRef = useRef<string>('');
   const prevMarathonFinishedRef = useRef<boolean>(false);
   const prevRoomCodeRef = useRef<string | null>(null);
   const knownPlayerIdsRef = useRef<Set<string>>(new Set());
@@ -661,7 +682,10 @@ export default function App() {
     scores?: Record<string, number>;
     tiedPlayerIds?: string[];
     trophyAwarded?: boolean;
+    matchSummary?: MatchSummaryState;
   };
+
+  const activeRefereePersona = normalizeRefereePersona(room?.refereePersona);
 
   const marathon = room?.marathon;
   const isMarathonSetup = Boolean(room?.status === 'LOBBY' && marathon?.status === 'SETUP');
@@ -793,6 +817,128 @@ export default function App() {
       prevMarathonFinishedRef.current = false;
     }
   }, [isMarathonFinished]);
+
+  // --- AI HAKEM MAÇ ÖZETİ & MİNİ ÜNVANLAR (TEKLİ OYUN + MARATON FİNALİ) ---
+  const singleMatchKey = useMemo(() => {
+    if (!room || !isFinished || isMarathonActive || !activeGame) return '';
+    const scoreEntries = Object.keys(room.players || {})
+      .sort()
+      .map((id) => `${id}:${Number(gs.scores?.[id] || 0)}`)
+      .join(',');
+    return `single:${room.roomCode}:${room.gameId}:${scoreEntries}`;
+  }, [room?.roomCode, room?.gameId, room?.players, isFinished, isMarathonActive, activeGame?.id, gs.scores]);
+
+  const marathonMatchKey = useMemo(() => {
+    if (!room || !isMarathonFinished || !marathon) return '';
+    return `marathon:${room.roomCode}:${marathon.id}:${marathon.finishedAt || 0}`;
+  }, [room?.roomCode, isMarathonFinished, marathon?.id, marathon?.finishedAt]);
+
+  const currentMatchSummaryKey = isMarathonFinished
+    ? marathonMatchKey
+    : singleMatchKey;
+
+  useEffect(() => {
+    activeSummaryKeyRef.current = currentMatchSummaryKey;
+  }, [currentMatchSummaryKey]);
+
+  async function runMatchSummaryGeneration(force = false) {
+    if (!room || !uid || room.hostId !== uid) return;
+    if (!currentMatchSummaryKey) return;
+
+    const targetMode: 'marathon' | 'single' = isMarathonFinished
+      ? 'marathon'
+      : 'single';
+    const existing =
+      targetMode === 'marathon' ? marathon?.matchSummary : gs.matchSummary;
+
+    if (!force && existing && existing.matchKey === currentMatchSummaryKey) {
+      if (existing.status === 'ready') return;
+      if (
+        existing.status === 'loading' &&
+        Date.now() - (existing.generatedAt || 0) < 13000
+      ) {
+        return;
+      }
+    }
+
+    const requestToken = `${currentMatchSummaryKey}:${force ? Date.now() : 'auto'}`;
+    if (!force && summaryRequestedRef.current === requestToken) return;
+    summaryRequestedRef.current = requestToken;
+
+    const loadingPayload: MatchSummaryState = {
+      matchKey: currentMatchSummaryKey,
+      status: 'loading',
+      persona: activeRefereePersona,
+      commentary: '',
+      titles: [],
+      generatedAt: Date.now(),
+    };
+
+    try {
+      if (targetMode === 'marathon') {
+        if (!marathon) return;
+        await setMarathonMatchSummary(loadingPayload);
+        const facts = buildMarathonMatchFacts({
+          marathon,
+          playersMap: room.players || {},
+          persona: activeRefereePersona,
+        });
+        const generated = await fetchMatchSummary(facts, currentMatchSummaryKey);
+        if (activeSummaryKeyRef.current !== currentMatchSummaryKey) return;
+        await setMarathonMatchSummary(generated);
+      } else {
+        if (!activeGame) return;
+        await patchGameState('matchSummary', loadingPayload);
+        const facts = buildSingleGameMatchFacts({
+          game: activeGame,
+          players: Object.values(room.players || {}),
+          gameState: room.gameState || {},
+          persona: activeRefereePersona,
+        });
+        const generated = await fetchMatchSummary(facts, currentMatchSummaryKey);
+        if (activeSummaryKeyRef.current !== currentMatchSummaryKey) return;
+        await patchGameState('matchSummary', generated);
+      }
+    } catch (err) {
+      console.warn('Match summary write skipped:', err);
+      summaryRequestedRef.current = '';
+    }
+  }
+
+  useEffect(() => {
+    if (!room || !uid || room.hostId !== uid) return;
+    if (!currentMatchSummaryKey) {
+      summaryRequestedRef.current = '';
+      return;
+    }
+
+    const existing = isMarathonFinished
+      ? marathon?.matchSummary
+      : gs.matchSummary;
+
+    if (existing && existing.matchKey === currentMatchSummaryKey) {
+      if (existing.status === 'ready') return;
+      const elapsedMs = Date.now() - (existing.generatedAt || 0);
+      if (existing.status === 'loading' && elapsedMs < 13000) {
+        const retryTimer = setTimeout(() => {
+          void runMatchSummaryGeneration(false);
+        }, 13000 - elapsedMs + 250);
+        return () => clearTimeout(retryTimer);
+      }
+    }
+
+    void runMatchSummaryGeneration(false);
+  }, [
+    room?.roomCode,
+    room?.hostId,
+    uid,
+    currentMatchSummaryKey,
+    isMarathonFinished,
+    marathon?.matchSummary?.matchKey,
+    marathon?.matchSummary?.status,
+    gs.matchSummary?.matchKey,
+    gs.matchSummary?.status,
+  ]);
 
   function handleToggleTheme() {
     sound.select();
@@ -1062,7 +1208,33 @@ export default function App() {
     await updateRoomStatus(nextStatus);
   }
 
+  const activeMatchSummary = isMarathonFinished
+    ? marathon?.matchSummary?.matchKey === marathonMatchKey
+      ? marathon.matchSummary
+      : null
+    : isFinished && !isMarathonActive
+    ? gs.matchSummary?.matchKey === singleMatchKey
+      ? gs.matchSummary
+      : null
+    : null;
+
+  const matchSummaryContextValue: MatchSummaryContextValue = {
+    enabled: Boolean(
+      isMarathonFinished || (isFinished && !isMarathonActive)
+    ),
+    summary: activeMatchSummary,
+    persona: activeRefereePersona,
+    isHost: isHost && !isSpectator,
+    onRegenerate:
+      isHost && !isSpectator
+        ? () => {
+            void runMatchSummaryGeneration(true);
+          }
+        : undefined,
+  };
+
   return (
+    <MatchSummaryContext.Provider value={matchSummaryContextValue}>
     <div className="theme-transition relative min-h-screen bg-zinc-100 dark:bg-[#09090b] text-zinc-900 dark:text-zinc-100 p-4 sm:p-6 pb-24 flex justify-center overflow-x-hidden">
       <AmbientBackdrop
         topClass={activeAmbient.ambientTop}
@@ -1369,6 +1541,18 @@ export default function App() {
                 </ul>
               )}
 
+              {/* AI HAKEM KARAKTERİ SEÇİMİ (Canlı İzleme) */}
+              <div className="p-4 rounded-2xl bg-zinc-100/75 dark:bg-[#27272a]/55 border border-zinc-200 dark:border-zinc-700/80">
+                <RefereePersonaSelector
+                  value={activeRefereePersona}
+                  isHost={isHost && !isSpectator}
+                  onChange={(persona) => {
+                    void setRefereePersona(persona);
+                  }}
+                  compact
+                />
+              </div>
+
               <div className="space-y-3">
                 <div className="text-xs font-extrabold uppercase tracking-wider text-zinc-600 dark:text-zinc-400">
                   Hazır Durumu ({players.filter((p) => readyMap[p.uid]).length} / {players.length})
@@ -1608,6 +1792,10 @@ export default function App() {
                 marathon={marathon}
                 playerCount={players.length}
                 isHost={isHost}
+                refereePersona={activeRefereePersona}
+                onChangeRefereePersona={(persona) => {
+                  void setRefereePersona(persona);
+                }}
                 onUpdateDraft={(len, nextQueue) => {
                   void updateMarathonDraft(len, nextQueue);
                 }}
@@ -1620,6 +1808,18 @@ export default function App() {
               />
             ) : (
             <section className="game-surface border border-zinc-200/90 dark:border-zinc-800/90 rounded-3xl p-5 sm:p-6 space-y-4">
+              {/* AI HAKEM KARAKTERİ SEÇİMİ (LOBİ) */}
+              <div className="p-4 rounded-3xl bg-zinc-100/70 dark:bg-[#1f1f24]/80 border border-zinc-200/90 dark:border-zinc-800">
+                <RefereePersonaSelector
+                  value={activeRefereePersona}
+                  isHost={isHost}
+                  onChange={(persona) => {
+                    void setRefereePersona(persona);
+                  }}
+                  compact
+                />
+              </div>
+
               {/* PARTİ MARATONU ÖNE ÇIKAN BANNER */}
               <div className="relative overflow-hidden rounded-3xl border border-amber-400/55 dark:border-amber-500/40 bg-gradient-to-r from-amber-500/12 via-orange-500/10 to-indigo-500/12 p-4 sm:p-5 flex flex-col sm:flex-row sm:items-center justify-between gap-3.5">
                 <div className="flex items-start sm:items-center gap-3.5 min-w-0">
@@ -1799,5 +1999,6 @@ export default function App() {
       )}
       {updateOverlays}
     </div>
+    </MatchSummaryContext.Provider>
   );
 }

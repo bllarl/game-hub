@@ -40,6 +40,24 @@ export interface VoiceSignalPayload {
 
 export type MarathonLength = 3 | 5;
 export type MarathonStatus = 'SETUP' | 'ACTIVE' | 'FINISHED';
+export type RefereePersona = 'standard' | 'savage' | 'absurd';
+
+export interface PlayerMiniTitle {
+  uid: string;
+  title: string;
+  emoji: string;
+  reason: string;
+}
+
+export interface MatchSummaryState {
+  matchKey: string;
+  status: 'loading' | 'ready' | 'error';
+  persona: RefereePersona;
+  commentary: string;
+  titles: PlayerMiniTitle[];
+  generatedAt: number;
+  isFallback?: boolean;
+}
 
 export interface MarathonLegPlayerScore {
   uid: string;
@@ -85,6 +103,7 @@ export interface MarathonState {
   championUids: string[];
   startedAt: number;
   finishedAt: number;
+  matchSummary?: MatchSummaryState;
 }
 
 export interface Room {
@@ -94,6 +113,7 @@ export interface Room {
   status: RoomStatus;
   createdAt: number;
   expiresAt?: string;
+  refereePersona?: RefereePersona;
   players: Record<string, Player>;
   spectators?: Record<string, Player>;
   reactions?: Record<string, ReactionEvent>;

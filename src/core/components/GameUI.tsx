@@ -1,4 +1,6 @@
-import { useEffect, useRef, useState } from 'react';
+import { useContext, useEffect, useRef, useState } from 'react';
+import { MatchSummaryContext } from '../matchSummaryContext';
+import { MatchSummaryCard } from './MatchSummaryCard';
 
 type AccentTheme = 'indigo' | 'emerald' | 'amber' | 'teal' | 'rose' | 'violet';
 
@@ -198,6 +200,7 @@ export function GamePodium({
   scores,
   accent = 'indigo',
   unitLabel = 'puan',
+  hideMatchSummary = false,
 }: {
   title?: string;
   subtitle: string;
@@ -205,7 +208,9 @@ export function GamePodium({
   scores: Record<string, number>;
   accent?: AccentTheme;
   unitLabel?: string;
+  hideMatchSummary?: boolean;
 }) {
+  const matchSummaryCtx = useContext(MatchSummaryContext);
   const sorted = [...players].sort(
     (a, b) => (scores?.[b.uid] || 0) - (scores?.[a.uid] || 0)
   );
@@ -336,6 +341,18 @@ export function GamePodium({
               </span>
             </div>
           ))}
+        </div>
+      )}
+      {/* AI HAKEM MAÇ ÖZETİ & MİNİ ÜNVANLAR */}
+      {!hideMatchSummary && matchSummaryCtx.enabled && (
+        <div className="pt-1">
+          <MatchSummaryCard
+            summary={matchSummaryCtx.summary}
+            persona={matchSummaryCtx.persona}
+            players={sorted}
+            isHost={matchSummaryCtx.isHost}
+            onRegenerate={matchSummaryCtx.onRegenerate}
+          />
         </div>
       )}
     </div>

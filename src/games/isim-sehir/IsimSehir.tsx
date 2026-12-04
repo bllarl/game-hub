@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
 import { AnimatedScoreBadge, GamePodium, SmartAILoading } from '../../core/components/GameUI';
+import { normalizeRefereePersona } from '../../core/referee';
 import { getMuted, setMuted, sound } from '../../core/sound';
 import type { GameComponentProps, Player } from '../../core/types';
 
@@ -655,7 +656,11 @@ export function IsimSehir({
         const res = await fetch('/api/evaluate-isim-sehir', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ letter, entries: toVerify }),
+          body: JSON.stringify({
+            letter,
+            entries: toVerify,
+            persona: normalizeRefereePersona(room.refereePersona),
+          }),
         });
 
         if (!res.ok) throw new Error('Judge HTTP error');
