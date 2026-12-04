@@ -28,6 +28,7 @@ interface MineState {
   phase: 'setup' | 'playing' | 'round_over' | 'finished';
   mode: MineMode;
   maxRange: number;
+  setupCustomRange?: string;
   totalRounds: number;
   currentRound: number;
   // Aralık Modu
@@ -64,6 +65,7 @@ const DEFAULT_STATE: MineState = {
   phase: 'setup',
   mode: 'grid',
   maxRange: 25,
+  setupCustomRange: '',
   totalRounds: 5,
   currentRound: 1,
   mine: 0,
@@ -178,15 +180,10 @@ export function HotCold({
   uid,
   isHost,
   updateGameState,
+  patchGameState,
   updateRoomStatus,
 }: GameComponentProps) {
-  const [selectedMode, setSelectedMode] = useState<MineMode>('grid');
-  const [selectedRange, setSelectedRange] = useState<number>(25);
-  const [customRangeInput, setCustomRangeInput] = useState<string>('');
-  const [selectedMineCount, setSelectedMineCount] = useState<number>(2);
-  const [showHints, setShowHints] = useState<boolean>(true);
-  const [selectedRounds, setSelectedRounds] = useState<number>(5);
-
+  const [localCustomRange, setLocalCustomRange] = useState<string>('');
   const [guessInput, setGuessInput] = useState<string>('');
   const [inputError, setInputError] = useState<string>('');
   const [muted, setMutedState] = useState<boolean>(getMuted());
@@ -195,7 +192,14 @@ export function HotCold({
   const rawState = room.gameState as Partial<MineState> | undefined;
   const state: MineState = rawState?.phase
     ? { ...DEFAULT_STATE, ...(rawState as MineState) }
-    : DEFAULT_STATE;
+    : { ...DEFAULT_STATE, ...(rawState || {}) };
+
+  const selectedMode: MineMode = state.mode || 'grid';
+  const selectedRange: number = state.maxRange || (selectedMode === 'grid' ? 25 : 100);
+  const selectedMineCount: number = state.mineCount ?? 2;
+  const showHints: boolean = state.showHints ?? true;
+  const selectedRounds: number = state.totalRounds || 5;
+  const displayCustomRange = isHost ? localCustomRange : state.setupCustomRange || '';
 
   const players = Object.values(room.players || {});
   const playersMap = room.players || {};
@@ -215,11 +219,29 @@ export function HotCold({
     setMutedState(next);
   }
 
+  useEffect(() => {
+    if (state.phase === 'setup') {
+      setLocalCustomRange(state.setupCustomRange || '');
+    }
+  }, [state.phase]);
+
+  useEffect(() => {
+    if (!isHost || state.phase !== 'setup') return;
+    if (localCustomRange === (state.setupCustomRange || '')) return;
+    const timer = setTimeout(() => {
+      void patchGameState('setupCustomRange', localCustomRange);
+    }, 250);
+    return () => clearTimeout(timer);
+  }, [isHost, state.phase, localCustomRange, state.setupCustomRange]);
+
   function handleModeSwitch(nextMode: MineMode) {
+    if (!isHost) return;
     sound.select();
-    setSelectedMode(nextMode);
-    setCustomRangeInput('');
-    setSelectedRange(nextMode === 'grid' ? 25 : 100);
+    setLocalCustomRange('');
+    const nextRange = nextMode === 'grid' ? 25 : 100;
+    void patchGameState('mode', nextMode);
+    void patchGameState('maxRange', nextRange);
+    void patchGameState('setupCustomRange', '');
   }
 
   useEffect(() => {
@@ -311,10 +333,10 @@ export function HotCold({
     sound.swoosh();
 
     const mode = overrideMode ?? selectedMode;
-    const parsedCustom = parseInt(customRangeInput.trim(), 10);
+    const parsedCustom = parseInt(localCustomRange.trim(), 10);
     const rawRange =
       overrideRange ??
-      (!Number.isNaN(parsedCustom) && customRangeInput.trim() !== ''
+      (!Number.isNaN(parsedCustom) && localCustomRange.trim() !== ''
         ? parsedCustom
         : selectedRange);
 
@@ -342,6 +364,7 @@ export function HotCold({
       phase: 'playing',
       mode,
       maxRange: range,
+      setupCustomRange: localCustomRange,
       totalRounds: rounds,
       currentRound: 1,
       ...board,
@@ -429,7 +452,6 @@ export function HotCold({
     const totalSafe = state.maxRange - mineCells.length;
     const openedCount = Object.keys(nextOpened).length;
 
-    // Tüm güvenli kutular açıldıysa herkes hayatta kalır (+100 puan)
     if (openedCount >= totalSafe) {
       const updatedScores = { ...state.scores };
       const activeIds = new Set(state.turnOrder);
@@ -634,7 +656,7 @@ export function HotCold({
     </div>
   );
 
-  // --- EKRAN 1: KURULUM ---
+  // --- EKRAN 1: KURULUM (CANLI İZLENEBİLİR) ---
   if (state.phase === 'setup') {
     const activePresets = selectedMode === 'grid' ? GRID_PRESETS : RANGE_PRESETS;
 
@@ -649,204 +671,236 @@ export function HotCold({
               💣 Mayına Bastın!
             </h2>
           </div>
-          <button
-            onClick={toggleMute}
-            className="text-xs font-bold px-3.5 py-1.5 rounded-full bg-zinc-100 dark:bg-[#27272a] hover:bg-zinc-200 dark:hover:bg-zinc-700 border border-zinc-300 dark:border-zinc-700 text-zinc-800 dark:text-zinc-200"
-          >
-            {muted ? '🔇' : '🔊'}
-          </button>
+          <div className="flex items-center gap-2">
+            {!isHost && (
+              <span className="hidden sm:inline-flex text-[11px] font-bold px-2.5 py-1 rounded-full bg-rose-500/15 text-rose-800 dark:text-rose-300 border border-rose-400/35">
+                👀 Canlı İzleme
+              </span>
+            )}
+            <button
+              onClick={toggleMute}
+              className="text-xs font-bold px-3.5 py-1.5 rounded-full bg-zinc-100 dark:bg-[#27272a] hover:bg-zinc-200 dark:hover:bg-zinc-700 border border-zinc-300 dark:border-zinc-700 text-zinc-800 dark:text-zinc-200 cursor-pointer"
+            >
+              {muted ? '🔇' : '🔊'}
+            </button>
+          </div>
         </div>
 
-        {isHost ? (
-          <div className="space-y-5">
-            {/* MOD SEÇİCİ */}
-            <div className="space-y-2">
-              <label className="block text-xs font-bold text-zinc-600 dark:text-zinc-400 uppercase tracking-wider">
-                Oyun Modu
-              </label>
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
-                <button
-                  type="button"
-                  onClick={() => handleModeSwitch('grid')}
-                  className={`text-left p-3.5 rounded-2xl border-2 transition bento-press cursor-pointer ${
-                    selectedMode === 'grid'
-                      ? 'bg-rose-500/12 dark:bg-rose-500/18 border-rose-500 shadow-sm'
-                      : 'bg-zinc-100 dark:bg-[#27272a] border-zinc-300 dark:border-zinc-700 hover:border-zinc-400'
-                  }`}
-                >
-                  <div className="flex items-center justify-between mb-1">
-                    <span className="font-black text-sm text-zinc-900 dark:text-white">
-                      💣 Mayın Tarlası Modu
-                    </span>
-                    <span className="text-[10px] font-extrabold px-2 py-0.5 rounded-full bg-rose-600 text-white">
-                      YENİ
-                    </span>
-                  </div>
-                  <p className="text-xs text-zinc-600 dark:text-zinc-300">
-                    Seçilen aralıkta kutular açılır, sırayla kutu seçilir; bombaya basan patlar!
-                  </p>
-                </button>
+        <div className="space-y-5">
+          {/* MOD SEÇİCİ */}
+          <div className="space-y-2">
+            <label className="block text-xs font-bold text-zinc-600 dark:text-zinc-400 uppercase tracking-wider">
+              Oyun Modu
+            </label>
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+              <button
+                type="button"
+                disabled={!isHost}
+                onClick={() => handleModeSwitch('grid')}
+                className={`text-left p-3.5 rounded-2xl border-2 transition ${
+                  isHost ? 'bento-press cursor-pointer' : 'cursor-default'
+                } ${
+                  selectedMode === 'grid'
+                    ? 'bg-rose-500/12 dark:bg-rose-500/18 border-rose-500 shadow-sm'
+                    : 'bg-zinc-100 dark:bg-[#27272a] border-zinc-300 dark:border-zinc-700'
+                }`}
+              >
+                <div className="flex items-center justify-between mb-1">
+                  <span className="font-black text-sm text-zinc-900 dark:text-white">
+                    💣 Mayın Tarlası Modu
+                  </span>
+                  <span className="text-[10px] font-extrabold px-2 py-0.5 rounded-full bg-rose-600 text-white">
+                    YENİ
+                  </span>
+                </div>
+                <p className="text-xs text-zinc-600 dark:text-zinc-300">
+                  Seçilen aralıkta kutular açılır, sırayla kutu seçilir; bombaya basan patlar!
+                </p>
+              </button>
 
-                <button
-                  type="button"
-                  onClick={() => handleModeSwitch('range')}
-                  className={`text-left p-3.5 rounded-2xl border-2 transition bento-press cursor-pointer ${
-                    selectedMode === 'range'
-                      ? 'bg-rose-500/12 dark:bg-rose-500/18 border-rose-500 shadow-sm'
-                      : 'bg-zinc-100 dark:bg-[#27272a] border-zinc-300 dark:border-zinc-700 hover:border-zinc-400'
-                  }`}
-                >
-                  <div className="flex items-center justify-between mb-1">
-                    <span className="font-black text-sm text-zinc-900 dark:text-white">
-                      🎯 Aralık Modu
-                    </span>
-                    <span className="text-[10px] font-bold px-2 py-0.5 rounded-full bg-zinc-200 dark:bg-zinc-700 text-zinc-700 dark:text-zinc-300">
-                      KLASİK
-                    </span>
-                  </div>
-                  <p className="text-xs text-zinc-600 dark:text-zinc-300">
-                    Sırayla sayı söyleyip aralığı daraltın; gizli mayın sayısını söyleyen patlar!
-                  </p>
-                </button>
-              </div>
+              <button
+                type="button"
+                disabled={!isHost}
+                onClick={() => handleModeSwitch('range')}
+                className={`text-left p-3.5 rounded-2xl border-2 transition ${
+                  isHost ? 'bento-press cursor-pointer' : 'cursor-default'
+                } ${
+                  selectedMode === 'range'
+                    ? 'bg-rose-500/12 dark:bg-rose-500/18 border-rose-500 shadow-sm'
+                    : 'bg-zinc-100 dark:bg-[#27272a] border-zinc-300 dark:border-zinc-700'
+                }`}
+              >
+                <div className="flex items-center justify-between mb-1">
+                  <span className="font-black text-sm text-zinc-900 dark:text-white">
+                    🎯 Aralık Modu
+                  </span>
+                  <span className="text-[10px] font-bold px-2 py-0.5 rounded-full bg-zinc-200 dark:bg-zinc-700 text-zinc-700 dark:text-zinc-300">
+                    KLASİK
+                  </span>
+                </div>
+                <p className="text-xs text-zinc-600 dark:text-zinc-300">
+                  Sırayla sayı söyleyip aralığı daraltın; gizli mayın sayısını söyleyen patlar!
+                </p>
+              </button>
             </div>
+          </div>
 
-            {/* ARALIK / KUTU SAYISI */}
-            <div className="space-y-2">
-              <label className="block text-xs font-bold text-zinc-600 dark:text-zinc-400 uppercase tracking-wider">
-                {selectedMode === 'grid' ? 'Kutu Aralığı (1 – N)' : 'Mayın Tarlası Aralığı'}
-              </label>
-              <div className="grid grid-cols-2 sm:grid-cols-5 gap-2">
-                {activePresets.map((rng) => {
-                  const active = customRangeInput === '' && selectedRange === rng;
-                  return (
+          {/* ARALIK / KUTU SAYISI */}
+          <div className="space-y-2">
+            <label className="block text-xs font-bold text-zinc-600 dark:text-zinc-400 uppercase tracking-wider">
+              {selectedMode === 'grid' ? 'Kutu Aralığı (1 – N)' : 'Mayın Tarlası Aralığı'}
+            </label>
+            <div className="grid grid-cols-2 sm:grid-cols-5 gap-2">
+              {activePresets.map((rng) => {
+                const active = displayCustomRange === '' && selectedRange === rng;
+                return (
+                  <button
+                    key={rng}
+                    type="button"
+                    disabled={!isHost}
+                    onClick={() => {
+                      if (!isHost) return;
+                      setLocalCustomRange('');
+                      sound.select();
+                      void patchGameState('maxRange', rng);
+                      void patchGameState('setupCustomRange', '');
+                    }}
+                    className={`py-2.5 px-2 rounded-full font-extrabold text-xs sm:text-sm border transition ${
+                      isHost ? 'bento-press cursor-pointer' : 'cursor-default'
+                    } ${
+                      active
+                        ? 'bg-rose-600 dark:bg-rose-500 border-rose-700 dark:border-rose-400 text-white shadow-[0_3px_0_#881337]'
+                        : 'bg-zinc-100 dark:bg-[#27272a] border-zinc-300 dark:border-zinc-700 text-zinc-800 dark:text-zinc-300'
+                    }`}
+                  >
+                    1 – {rng}
+                  </button>
+                );
+              })}
+              <input
+                type="number"
+                inputMode="numeric"
+                readOnly={!isHost}
+                min={selectedMode === 'grid' ? 9 : 10}
+                max={selectedMode === 'grid' ? 64 : 5000}
+                value={displayCustomRange}
+                onChange={(e) => {
+                  if (isHost) setLocalCustomRange(e.target.value);
+                }}
+                placeholder={selectedMode === 'grid' ? 'Özel (9-64)' : 'Özel'}
+                className={`col-span-2 sm:col-span-1 min-w-0 py-2 px-3 rounded-full text-center font-mono font-extrabold text-xs bg-zinc-100 dark:bg-[#27272a] border border-zinc-300 dark:border-zinc-700 text-zinc-900 dark:text-white focus:outline-none ${
+                  isHost ? 'focus:border-rose-500' : 'cursor-default'
+                }`}
+              />
+            </div>
+          </div>
+
+          {/* MAYIN TARLASI EK AYARLARI */}
+          {selectedMode === 'grid' && (
+            <div className="p-4 rounded-2xl bg-zinc-100/90 dark:bg-[#27272a]/70 border border-zinc-200 dark:border-zinc-700/80 space-y-3.5">
+              <div className="space-y-2">
+                <label className="block text-xs font-bold text-zinc-600 dark:text-zinc-400 uppercase tracking-wider">
+                  Gizli Mayın Sayısı
+                </label>
+                <div className="grid grid-cols-4 gap-2">
+                  {MINE_COUNTS.map((cnt) => (
                     <button
-                      key={rng}
+                      key={cnt}
                       type="button"
+                      disabled={!isHost}
                       onClick={() => {
-                        setSelectedRange(rng);
-                        setCustomRangeInput('');
+                        if (!isHost) return;
                         sound.select();
+                        void patchGameState('mineCount', cnt);
                       }}
-                      className={`py-2.5 px-2 rounded-full font-extrabold text-xs sm:text-sm border transition bento-press cursor-pointer ${
-                        active
-                          ? 'bg-rose-600 dark:bg-rose-500 border-rose-700 dark:border-rose-400 text-white shadow-[0_3px_0_#881337]'
-                          : 'bg-zinc-100 dark:bg-[#27272a] border-zinc-300 dark:border-zinc-700 text-zinc-800 dark:text-zinc-300 hover:border-zinc-400'
+                      className={`py-2 rounded-full font-extrabold text-xs border transition ${
+                        isHost ? 'bento-press cursor-pointer' : 'cursor-default'
+                      } ${
+                        selectedMineCount === cnt
+                          ? 'bg-amber-500 border-amber-600 text-zinc-950'
+                          : 'bg-white dark:bg-zinc-800 border-zinc-300 dark:border-zinc-700 text-zinc-800 dark:text-zinc-300'
                       }`}
                     >
-                      1 – {rng}
+                      💣 {cnt}
                     </button>
-                  );
-                })}
-                <input
-                  type="number"
-                  inputMode="numeric"
-                  min={selectedMode === 'grid' ? 9 : 10}
-                  max={selectedMode === 'grid' ? 64 : 5000}
-                  value={customRangeInput}
-                  onChange={(e) => setCustomRangeInput(e.target.value)}
-                  placeholder={selectedMode === 'grid' ? 'Özel (9-64)' : 'Özel'}
-                  className="col-span-2 sm:col-span-1 min-w-0 py-2 px-3 rounded-full text-center font-mono font-extrabold text-xs bg-zinc-100 dark:bg-[#27272a] border border-zinc-300 dark:border-zinc-700 text-zinc-900 dark:text-white focus:outline-none focus:border-rose-500"
-                />
-              </div>
-            </div>
-
-            {/* MAYIN TARLASI EK AYARLARI */}
-            {selectedMode === 'grid' && (
-              <div className="p-4 rounded-2xl bg-zinc-100/90 dark:bg-[#27272a]/70 border border-zinc-200 dark:border-zinc-700/80 space-y-3.5">
-                <div className="space-y-2">
-                  <label className="block text-xs font-bold text-zinc-600 dark:text-zinc-400 uppercase tracking-wider">
-                    Gizli Mayın Sayısı
-                  </label>
-                  <div className="grid grid-cols-4 gap-2">
-                    {MINE_COUNTS.map((cnt) => (
-                      <button
-                        key={cnt}
-                        type="button"
-                        onClick={() => {
-                          setSelectedMineCount(cnt);
-                          sound.select();
-                        }}
-                        className={`py-2 rounded-full font-extrabold text-xs border transition bento-press cursor-pointer ${
-                          selectedMineCount === cnt
-                            ? 'bg-amber-500 border-amber-600 text-zinc-950'
-                            : 'bg-white dark:bg-zinc-800 border-zinc-300 dark:border-zinc-700 text-zinc-800 dark:text-zinc-300'
-                        }`}
-                      >
-                        💣 {cnt}
-                      </button>
-                    ))}
-                  </div>
-                </div>
-
-                <div className="flex items-center justify-between gap-3 pt-2 border-t border-zinc-200 dark:border-zinc-700">
-                  <div>
-                    <div className="text-xs font-extrabold text-zinc-900 dark:text-white">
-                      🧭 Komşu İpuçları (0-1-2)
-                    </div>
-                    <div className="text-[11px] text-zinc-500 dark:text-zinc-400">
-                      Açılan kutuda etrafındaki 8 komşuda kaç bomba olduğu yazar
-                    </div>
-                  </div>
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setShowHints((prev) => !prev);
-                      sound.select();
-                    }}
-                    className={`shrink-0 px-3.5 py-1.5 rounded-full text-xs font-extrabold transition cursor-pointer ${
-                      showHints
-                        ? 'bg-emerald-500 text-zinc-950'
-                        : 'bg-zinc-300 dark:bg-zinc-700 text-zinc-700 dark:text-zinc-300'
-                    }`}
-                  >
-                    {showHints ? 'Açık' : 'Kapalı'}
-                  </button>
+                  ))}
                 </div>
               </div>
-            )}
 
-            {/* TUR SAYISI */}
-            <div className="space-y-2">
-              <label className="block text-xs font-bold text-zinc-600 dark:text-zinc-400 uppercase tracking-wider">
-                Tur Sayısı
-              </label>
-              <div className="grid grid-cols-3 gap-2.5">
-                {[3, 5, 7].map((rnd) => (
-                  <button
-                    key={rnd}
-                    type="button"
-                    onClick={() => {
-                      setSelectedRounds(rnd);
-                      sound.select();
-                    }}
-                    className={`py-2.5 rounded-full font-extrabold text-sm border transition bento-press cursor-pointer ${
-                      selectedRounds === rnd
-                        ? 'bg-rose-600 dark:bg-rose-500 border-rose-700 dark:border-rose-400 text-white shadow-[0_3px_0_#881337]'
-                        : 'bg-zinc-100 dark:bg-[#27272a] border-zinc-300 dark:border-zinc-700 text-zinc-800 dark:text-zinc-300 hover:border-zinc-400'
-                    }`}
-                  >
-                    {rnd} Tur
-                  </button>
-                ))}
+              <div className="flex items-center justify-between gap-3 pt-2 border-t border-zinc-200 dark:border-zinc-700">
+                <div>
+                  <div className="text-xs font-extrabold text-zinc-900 dark:text-white">
+                    🧭 Komşu İpuçları (0-1-2)
+                  </div>
+                  <div className="text-[11px] text-zinc-500 dark:text-zinc-400">
+                    Açılan kutuda etrafındaki 8 komşuda kaç bomba olduğu yazar
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  disabled={!isHost}
+                  onClick={() => {
+                    if (!isHost) return;
+                    sound.select();
+                    void patchGameState('showHints', !showHints);
+                  }}
+                  className={`shrink-0 px-3.5 py-1.5 rounded-full text-xs font-extrabold transition ${
+                    isHost ? 'cursor-pointer' : 'cursor-default'
+                  } ${
+                    showHints
+                      ? 'bg-emerald-500 text-zinc-950'
+                      : 'bg-zinc-300 dark:bg-zinc-700 text-zinc-700 dark:text-zinc-300'
+                  }`}
+                >
+                  {showHints ? 'Açık' : 'Kapalı'}
+                </button>
               </div>
             </div>
+          )}
 
+          {/* TUR SAYISI */}
+          <div className="space-y-2">
+            <label className="block text-xs font-bold text-zinc-600 dark:text-zinc-400 uppercase tracking-wider">
+              Tur Sayısı
+            </label>
+            <div className="grid grid-cols-3 gap-2.5">
+              {[3, 5, 7].map((rnd) => (
+                <button
+                  key={rnd}
+                  type="button"
+                  disabled={!isHost}
+                  onClick={() => {
+                    if (!isHost) return;
+                    sound.select();
+                    void patchGameState('totalRounds', rnd);
+                  }}
+                  className={`py-2.5 rounded-full font-extrabold text-sm border transition ${
+                    isHost ? 'bento-press cursor-pointer' : 'cursor-default'
+                  } ${
+                    selectedRounds === rnd
+                      ? 'bg-rose-600 dark:bg-rose-500 border-rose-700 dark:border-rose-400 text-white shadow-[0_3px_0_#881337]'
+                      : 'bg-zinc-100 dark:bg-[#27272a] border-zinc-300 dark:border-zinc-700 text-zinc-800 dark:text-zinc-300'
+                  }`}
+                >
+                  {rnd} Tur
+                </button>
+              ))}
+            </div>
+          </div>
+
+          {isHost ? (
             <button
               onClick={() => handleStartGame()}
               className="w-full py-3.5 rounded-full bg-rose-600 hover:bg-rose-500 dark:bg-rose-500 dark:hover:bg-rose-400 font-display font-extrabold text-white shadow-[0_4px_0_#881337] bento-press transition cursor-pointer"
             >
               {selectedMode === 'grid' ? 'Mayın Tarlasını Kur ve Başla →' : 'Mayını Kur ve Başla →'}
             </button>
-          </div>
-        ) : (
-          <div className="py-10 text-center space-y-2.5 bg-zinc-100 dark:bg-[#27272a]/50 rounded-3xl border border-zinc-200 dark:border-zinc-800">
-            <div className="text-3xl animate-bounce">💣</div>
-            <p className="text-zinc-800 dark:text-zinc-300 font-semibold">
-              Oda kurucusu mayın tarlasını hazırlıyor...
-            </p>
-          </div>
-        )}
+          ) : (
+            <div className="p-3.5 rounded-2xl bg-rose-500/10 border border-rose-400/35 text-center text-xs sm:text-sm font-bold text-rose-900 dark:text-rose-200 animate-pulse">
+              👀 Host ayarları seçiyor — birazdan başlıyor...
+            </div>
+          )}
+        </div>
       </div>
     );
   }
@@ -1005,7 +1059,7 @@ export function HotCold({
             })}
           </div>
         ) : (
-          /* MOD 2: ARALIK MODU TAHMİN FORMU (MOBİL TAŞMA DÜZELTMELİ) */
+          /* MOD 2: ARALIK MODU TAHMİN FORMU */
           <form onSubmit={handleSubmitGuess} className="space-y-2">
             <div className="flex items-stretch gap-2 w-full">
               <input

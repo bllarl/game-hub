@@ -13,6 +13,9 @@ interface MemoryCard {
 
 interface MemoryState {
   phase: 'setup' | 'playing' | 'tie_ready' | 'finished';
+  setupGridMode?: 'preset' | 'custom';
+  setupCustomRows?: string;
+  setupCustomCols?: string;
   rows: number;
   cols: number;
   themeId: ThemeId;
@@ -83,6 +86,9 @@ const THEMES: Record<ThemeId, { label: string; badge: string; icons: string[] }>
 
 const DEFAULT_STATE: MemoryState = {
   phase: 'setup',
+  setupGridMode: 'preset',
+  setupCustomRows: '4',
+  setupCustomCols: '6',
   rows: 4,
   cols: 4,
   themeId: 'distinct',
@@ -132,21 +138,25 @@ export function MemoryMatch({
   uid,
   isHost,
   updateGameState,
+  patchGameState,
   updateRoomStatus,
 }: GameComponentProps) {
-  const [gridMode, setGridMode] = useState<'preset' | 'custom'>('preset');
-  const [selectedRows, setSelectedRows] = useState<number>(4);
-  const [selectedCols, setSelectedCols] = useState<number>(4);
-  const [customRowsInput, setCustomRowsInput] = useState<string>('4');
-  const [customColsInput, setCustomColsInput] = useState<string>('6');
-  const [selectedTheme, setSelectedTheme] = useState<ThemeId>('distinct');
+  const [localCustomRows, setLocalCustomRows] = useState<string>('4');
+  const [localCustomCols, setLocalCustomCols] = useState<string>('6');
   const [muted, setMutedState] = useState<boolean>(getMuted());
   const [timeLeft, setTimeLeft] = useState<number>(TURN_DURATION);
 
   const rawState = room.gameState as Partial<MemoryState> | undefined;
   const state: MemoryState = rawState?.phase
     ? { ...DEFAULT_STATE, ...(rawState as MemoryState) }
-    : DEFAULT_STATE;
+    : { ...DEFAULT_STATE, ...(rawState || {}) };
+
+  const gridMode: 'preset' | 'custom' = state.setupGridMode || 'preset';
+  const selectedRows: number = state.rows || 4;
+  const selectedCols: number = state.cols || 4;
+  const selectedTheme: ThemeId = state.themeId || 'distinct';
+  const displayCustomRows = isHost ? localCustomRows : state.setupCustomRows || '4';
+  const displayCustomCols = isHost ? localCustomCols : state.setupCustomCols || '6';
 
   const players = Object.values(room.players || {});
   const isTieBreaker = (state.tiedPlayerIds?.length || 0) > 0;
@@ -169,6 +179,31 @@ export function MemoryMatch({
     setMuted(next);
     setMutedState(next);
   }
+
+  useEffect(() => {
+    if (state.phase === 'setup') {
+      setLocalCustomRows(state.setupCustomRows || '4');
+      setLocalCustomCols(state.setupCustomCols || '6');
+    }
+  }, [state.phase]);
+
+  useEffect(() => {
+    if (!isHost || state.phase !== 'setup') return;
+    if (localCustomRows === (state.setupCustomRows || '4')) return;
+    const timer = setTimeout(() => {
+      void patchGameState('setupCustomRows', localCustomRows);
+    }, 250);
+    return () => clearTimeout(timer);
+  }, [isHost, state.phase, localCustomRows, state.setupCustomRows]);
+
+  useEffect(() => {
+    if (!isHost || state.phase !== 'setup') return;
+    if (localCustomCols === (state.setupCustomCols || '6')) return;
+    const timer = setTimeout(() => {
+      void patchGameState('setupCustomCols', localCustomCols);
+    }, 250);
+    return () => clearTimeout(timer);
+  }, [isHost, state.phase, localCustomCols, state.setupCustomCols]);
 
   useEffect(() => {
     clickLockRef.current = false;
@@ -295,8 +330,8 @@ export function MemoryMatch({
     activePlayer?.name,
   ]);
 
-  const parsedCustomRows = parseInt(customRowsInput, 10);
-  const parsedCustomCols = parseInt(customColsInput, 10);
+  const parsedCustomRows = parseInt(displayCustomRows, 10);
+  const parsedCustomCols = parseInt(displayCustomCols, 10);
   const activeRows = gridMode === 'custom' ? parsedCustomRows : selectedRows;
   const activeCols = gridMode === 'custom' ? parsedCustomCols : selectedCols;
   const totalCustomCards =
@@ -342,6 +377,9 @@ export function MemoryMatch({
 
     await updateGameState({
       phase: 'playing',
+      setupGridMode: gridMode,
+      setupCustomRows: localCustomRows,
+      setupCustomCols: localCustomCols,
       rows,
       cols,
       themeId: theme,
@@ -514,7 +552,7 @@ export function MemoryMatch({
     </div>
   );
 
-  // --- EKRAN 1: KURULUM ---
+  // --- EKRAN 1: KURULUM (CANLI İZLENEBİLİR) ---
   if (state.phase === 'setup') {
     return (
       <div className="space-y-5 animate-fade-in-up">
@@ -527,162 +565,191 @@ export function MemoryMatch({
               🃏 Eşini Bul!
             </h2>
           </div>
-          <button
-            onClick={toggleMute}
-            className="text-xs font-bold px-3.5 py-1.5 rounded-full bg-zinc-100 dark:bg-[#27272a] hover:bg-zinc-200 dark:hover:bg-zinc-700 border border-zinc-300 dark:border-zinc-700 text-zinc-800 dark:text-zinc-200"
-          >
-            {muted ? '🔇' : '🔊'}
-          </button>
+          <div className="flex items-center gap-2">
+            {!isHost && (
+              <span className="hidden sm:inline-flex text-[11px] font-bold px-2.5 py-1 rounded-full bg-teal-500/15 text-teal-800 dark:text-teal-300 border border-teal-400/35">
+                👀 Canlı İzleme
+              </span>
+            )}
+            <button
+              onClick={toggleMute}
+              className="text-xs font-bold px-3.5 py-1.5 rounded-full bg-zinc-100 dark:bg-[#27272a] hover:bg-zinc-200 dark:hover:bg-zinc-700 border border-zinc-300 dark:border-zinc-700 text-zinc-800 dark:text-zinc-200 cursor-pointer"
+            >
+              {muted ? '🔇' : '🔊'}
+            </button>
+          </div>
         </div>
 
-        {isHost ? (
-          <div className="space-y-5">
-            <p className="text-zinc-700 dark:text-zinc-300 text-sm font-medium">
-              Sırayla iki kart aç; eşleşen çifti bulursan puanı kapar ve <b>bir hamle daha</b> kazanırsın! Üst üste eşleştirmeler ekstra seri bonusu verir. Eşitlikte <b>3×4 uzatma</b> açılır.
-            </p>
+        <div className="space-y-5">
+          <p className="text-zinc-700 dark:text-zinc-300 text-sm font-medium">
+            Sırayla iki kart aç; eşleşen çifti bulursan puanı kapar ve <b>bir hamle daha</b> kazanırsın! Üst üste eşleştirmeler ekstra seri bonusu verir. Eşitlikte <b>3×4 uzatma</b> açılır.
+          </p>
 
-            <div className="space-y-2.5">
-              <label className="block text-xs font-bold text-zinc-600 dark:text-zinc-400 uppercase tracking-wider">
-                Masa Boyutu
-              </label>
-              <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5">
-                {PRESET_GRIDS.map((g) => {
-                  const active =
-                    gridMode === 'preset' && selectedRows === g.rows && selectedCols === g.cols;
-                  return (
-                    <button
-                      key={g.label}
-                      type="button"
-                      onClick={() => {
-                        setGridMode('preset');
-                        setSelectedRows(g.rows);
-                        setSelectedCols(g.cols);
-                        sound.select();
-                      }}
-                      className={`py-2.5 px-3 rounded-2xl border text-center transition bento-press cursor-pointer ${
-                        active
-                          ? 'bg-teal-600 dark:bg-teal-500 border-teal-700 dark:border-teal-400 text-white shadow-[0_3px_0_#115e59]'
-                          : 'bg-zinc-100 dark:bg-[#27272a] border-zinc-300 dark:border-zinc-700 text-zinc-800 dark:text-zinc-200 hover:border-zinc-400'
-                      }`}
-                    >
-                      <div className="font-black text-sm">{g.label}</div>
-                      <div
-                        className={`text-[11px] font-bold ${
-                          active ? 'text-teal-100' : 'text-zinc-500 dark:text-zinc-400'
-                        }`}
-                      >
-                        {g.sub}
-                      </div>
-                    </button>
-                  );
-                })}
-
-                <button
-                  type="button"
-                  onClick={() => {
-                    setGridMode('custom');
-                    sound.select();
-                  }}
-                  className={`py-2.5 px-3 rounded-2xl border text-center transition bento-press cursor-pointer ${
-                    gridMode === 'custom'
-                      ? 'bg-teal-600 dark:bg-teal-500 border-teal-700 dark:border-teal-400 text-white shadow-[0_3px_0_#115e59]'
-                      : 'bg-zinc-100 dark:bg-[#27272a] border-zinc-300 dark:border-zinc-700 text-zinc-800 dark:text-zinc-200 hover:border-zinc-400'
-                  }`}
-                >
-                  <div className="font-black text-sm">✏️ Özel</div>
-                  <div
-                    className={`text-[11px] font-bold ${
-                      gridMode === 'custom' ? 'text-teal-100' : 'text-zinc-500 dark:text-zinc-400'
+          <div className="space-y-2.5">
+            <label className="block text-xs font-bold text-zinc-600 dark:text-zinc-400 uppercase tracking-wider">
+              Masa Boyutu
+            </label>
+            <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5">
+              {PRESET_GRIDS.map((g) => {
+                const active =
+                  gridMode === 'preset' && selectedRows === g.rows && selectedCols === g.cols;
+                return (
+                  <button
+                    key={g.label}
+                    type="button"
+                    disabled={!isHost}
+                    onClick={() => {
+                      if (!isHost) return;
+                      sound.select();
+                      void patchGameState('setupGridMode', 'preset');
+                      void patchGameState('rows', g.rows);
+                      void patchGameState('cols', g.cols);
+                    }}
+                    className={`py-2.5 px-3 rounded-2xl border text-center transition ${
+                      isHost ? 'bento-press cursor-pointer' : 'cursor-default'
+                    } ${
+                      active
+                        ? 'bg-teal-600 dark:bg-teal-500 border-teal-700 dark:border-teal-400 text-white shadow-[0_3px_0_#115e59]'
+                        : 'bg-zinc-100 dark:bg-[#27272a] border-zinc-300 dark:border-zinc-700 text-zinc-800 dark:text-zinc-200'
                     }`}
                   >
-                    Kendin yaz
-                  </div>
-                </button>
-              </div>
-
-              {gridMode === 'custom' && (
-                <div className="p-4 rounded-2xl bg-zinc-100 dark:bg-[#27272a]/70 border border-zinc-300 dark:border-zinc-700 space-y-2.5 animate-fade-in-up">
-                  <div className="flex items-center gap-3">
-                    <div className="flex-1">
-                      <label className="block text-[11px] font-bold text-zinc-600 dark:text-zinc-400 mb-1">
-                        Satır (2–8)
-                      </label>
-                      <input
-                        type="number"
-                        min={2}
-                        max={8}
-                        value={customRowsInput}
-                        onChange={(e) => setCustomRowsInput(e.target.value)}
-                        className="w-full p-2.5 rounded-xl bg-white dark:bg-zinc-900 border border-zinc-300 dark:border-zinc-700 text-center font-mono font-black text-zinc-900 dark:text-white focus:outline-none focus:border-teal-500"
-                      />
-                    </div>
-                    <span className="font-black text-zinc-500 pt-5">×</span>
-                    <div className="flex-1">
-                      <label className="block text-[11px] font-bold text-zinc-600 dark:text-zinc-400 mb-1">
-                        Sütun (2–8)
-                      </label>
-                      <input
-                        type="number"
-                        min={2}
-                        max={8}
-                        value={customColsInput}
-                        onChange={(e) => setCustomColsInput(e.target.value)}
-                        className="w-full p-2.5 rounded-xl bg-white dark:bg-zinc-900 border border-zinc-300 dark:border-zinc-700 text-center font-mono font-black text-zinc-900 dark:text-white focus:outline-none focus:border-teal-500"
-                      />
-                    </div>
-                  </div>
-                  {customError ? (
-                    <p className="text-xs font-bold text-rose-600 dark:text-rose-400">
-                      ⚠️ {customError}
-                    </p>
-                  ) : (
-                    <p className="text-xs font-bold text-teal-700 dark:text-teal-300">
-                      ✓ {activeRows} × {activeCols} = {totalCustomCards} kart ({totalCustomCards / 2} çift)
-                    </p>
-                  )}
-                </div>
-              )}
-            </div>
-
-            <div className="space-y-2.5">
-              <label className="block text-xs font-bold text-zinc-600 dark:text-zinc-400 uppercase tracking-wider">
-                Kart Görselleri
-              </label>
-              <div className="grid grid-cols-2 gap-2.5">
-                {(Object.keys(THEMES) as ThemeId[]).map((key) => {
-                  const t = THEMES[key];
-                  const active = selectedTheme === key;
-                  return (
-                    <button
-                      key={key}
-                      type="button"
-                      onClick={() => {
-                        setSelectedTheme(key);
-                        sound.select();
-                      }}
-                      className={`p-3 rounded-2xl border text-left space-y-1 transition bento-press cursor-pointer ${
-                        active
-                          ? 'bg-teal-50 dark:bg-teal-500/20 border-teal-600 dark:border-teal-400 ring-2 ring-teal-500/25'
-                          : 'bg-zinc-100 dark:bg-[#27272a] border-zinc-300 dark:border-zinc-700 hover:border-zinc-400'
+                    <div className="font-black text-sm">{g.label}</div>
+                    <div
+                      className={`text-[11px] font-bold ${
+                        active ? 'text-teal-100' : 'text-zinc-500 dark:text-zinc-400'
                       }`}
                     >
-                      <div className="flex items-center justify-between gap-1">
-                        <span className="font-extrabold text-xs text-zinc-900 dark:text-white">
-                          {t.label}
-                        </span>
-                        <span className="text-[10px] font-bold px-2 py-0.5 rounded-full bg-white/80 dark:bg-zinc-800 text-zinc-600 dark:text-zinc-300">
-                          {t.badge}
-                        </span>
-                      </div>
-                      <div className="text-base tracking-widest opacity-90">
-                        {t.icons.slice(0, 6).join(' ')}
-                      </div>
-                    </button>
-                  );
-                })}
-              </div>
+                      {g.sub}
+                    </div>
+                  </button>
+                );
+              })}
+
+              <button
+                type="button"
+                disabled={!isHost}
+                onClick={() => {
+                  if (!isHost) return;
+                  sound.select();
+                  void patchGameState('setupGridMode', 'custom');
+                }}
+                className={`py-2.5 px-3 rounded-2xl border text-center transition ${
+                  isHost ? 'bento-press cursor-pointer' : 'cursor-default'
+                } ${
+                  gridMode === 'custom'
+                    ? 'bg-teal-600 dark:bg-teal-500 border-teal-700 dark:border-teal-400 text-white shadow-[0_3px_0_#115e59]'
+                    : 'bg-zinc-100 dark:bg-[#27272a] border-zinc-300 dark:border-zinc-700 text-zinc-800 dark:text-zinc-200'
+                }`}
+              >
+                <div className="font-black text-sm">✏️ Özel</div>
+                <div
+                  className={`text-[11px] font-bold ${
+                    gridMode === 'custom' ? 'text-teal-100' : 'text-zinc-500 dark:text-zinc-400'
+                  }`}
+                >
+                  Kendin yaz
+                </div>
+              </button>
             </div>
 
+            {gridMode === 'custom' && (
+              <div className="p-4 rounded-2xl bg-zinc-100 dark:bg-[#27272a]/70 border border-zinc-300 dark:border-zinc-700 space-y-2.5 animate-fade-in-up">
+                <div className="flex items-center gap-3">
+                  <div className="flex-1">
+                    <label className="block text-[11px] font-bold text-zinc-600 dark:text-zinc-400 mb-1">
+                      Satır (2–8)
+                    </label>
+                    <input
+                      type="number"
+                      min={2}
+                      max={8}
+                      readOnly={!isHost}
+                      value={displayCustomRows}
+                      onChange={(e) => {
+                        if (isHost) setLocalCustomRows(e.target.value);
+                      }}
+                      className={`w-full p-2.5 rounded-xl bg-white dark:bg-zinc-900 border border-zinc-300 dark:border-zinc-700 text-center font-mono font-black text-zinc-900 dark:text-white focus:outline-none ${
+                        isHost ? 'focus:border-teal-500' : 'cursor-default'
+                      }`}
+                    />
+                  </div>
+                  <span className="font-black text-zinc-500 pt-5">×</span>
+                  <div className="flex-1">
+                    <label className="block text-[11px] font-bold text-zinc-600 dark:text-zinc-400 mb-1">
+                      Sütun (2–8)
+                    </label>
+                    <input
+                      type="number"
+                      min={2}
+                      max={8}
+                      readOnly={!isHost}
+                      value={displayCustomCols}
+                      onChange={(e) => {
+                        if (isHost) setLocalCustomCols(e.target.value);
+                      }}
+                      className={`w-full p-2.5 rounded-xl bg-white dark:bg-zinc-900 border border-zinc-300 dark:border-zinc-700 text-center font-mono font-black text-zinc-900 dark:text-white focus:outline-none ${
+                        isHost ? 'focus:border-teal-500' : 'cursor-default'
+                      }`}
+                    />
+                  </div>
+                </div>
+                {customError ? (
+                  <p className="text-xs font-bold text-rose-600 dark:text-rose-400">
+                    ⚠️ {customError}
+                  </p>
+                ) : (
+                  <p className="text-xs font-bold text-teal-700 dark:text-teal-300">
+                    ✓ {activeRows} × {activeCols} = {totalCustomCards} kart ({totalCustomCards / 2} çift)
+                  </p>
+                )}
+              </div>
+            )}
+          </div>
+
+          <div className="space-y-2.5">
+            <label className="block text-xs font-bold text-zinc-600 dark:text-zinc-400 uppercase tracking-wider">
+              Kart Görselleri
+            </label>
+            <div className="grid grid-cols-2 gap-2.5">
+              {(Object.keys(THEMES) as ThemeId[]).map((key) => {
+                const t = THEMES[key];
+                const active = selectedTheme === key;
+                return (
+                  <button
+                    key={key}
+                    type="button"
+                    disabled={!isHost}
+                    onClick={() => {
+                      if (!isHost) return;
+                      sound.select();
+                      void patchGameState('themeId', key);
+                    }}
+                    className={`p-3 rounded-2xl border text-left space-y-1 transition ${
+                      isHost ? 'bento-press cursor-pointer' : 'cursor-default'
+                    } ${
+                      active
+                        ? 'bg-teal-50 dark:bg-teal-500/20 border-teal-600 dark:border-teal-400 ring-2 ring-teal-500/25'
+                        : 'bg-zinc-100 dark:bg-[#27272a] border-zinc-300 dark:border-zinc-700'
+                    }`}
+                  >
+                    <div className="flex items-center justify-between gap-1">
+                      <span className="font-extrabold text-xs text-zinc-900 dark:text-white">
+                        {t.label}
+                      </span>
+                      <span className="text-[10px] font-bold px-2 py-0.5 rounded-full bg-white/80 dark:bg-zinc-800 text-zinc-600 dark:text-zinc-300">
+                        {t.badge}
+                      </span>
+                    </div>
+                    <div className="text-base tracking-widest opacity-90">
+                      {t.icons.slice(0, 6).join(' ')}
+                    </div>
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+
+          {isHost ? (
             <button
               onClick={() => handleStartGame()}
               disabled={Boolean(customError)}
@@ -690,15 +757,12 @@ export function MemoryMatch({
             >
               Kartları Diz ve Başla →
             </button>
-          </div>
-        ) : (
-          <div className="py-10 text-center space-y-2.5 bg-zinc-100 dark:bg-[#27272a]/50 rounded-3xl border border-zinc-200 dark:border-zinc-800">
-            <div className="text-3xl animate-bounce">🃏</div>
-            <p className="text-zinc-800 dark:text-zinc-300 font-semibold">
-              Oda kurucusu masa boyutunu ve kartları seçiyor...
-            </p>
-          </div>
-        )}
+          ) : (
+            <div className="p-3.5 rounded-2xl bg-teal-500/10 border border-teal-400/35 text-center text-xs sm:text-sm font-bold text-teal-900 dark:text-teal-200 animate-pulse">
+              👀 Host ayarları seçiyor — birazdan başlıyor...
+            </div>
+          )}
+        </div>
       </div>
     );
   }

@@ -69,7 +69,7 @@ export const GAME_REGISTRY: GamePlugin[] = [
       'Aynı anda 3 hamleden birini seçersin: 🛡️ Kalkan, 🥷 Zorla Takas veya 🤝 Barışçıl Kal (+50 bonus).',
       'Oyun boyu sadece 2 Kalkan hakkın var; kalkanı bitmiş rakipleri takip et!',
     ],
-    minPlayers: 2,
+    minPlayers: 3,
     maxPlayers: 12,
     component: BoxDuel,
   },

@@ -85,7 +85,6 @@ export function BoxDuel({
   patchGameState,
   updateRoomStatus,
 }: GameComponentProps) {
-  const [selectedRounds, setSelectedRounds] = useState<number>(5);
   const [swapMode, setSwapMode] = useState<boolean>(false);
   const [muted, setMutedState] = useState<boolean>(getMuted());
   const [timeLeft, setTimeLeft] = useState<number>(ACTION_DURATION);
@@ -93,7 +92,9 @@ export function BoxDuel({
   const rawState = room.gameState as Partial<BoxDuelState> | undefined;
   const state: BoxDuelState = rawState?.phase
     ? { ...DEFAULT_STATE, ...(rawState as BoxDuelState) }
-    : DEFAULT_STATE;
+    : { ...DEFAULT_STATE, ...(rawState || {}) };
+
+  const selectedRounds = state.totalRounds || 5;
 
   const players = Object.values(room.players || {});
   const isTieBreaker = (state.tiedPlayerIds?.length || 0) > 0;
@@ -366,7 +367,7 @@ export function BoxDuel({
     </div>
   );
 
-  // --- EKRAN 1: KURULUM ---
+  // --- EKRAN 1: KURULUM (CANLI İZLENEBİLİR) ---
   if (state.phase === 'setup') {
     return (
       <div className="space-y-5 animate-fade-in-up">
@@ -381,58 +382,66 @@ export function BoxDuel({
           </div>
           <button
             onClick={toggleMute}
-            className="text-xs font-bold px-3.5 py-1.5 rounded-full bg-zinc-100 dark:bg-[#27272a] hover:bg-zinc-200 dark:hover:bg-zinc-700 border border-zinc-300 dark:border-zinc-700 text-zinc-800 dark:text-zinc-200"
+            className="text-xs font-bold px-3.5 py-1.5 rounded-full bg-zinc-100 dark:bg-[#27272a] hover:bg-zinc-200 dark:hover:bg-zinc-700 border border-zinc-300 dark:border-zinc-700 text-zinc-800 dark:text-zinc-200 cursor-pointer"
           >
             {muted ? '🔇' : '🔊'}
           </button>
         </div>
 
-        {isHost ? (
-          <div className="space-y-5">
-            <p className="text-zinc-700 dark:text-zinc-300 text-sm font-medium">
-              Herkes kendi kutusunun içini gizlice görür. Elinde bomba varsa birine kitle, elmas varsa kalkanını yakıp yakmamaya karar ver! Oyun boyu sadece 2 kalkanın var.
-            </p>
+        <div className="space-y-5">
+          <p className="text-zinc-700 dark:text-zinc-300 text-sm font-medium">
+            Herkes kendi kutusunun içini gizlice görür. Elinde bomba varsa birine kitle, elmas varsa kalkanını yakıp yakmamaya karar ver! Oyun boyu sadece 2 kalkanın var.
+          </p>
 
-            <div className="space-y-2">
+          <div className="space-y-2">
+            <div className="flex items-center justify-between">
               <label className="block text-xs font-bold text-zinc-600 dark:text-zinc-400 uppercase tracking-wider">
                 Tur Sayısı
               </label>
-              <div className="grid grid-cols-3 gap-2.5">
-                {[4, 5, 7].map((rnd) => (
-                  <button
-                    key={rnd}
-                    type="button"
-                    onClick={() => {
-                      setSelectedRounds(rnd);
-                      sound.select();
-                    }}
-                    className={`py-2.5 rounded-full font-extrabold text-sm border transition bento-press cursor-pointer ${
-                      selectedRounds === rnd
-                        ? 'bg-violet-600 dark:bg-violet-500 border-violet-700 dark:border-violet-400 text-white shadow-[0_3px_0_#4c1d95]'
-                        : 'bg-zinc-100 dark:bg-[#27272a] border-zinc-300 dark:border-zinc-700 text-zinc-800 dark:text-zinc-300 hover:border-zinc-400'
-                    }`}
-                  >
-                    {rnd} Tur
-                  </button>
-                ))}
-              </div>
+              {!isHost && (
+                <span className="text-[11px] font-bold text-violet-700 dark:text-violet-300">
+                  👀 Host seçimi canlı izleniyor
+                </span>
+              )}
             </div>
+            <div className="grid grid-cols-3 gap-2.5">
+              {[4, 5, 7].map((rnd) => (
+                <button
+                  key={rnd}
+                  type="button"
+                  disabled={!isHost}
+                  onClick={() => {
+                    if (!isHost) return;
+                    sound.select();
+                    void patchGameState('totalRounds', rnd);
+                  }}
+                  className={`py-2.5 rounded-full font-extrabold text-sm border transition ${
+                    isHost ? 'bento-press cursor-pointer' : 'cursor-default'
+                  } ${
+                    selectedRounds === rnd
+                      ? 'bg-violet-600 dark:bg-violet-500 border-violet-700 dark:border-violet-400 text-white shadow-[0_3px_0_#4c1d95]'
+                      : 'bg-zinc-100 dark:bg-[#27272a] border-zinc-300 dark:border-zinc-700 text-zinc-800 dark:text-zinc-300'
+                  }`}
+                >
+                  {rnd} Tur
+                </button>
+              ))}
+            </div>
+          </div>
 
+          {isHost ? (
             <button
               onClick={() => handleStartGame()}
               className="w-full py-3.5 rounded-full bg-violet-600 hover:bg-violet-500 dark:bg-violet-500 dark:hover:bg-violet-400 font-display font-extrabold text-white shadow-[0_4px_0_#4c1d95] bento-press transition cursor-pointer"
             >
               Kutuları Dağıt ve Başla →
             </button>
-          </div>
-        ) : (
-          <div className="py-10 text-center space-y-2.5 bg-zinc-100 dark:bg-[#27272a]/50 rounded-3xl border border-zinc-200 dark:border-zinc-800">
-            <div className="text-3xl animate-bounce">👀</div>
-            <p className="text-zinc-800 dark:text-zinc-300 font-semibold">
-              Oda kurucusu tur sayısını seçiyor...
-            </p>
-          </div>
-        )}
+          ) : (
+            <div className="p-3.5 rounded-2xl bg-violet-500/10 border border-violet-400/35 text-center text-xs sm:text-sm font-bold text-violet-900 dark:text-violet-200 animate-pulse">
+              👀 Host ayarları seçiyor — birazdan başlıyor...
+            </div>
+          )}
+        </div>
       </div>
     );
   }

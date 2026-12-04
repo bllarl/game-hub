@@ -33,6 +33,9 @@ interface QuizQuestion {
 
 interface QuizState {
   phase: 'setup' | 'loading' | 'question' | 'reveal' | 'finished';
+  setupTopicMode?: 'custom' | 'mixed';
+  setupTopic?: string;
+  setupCustomCount?: string;
   topic: string;
   difficulty: DifficultyLevel;
   questions: QuizQuestion[];
@@ -67,6 +70,9 @@ const FACTUAL_QUIZ_RULES = `KESİN DOĞRULUK VE TEMİZ SORU KURALLARI:
 
 const DEFAULT_STATE: QuizState = {
   phase: 'setup',
+  setupTopicMode: 'custom',
+  setupTopic: '',
+  setupCustomCount: '',
   topic: '',
   difficulty: 'medium',
   questions: [],
@@ -173,18 +179,21 @@ export function EverythingQuiz({
   patchGameState,
   updateRoomStatus,
 }: GameComponentProps) {
-  const [topicMode, setTopicMode] = useState<'custom' | 'mixed'>('custom');
-  const [topicInput, setTopicInput] = useState('');
-  const [difficulty, setDifficulty] = useState<DifficultyLevel>('medium');
-  const [questionCount, setQuestionCount] = useState<number>(10);
-  const [customCount, setCustomCount] = useState<string>('');
+  const [localTopicInput, setLocalTopicInput] = useState('');
+  const [localCustomCount, setLocalCustomCount] = useState<string>('');
   const [muted, setMutedState] = useState<boolean>(getMuted());
   const [timeLeft, setTimeLeft] = useState<number>(QUESTION_DURATION);
 
   const rawState = room.gameState as Partial<QuizState> | undefined;
   const state: QuizState = rawState?.phase
     ? { ...DEFAULT_STATE, ...(rawState as QuizState) }
-    : DEFAULT_STATE;
+    : { ...DEFAULT_STATE, ...(rawState || {}) };
+
+  const topicMode: 'custom' | 'mixed' = state.setupTopicMode || 'custom';
+  const difficulty: DifficultyLevel = state.difficulty || 'medium';
+  const questionCount: number = state.mainQuestionCount || 10;
+  const displayTopicInput = isHost ? localTopicInput : state.setupTopic || '';
+  const displayCustomCount = isHost ? localCustomCount : state.setupCustomCount || '';
 
   const players = Object.values(room.players || {});
   const currentQuestion = state.questions?.[state.currentIndex];
@@ -213,10 +222,32 @@ export function EverythingQuiz({
   }
 
   useEffect(() => {
+    if (state.phase === 'setup') {
+      setLocalTopicInput(state.setupTopic || '');
+      setLocalCustomCount(state.setupCustomCount || '');
+    }
     if (state.phase === 'setup' || state.phase === 'loading') {
       streakRef.current = 0;
     }
   }, [state.phase]);
+
+  useEffect(() => {
+    if (!isHost || state.phase !== 'setup') return;
+    if (localTopicInput === (state.setupTopic || '')) return;
+    const timer = setTimeout(() => {
+      void patchGameState('setupTopic', localTopicInput);
+    }, 250);
+    return () => clearTimeout(timer);
+  }, [isHost, state.phase, localTopicInput, state.setupTopic]);
+
+  useEffect(() => {
+    if (!isHost || state.phase !== 'setup') return;
+    if (localCustomCount === (state.setupCustomCount || '')) return;
+    const timer = setTimeout(() => {
+      void patchGameState('setupCustomCount', localCustomCount);
+    }, 250);
+    return () => clearTimeout(timer);
+  }, [isHost, state.phase, localCustomCount, state.setupCustomCount]);
 
   useEffect(() => {
     if (state.phase !== 'question' || !state.questionStartedAt) {
@@ -271,9 +302,11 @@ export function EverythingQuiz({
     overrideDifficulty?: DifficultyLevel
   ) {
     const cleanTopic =
-      overrideTopic ?? (topicMode === 'mixed' ? MIXED_TOPIC_LABEL : topicInput.trim());
+      overrideTopic ?? (topicMode === 'mixed' ? MIXED_TOPIC_LABEL : localTopicInput.trim());
     const chosenDifficulty = overrideDifficulty ?? difficulty;
-    const targetCount = customCount ? Math.min(30, Math.max(1, Number(customCount))) : questionCount;
+    const targetCount = localCustomCount
+      ? Math.min(30, Math.max(1, Number(localCustomCount)))
+      : questionCount;
     if (!cleanTopic || !isHost) return;
 
     const mixed = isMixedTopic(cleanTopic);
@@ -355,6 +388,11 @@ Sadece şu JSON formatında yanıt ver:
       await updateGameState({
         ...DEFAULT_STATE,
         phase: 'setup',
+        setupTopicMode: topicMode,
+        setupTopic: localTopicInput,
+        setupCustomCount: localCustomCount,
+        difficulty: chosenDifficulty,
+        mainQuestionCount: questionCount,
         error: (err as Error).message,
       });
     }
@@ -531,7 +569,7 @@ Sadece şu JSON formatında yanıt ver:
   );
 
   if (state.phase === 'setup') {
-    const canStart = topicMode === 'mixed' || Boolean(topicInput.trim());
+    const canStart = topicMode === 'mixed' || Boolean(displayTopicInput.trim());
     const selectedDiffMeta = getDifficultyMeta(difficulty);
 
     return (
@@ -543,12 +581,19 @@ Sadece şu JSON formatında yanıt ver:
             </span>
             <h2 className="text-2xl font-black text-zinc-900 dark:text-white">🎯 Konu Sende</h2>
           </div>
-          <button
-            onClick={toggleMute}
-            className="text-xs font-bold px-3.5 py-1.5 rounded-full bg-zinc-100 dark:bg-[#27272a] hover:bg-zinc-200 dark:hover:bg-zinc-700 border border-zinc-300 dark:border-zinc-700 text-zinc-800 dark:text-zinc-200"
-          >
-            {muted ? '🔇' : '🔊'}
-          </button>
+          <div className="flex items-center gap-2">
+            {!isHost && (
+              <span className="hidden sm:inline-flex text-[11px] font-bold px-2.5 py-1 rounded-full bg-indigo-500/15 text-indigo-800 dark:text-indigo-300 border border-indigo-400/35">
+                👀 Canlı İzleme
+              </span>
+            )}
+            <button
+              onClick={toggleMute}
+              className="text-xs font-bold px-3.5 py-1.5 rounded-full bg-zinc-100 dark:bg-[#27272a] hover:bg-zinc-200 dark:hover:bg-zinc-700 border border-zinc-300 dark:border-zinc-700 text-zinc-800 dark:text-zinc-200 cursor-pointer"
+            >
+              {muted ? '🔇' : '🔊'}
+            </button>
+          </div>
         </div>
 
         {state.error && (
@@ -557,129 +602,162 @@ Sadece şu JSON formatında yanıt ver:
           </div>
         )}
 
-        {isHost ? (
-          <div className="space-y-4">
-            <p className="text-zinc-700 dark:text-zinc-300 text-sm font-medium">
-              İster kendi konunu yaz, ister <b>Ortaya Karışık</b> seçerek her soruda bambaşka bir alandan sürpriz sorularla yarış!
-            </p>
+        <div className="space-y-4">
+          <p className="text-zinc-700 dark:text-zinc-300 text-sm font-medium">
+            İster kendi konunu yaz, ister <b>Ortaya Karışık</b> seçerek her soruda bambaşka bir alandan sürpriz sorularla yarış!
+          </p>
 
-            <div className="grid grid-cols-2 gap-2.5">
-              <button
-                type="button"
-                onClick={() => {
-                  setTopicMode('custom');
-                  sound.select();
-                }}
-                className={`py-3 px-4 rounded-2xl border font-extrabold text-sm transition bento-press cursor-pointer ${
-                  topicMode === 'custom'
-                    ? 'bg-indigo-600 dark:bg-indigo-500 border-indigo-700 dark:border-indigo-400 text-white shadow-[0_3px_0_#312e81]'
-                    : 'bg-zinc-100 dark:bg-[#27272a] border-zinc-300 dark:border-zinc-700 text-zinc-800 dark:text-zinc-300 hover:border-zinc-400'
-                }`}
-              >
-                ✍️ Konu Yaz
-              </button>
-              <button
-                type="button"
-                onClick={() => {
-                  setTopicMode('mixed');
-                  sound.select();
-                }}
-                className={`py-3 px-4 rounded-2xl border font-extrabold text-sm transition bento-press cursor-pointer ${
-                  topicMode === 'mixed'
-                    ? 'bg-indigo-600 dark:bg-indigo-500 border-indigo-700 dark:border-indigo-400 text-white shadow-[0_3px_0_#312e81]'
-                    : 'bg-zinc-100 dark:bg-[#27272a] border-zinc-300 dark:border-zinc-700 text-zinc-800 dark:text-zinc-300 hover:border-zinc-400'
-                }`}
-              >
-                {MIXED_TOPIC_LABEL}
-              </button>
+          <div className="grid grid-cols-2 gap-2.5">
+            <button
+              type="button"
+              disabled={!isHost}
+              onClick={() => {
+                if (!isHost) return;
+                sound.select();
+                void patchGameState('setupTopicMode', 'custom');
+              }}
+              className={`py-3 px-4 rounded-2xl border font-extrabold text-sm transition ${
+                isHost ? 'bento-press cursor-pointer' : 'cursor-default'
+              } ${
+                topicMode === 'custom'
+                  ? 'bg-indigo-600 dark:bg-indigo-500 border-indigo-700 dark:border-indigo-400 text-white shadow-[0_3px_0_#312e81]'
+                  : 'bg-zinc-100 dark:bg-[#27272a] border-zinc-300 dark:border-zinc-700 text-zinc-800 dark:text-zinc-300'
+              }`}
+            >
+              ✍️ Konu Yaz
+            </button>
+            <button
+              type="button"
+              disabled={!isHost}
+              onClick={() => {
+                if (!isHost) return;
+                sound.select();
+                void patchGameState('setupTopicMode', 'mixed');
+              }}
+              className={`py-3 px-4 rounded-2xl border font-extrabold text-sm transition ${
+                isHost ? 'bento-press cursor-pointer' : 'cursor-default'
+              } ${
+                topicMode === 'mixed'
+                  ? 'bg-indigo-600 dark:bg-indigo-500 border-indigo-700 dark:border-indigo-400 text-white shadow-[0_3px_0_#312e81]'
+                  : 'bg-zinc-100 dark:bg-[#27272a] border-zinc-300 dark:border-zinc-700 text-zinc-800 dark:text-zinc-300'
+              }`}
+            >
+              {MIXED_TOPIC_LABEL}
+            </button>
+          </div>
+
+          {topicMode === 'custom' ? (
+            <input
+              type="text"
+              readOnly={!isHost}
+              value={displayTopicInput}
+              onChange={(e) => {
+                if (isHost) setLocalTopicInput(e.target.value);
+              }}
+              placeholder={
+                isHost
+                  ? "Örn: 90'lar Türkçe Pop, Anime, İstanbul Trafiği..."
+                  : 'Host konu yazıyor...'
+              }
+              className={`w-full p-4 rounded-2xl bg-zinc-100 dark:bg-[#27272a] border border-zinc-300 dark:border-zinc-700/80 text-zinc-900 dark:text-white placeholder-zinc-500 focus:outline-none transition ${
+                isHost
+                  ? 'focus:border-indigo-600 dark:focus:border-indigo-400'
+                  : 'cursor-default'
+              }`}
+            />
+          ) : (
+            <div className="p-4 rounded-2xl bg-indigo-50 dark:bg-indigo-500/10 border border-indigo-300/70 dark:border-indigo-400/30 text-xs sm:text-sm font-semibold text-indigo-900 dark:text-indigo-200 animate-fade-in-up">
+              🎲 70+ farklı alt alandan her soru için bağımsız konular seçilir; her oyunda bambaşka bir karışım gelir.
             </div>
+          )}
 
-            {topicMode === 'custom' ? (
-              <input
-                type="text"
-                value={topicInput}
-                onChange={(e) => setTopicInput(e.target.value)}
-                placeholder="Örn: 90'lar Türkçe Pop, Anime, İstanbul Trafiği..."
-                className="w-full p-4 rounded-2xl bg-zinc-100 dark:bg-[#27272a] border border-zinc-300 dark:border-zinc-700/80 text-zinc-900 dark:text-white placeholder-zinc-500 focus:outline-none focus:border-indigo-600 dark:focus:border-indigo-400 transition"
-              />
-            ) : (
-              <div className="p-4 rounded-2xl bg-indigo-50 dark:bg-indigo-500/10 border border-indigo-300/70 dark:border-indigo-400/30 text-xs sm:text-sm font-semibold text-indigo-900 dark:text-indigo-200 animate-fade-in-up">
-                🎲 70+ farklı alt alandan her soru için bağımsız konular seçilir; her oyunda bambaşka bir karışım gelir.
-              </div>
-            )}
-
-            {/* ZORLUK SEVİYESİ SEÇİMİ */}
-            <div className="space-y-2">
-              <label className="block text-xs font-bold text-zinc-600 dark:text-zinc-400 uppercase tracking-wider">
-                Zorluk Seviyesi
-              </label>
-              <div className="grid grid-cols-3 gap-2.5">
-                {DIFFICULTY_OPTIONS.map((opt) => {
-                  const isSelected = difficulty === opt.id;
-                  return (
-                    <button
-                      key={opt.id}
-                      type="button"
-                      onClick={() => {
-                        setDifficulty(opt.id);
-                        sound.select();
-                      }}
-                      className={`py-2.5 px-3 rounded-full font-extrabold text-xs sm:text-sm border transition bento-press cursor-pointer flex items-center justify-center gap-1.5 ${
-                        isSelected
-                          ? 'bg-indigo-600 dark:bg-indigo-500 border-indigo-700 dark:border-indigo-400 text-white shadow-[0_3px_0_#312e81]'
-                          : 'bg-zinc-100 dark:bg-[#27272a] border-zinc-300 dark:border-zinc-700 text-zinc-800 dark:text-zinc-300 hover:border-zinc-400'
-                      }`}
-                    >
-                      <span>{opt.icon}</span>
-                      <span>{opt.label}</span>
-                    </button>
-                  );
-                })}
-              </div>
-              <p className="text-[11px] font-medium text-zinc-600 dark:text-zinc-400 px-1">
-                {selectedDiffMeta.shortDesc}
-              </p>
-            </div>
-
-            <div className="space-y-2">
-              <label className="block text-xs font-bold text-zinc-600 dark:text-zinc-400 uppercase tracking-wider">
-                Soru Sayısı
-              </label>
-              <div className="grid grid-cols-4 gap-2.5">
-                {[10, 15, 20].map((count) => (
+          {/* ZORLUK SEVİYESİ SEÇİMİ */}
+          <div className="space-y-2">
+            <label className="block text-xs font-bold text-zinc-600 dark:text-zinc-400 uppercase tracking-wider">
+              Zorluk Seviyesi
+            </label>
+            <div className="grid grid-cols-3 gap-2.5">
+              {DIFFICULTY_OPTIONS.map((opt) => {
+                const isSelected = difficulty === opt.id;
+                return (
                   <button
-                    key={count}
+                    key={opt.id}
                     type="button"
+                    disabled={!isHost}
                     onClick={() => {
-                      setQuestionCount(count);
-                      setCustomCount('');
+                      if (!isHost) return;
                       sound.select();
+                      void patchGameState('difficulty', opt.id);
                     }}
-                    className={`py-2.5 rounded-full font-extrabold text-sm border transition bento-press cursor-pointer ${
-                      !customCount && questionCount === count
+                    className={`py-2.5 px-3 rounded-full font-extrabold text-xs sm:text-sm border transition flex items-center justify-center gap-1.5 ${
+                      isHost ? 'bento-press cursor-pointer' : 'cursor-default'
+                    } ${
+                      isSelected
                         ? 'bg-indigo-600 dark:bg-indigo-500 border-indigo-700 dark:border-indigo-400 text-white shadow-[0_3px_0_#312e81]'
-                        : 'bg-zinc-100 dark:bg-[#27272a] border-zinc-300 dark:border-zinc-700 text-zinc-800 dark:text-zinc-300 hover:border-zinc-400 dark:hover:border-zinc-500'
+                        : 'bg-zinc-100 dark:bg-[#27272a] border-zinc-300 dark:border-zinc-700 text-zinc-800 dark:text-zinc-300'
                     }`}
                   >
-                    {count}
+                    <span>{opt.icon}</span>
+                    <span>{opt.label}</span>
                   </button>
-                ))}
-                <input
-                  type="number"
-                  min={1}
-                  max={30}
-                  value={customCount}
-                  onChange={(e) => setCustomCount(e.target.value)}
-                  placeholder="Özel"
-                  className={`py-2.5 px-3 rounded-full text-center font-bold text-sm border bg-zinc-100 dark:bg-[#27272a] text-zinc-900 dark:text-white focus:outline-none transition ${
-                    customCount
-                      ? 'border-indigo-600 dark:border-indigo-400 ring-2 ring-indigo-500/30'
-                      : 'border-zinc-300 dark:border-zinc-700 placeholder-zinc-500'
-                  }`}
-                />
-              </div>
+                );
+              })}
             </div>
+            <p className="text-[11px] font-medium text-zinc-600 dark:text-zinc-400 px-1">
+              {selectedDiffMeta.shortDesc}
+            </p>
+          </div>
 
+          <div className="space-y-2">
+            <label className="block text-xs font-bold text-zinc-600 dark:text-zinc-400 uppercase tracking-wider">
+              Soru Sayısı
+            </label>
+            <div className="grid grid-cols-4 gap-2.5">
+              {[10, 15, 20].map((count) => (
+                <button
+                  key={count}
+                  type="button"
+                  disabled={!isHost}
+                  onClick={() => {
+                    if (!isHost) return;
+                    setLocalCustomCount('');
+                    sound.select();
+                    void patchGameState('mainQuestionCount', count);
+                    void patchGameState('setupCustomCount', '');
+                  }}
+                  className={`py-2.5 rounded-full font-extrabold text-sm border transition ${
+                    isHost ? 'bento-press cursor-pointer' : 'cursor-default'
+                  } ${
+                    !displayCustomCount && questionCount === count
+                      ? 'bg-indigo-600 dark:bg-indigo-500 border-indigo-700 dark:border-indigo-400 text-white shadow-[0_3px_0_#312e81]'
+                      : 'bg-zinc-100 dark:bg-[#27272a] border-zinc-300 dark:border-zinc-700 text-zinc-800 dark:text-zinc-300'
+                  }`}
+                >
+                  {count}
+                </button>
+              ))}
+              <input
+                type="number"
+                min={1}
+                max={30}
+                readOnly={!isHost}
+                value={displayCustomCount}
+                onChange={(e) => {
+                  if (isHost) setLocalCustomCount(e.target.value);
+                }}
+                placeholder="Özel"
+                className={`py-2.5 px-3 rounded-full text-center font-bold text-sm border bg-zinc-100 dark:bg-[#27272a] text-zinc-900 dark:text-white focus:outline-none transition ${
+                  !isHost ? 'cursor-default' : ''
+                } ${
+                  displayCustomCount
+                    ? 'border-indigo-600 dark:border-indigo-400 ring-2 ring-indigo-500/30'
+                    : 'border-zinc-300 dark:border-zinc-700 placeholder-zinc-500'
+                }`}
+              />
+            </div>
+          </div>
+
+          {isHost ? (
             <button
               onClick={() => handleStartQuiz()}
               disabled={!canStart}
@@ -687,15 +765,12 @@ Sadece şu JSON formatında yanıt ver:
             >
               Soruları Üret ve Başla →
             </button>
-          </div>
-        ) : (
-          <div className="py-10 text-center space-y-2.5 bg-zinc-100 dark:bg-[#27272a]/50 rounded-3xl border border-zinc-200 dark:border-zinc-800">
-            <div className="text-3xl animate-bounce">⏳</div>
-            <p className="text-zinc-800 dark:text-zinc-300 font-semibold">
-              Oda kurucusu quiz konusunu seçiyor...
-            </p>
-          </div>
-        )}
+          ) : (
+            <div className="p-3.5 rounded-2xl bg-indigo-500/10 border border-indigo-400/35 text-center text-xs sm:text-sm font-bold text-indigo-900 dark:text-indigo-200 animate-pulse">
+              👀 Host ayarları seçiyor — birazdan başlıyor...
+            </div>
+          )}
+        </div>
       </div>
     );
   }
@@ -873,7 +948,7 @@ Sadece şu JSON formatında yanıt ver:
           </div>
         )}
 
-<       div className="pt-3 border-t border-zinc-200 dark:border-zinc-800/90 space-y-3">
+        <div className="pt-3 border-t border-zinc-200 dark:border-zinc-800/90 space-y-3">
           <div className="flex flex-wrap gap-2">
             {eligiblePlayers.map((p) => {
               const ansIdx = state.answers?.[p.uid];
@@ -900,7 +975,7 @@ Sadece şu JSON formatında yanıt ver:
                     </span>
                     {hasAnswered ? (
                       <span className="font-mono font-black">
-                        • {letter} {isCorrect ? '✓' : '✕'}
+                        {letter} {isCorrect ? '✓' : '✕'}
                       </span>
                     ) : (
                       <span className="font-normal opacity-80">• Boş</span>

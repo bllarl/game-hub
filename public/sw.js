@@ -1,4 +1,4 @@
-const SW_VERSION = '1.9.2';
+const SW_VERSION = '1.10.0';
 
 self.addEventListener('install', () => {
   // Yeni sürüm algılandı, kullanıcı "Güncelle" diyene kadar bekle

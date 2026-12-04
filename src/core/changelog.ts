@@ -8,6 +8,14 @@ export interface ReleaseNote {
 
 export const RELEASES: ReleaseNote[] = [
 {
+    version: '1.10.0',
+    date: '05.12.2026',
+    title: 'Canlı Oyun Kurulum Ekranları',
+    highlights: [
+      'Tüm oyunların kurulum aşaması canlı izlenebilir hale getirildi; oda kurucusunun seçtiği konu, tur sayısı, zorluk ve mod ayarları tüm oyuncuların ekranında anlık görünür.',
+    ],
+},
+{
     version: '1.9.2',
     date: '03.12.2026',
     title: 'Özel Şapkalı Reaksiyon Çıkartması',

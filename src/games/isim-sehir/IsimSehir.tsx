@@ -35,6 +35,8 @@ interface CellAppeal {
 
 interface IsimSehirState {
   phase: 'setup' | 'spinning' | 'writing' | 'evaluating' | 'round_result' | 'finished';
+  setupRoundMode?: 'preset' | 'custom';
+  setupCustomRounds?: string;
   totalRounds: number;
   currentRound: number;
   roundDuration: number;
@@ -86,6 +88,8 @@ const EMPTY_ANSWERS: Record<CategoryKey, string> = {
 
 const DEFAULT_STATE: IsimSehirState = {
   phase: 'setup',
+  setupRoundMode: 'preset',
+  setupCustomRounds: '8',
   totalRounds: 5,
   currentRound: 1,
   roundDuration: 60,
@@ -151,7 +155,6 @@ function recalculateRoundWithAppeals(
     });
   });
 
-  // Onaylanan itirazları hücrelere uygula
   Object.values(appealsMap).forEach((appeal) => {
     const cell = nextRoundResults[appeal.targetUid]?.[appeal.category];
     if (!cell) return;
@@ -166,7 +169,6 @@ function recalculateRoundWithAppeals(
     }
   });
 
-  // Kategori bazında aynı cevapları (duplicate) tekrar say
   const keyCountsByCat: Record<CategoryKey, Record<string, number>> = {
     isim: {},
     sehir: {},
@@ -238,10 +240,7 @@ export function IsimSehir({
   patchGameState,
   updateRoomStatus,
 }: GameComponentProps) {
-  const [roundMode, setRoundMode] = useState<'preset' | 'custom'>('preset');
-  const [selectedRounds, setSelectedRounds] = useState<number>(5);
-  const [customRoundsInput, setCustomRoundsInput] = useState<string>('8');
-  const [selectedDuration, setSelectedDuration] = useState<number>(60);
+  const [localCustomRounds, setLocalCustomRounds] = useState<string>('8');
   const [draft, setDraft] = useState<Record<CategoryKey, string>>({ ...EMPTY_ANSWERS });
   const [slotIndex, setSlotIndex] = useState<number>(0);
   const [spinStepKey, setSpinStepKey] = useState<number>(0);
@@ -252,7 +251,12 @@ export function IsimSehir({
   const rawState = room.gameState as Partial<IsimSehirState> | undefined;
   const state: IsimSehirState = rawState?.phase
     ? { ...DEFAULT_STATE, ...(rawState as IsimSehirState) }
-    : DEFAULT_STATE;
+    : { ...DEFAULT_STATE, ...(rawState || {}) };
+
+  const roundMode: 'preset' | 'custom' = state.setupRoundMode || 'preset';
+  const selectedRounds: number = state.totalRounds || 5;
+  const selectedDuration: number = state.roundDuration || 60;
+  const displayCustomRounds = isHost ? localCustomRounds : state.setupCustomRounds || '8';
 
   const players = Object.values(room.players || {});
   const isTieBreaker = (state.tiedPlayerIds?.length || 0) > 0;
@@ -289,10 +293,22 @@ export function IsimSehir({
   }
 
   useEffect(() => {
+    if (state.phase === 'setup') {
+      setLocalCustomRounds(state.setupCustomRounds || '8');
+    }
     if (state.phase === 'spinning' || state.phase === 'setup') {
       setDraft({ ...EMPTY_ANSWERS });
     }
   }, [state.currentRound, state.phase]);
+
+  useEffect(() => {
+    if (!isHost || state.phase !== 'setup') return;
+    if (localCustomRounds === (state.setupCustomRounds || '8')) return;
+    const timer = setTimeout(() => {
+      void patchGameState('setupCustomRounds', localCustomRounds);
+    }, 250);
+    return () => clearTimeout(timer);
+  }, [isHost, state.phase, localCustomRounds, state.setupCustomRounds]);
 
   // --- 3D SLOT MAKİNESİ HARF ÇARKI ANİMASYONU & SESİ ---
   useEffect(() => {
@@ -495,7 +511,7 @@ export function IsimSehir({
     return out;
   }
 
-  const parsedCustomRounds = parseInt(customRoundsInput, 10);
+  const parsedCustomRounds = parseInt(displayCustomRounds, 10);
   const activeTotalRounds = roundMode === 'custom' ? parsedCustomRounds : selectedRounds;
   let customRoundError = '';
   if (roundMode === 'custom') {
@@ -524,6 +540,8 @@ export function IsimSehir({
 
     await updateGameState({
       phase: 'spinning',
+      setupRoundMode: roundMode,
+      setupCustomRounds: localCustomRounds,
       totalRounds: rounds,
       currentRound: 1,
       roundDuration: duration,
@@ -876,7 +894,7 @@ export function IsimSehir({
     </div>
   );
 
-  // --- EKRAN 1: KURULUM ---
+  // --- EKRAN 1: KURULUM (CANLI İZLENEBİLİR) ---
   if (state.phase === 'setup') {
     return (
       <div className="space-y-5 animate-fade-in-up">
@@ -889,111 +907,135 @@ export function IsimSehir({
               📝 İsim Şehir
             </h2>
           </div>
-          <button
-            onClick={toggleMute}
-            className="text-xs font-bold px-3.5 py-1.5 rounded-full bg-zinc-100 dark:bg-[#27272a] hover:bg-zinc-200 dark:hover:bg-zinc-700 border border-zinc-300 dark:border-zinc-700 text-zinc-800 dark:text-zinc-200"
-          >
-            {muted ? '🔇' : '🔊'}
-          </button>
+          <div className="flex items-center gap-2">
+            {!isHost && (
+              <span className="hidden sm:inline-flex text-[11px] font-bold px-2.5 py-1 rounded-full bg-amber-500/15 text-amber-900 dark:text-amber-300 border border-amber-400/35">
+                👀 Canlı İzleme
+              </span>
+            )}
+            <button
+              onClick={toggleMute}
+              className="text-xs font-bold px-3.5 py-1.5 rounded-full bg-zinc-100 dark:bg-[#27272a] hover:bg-zinc-200 dark:hover:bg-zinc-700 border border-zinc-300 dark:border-zinc-700 text-zinc-800 dark:text-zinc-200 cursor-pointer"
+            >
+              {muted ? '🔇' : '🔊'}
+            </button>
+          </div>
         </div>
 
-        {isHost ? (
-          <div className="space-y-5">
-            <p className="text-zinc-700 dark:text-zinc-300 text-sm font-medium">
-              Her turda çarktan <b>Ğ hariç</b> bir Türkçe harf gelir. 6 alanı en hızlı ve özgün şekilde doldur! Benzersiz doğru cevap <b>+10</b>, aynı doğru cevap <b>+5</b> puan getirir.
-            </p>
+        <div className="space-y-5">
+          <p className="text-zinc-700 dark:text-zinc-300 text-sm font-medium">
+            Her turda çarktan <b>Ğ hariç</b> bir Türkçe harf gelir. 6 alanı en hızlı ve özgün şekilde doldur! Benzersiz doğru cevap <b>+10</b>, aynı doğru cevap <b>+5</b> puan getirir.
+          </p>
 
-            <div className="space-y-2.5">
-              <label className="block text-xs font-bold text-zinc-600 dark:text-zinc-400 uppercase tracking-wider">
-                Tur Sayısı
-              </label>
-              <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5">
-                {[5, 10, 15].map((rnd) => {
-                  const active = roundMode === 'preset' && selectedRounds === rnd;
-                  return (
-                    <button
-                      key={rnd}
-                      type="button"
-                      onClick={() => {
-                        setRoundMode('preset');
-                        setSelectedRounds(rnd);
-                        sound.select();
-                      }}
-                      className={`py-2.5 rounded-full font-extrabold text-sm border transition bento-press cursor-pointer ${
-                        active
-                          ? 'bg-amber-500 border-amber-600 text-zinc-950 shadow-[0_3px_0_#9a3412]'
-                          : 'bg-zinc-100 dark:bg-[#27272a] border-zinc-300 dark:border-zinc-700 text-zinc-800 dark:text-zinc-300 hover:border-zinc-400'
-                      }`}
-                    >
-                      {rnd} Tur
-                    </button>
-                  );
-                })}
-                <button
-                  type="button"
-                  onClick={() => {
-                    setRoundMode('custom');
-                    sound.select();
-                  }}
-                  className={`py-2.5 rounded-full font-extrabold text-sm border transition bento-press cursor-pointer ${
-                    roundMode === 'custom'
-                      ? 'bg-amber-500 border-amber-600 text-zinc-950 shadow-[0_3px_0_#9a3412]'
-                      : 'bg-zinc-100 dark:bg-[#27272a] border-zinc-300 dark:border-zinc-700 text-zinc-800 dark:text-zinc-300 hover:border-zinc-400'
-                  }`}
-                >
-                  ✏️ Özel
-                </button>
-              </div>
-
-              {roundMode === 'custom' && (
-                <div className="p-3.5 rounded-2xl bg-zinc-100 dark:bg-[#27272a]/70 border border-zinc-300 dark:border-zinc-700 space-y-2 animate-fade-in-up">
-                  <div className="flex items-center gap-3">
-                    <label className="text-xs font-bold text-zinc-700 dark:text-zinc-300 whitespace-nowrap">
-                      Tur Sayısı (1–28):
-                    </label>
-                    <input
-                      type="number"
-                      min={1}
-                      max={28}
-                      value={customRoundsInput}
-                      onChange={(e) => setCustomRoundsInput(e.target.value)}
-                      className="w-24 p-2 rounded-xl bg-white dark:bg-zinc-900 border border-zinc-300 dark:border-zinc-700 text-center font-mono font-black text-zinc-900 dark:text-white focus:outline-none focus:border-amber-500"
-                    />
-                  </div>
-                  {customRoundError && (
-                    <p className="text-xs font-bold text-rose-600 dark:text-rose-400">
-                      ⚠️ {customRoundError}
-                    </p>
-                  )}
-                </div>
-              )}
-            </div>
-
-            <div className="space-y-2">
-              <label className="block text-xs font-bold text-zinc-600 dark:text-zinc-400 uppercase tracking-wider">
-                Tur Süresi
-              </label>
-              <div className="grid grid-cols-3 gap-2.5">
-                {[45, 60, 90].map((sec) => (
+          <div className="space-y-2.5">
+            <label className="block text-xs font-bold text-zinc-600 dark:text-zinc-400 uppercase tracking-wider">
+              Tur Sayısı
+            </label>
+            <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5">
+              {[5, 10, 15].map((rnd) => {
+                const active = roundMode === 'preset' && selectedRounds === rnd;
+                return (
                   <button
-                    key={sec}
+                    key={rnd}
                     type="button"
+                    disabled={!isHost}
                     onClick={() => {
-                      setSelectedDuration(sec);
+                      if (!isHost) return;
                       sound.select();
+                      void patchGameState('setupRoundMode', 'preset');
+                      void patchGameState('totalRounds', rnd);
                     }}
-                    className={`py-2.5 rounded-full font-extrabold text-sm border transition bento-press cursor-pointer ${
-                      selectedDuration === sec
+                    className={`py-2.5 rounded-full font-extrabold text-sm border transition ${
+                      isHost ? 'bento-press cursor-pointer' : 'cursor-default'
+                    } ${
+                      active
                         ? 'bg-amber-500 border-amber-600 text-zinc-950 shadow-[0_3px_0_#9a3412]'
-                        : 'bg-zinc-100 dark:bg-[#27272a] border-zinc-300 dark:border-zinc-700 text-zinc-800 dark:text-zinc-300 hover:border-zinc-400'
+                        : 'bg-zinc-100 dark:bg-[#27272a] border-zinc-300 dark:border-zinc-700 text-zinc-800 dark:text-zinc-300'
                     }`}
                   >
-                    ⏱ {sec} sn
+                    {rnd} Tur
                   </button>
-                ))}
-              </div>
+                );
+              })}
+              <button
+                type="button"
+                disabled={!isHost}
+                onClick={() => {
+                  if (!isHost) return;
+                  sound.select();
+                  void patchGameState('setupRoundMode', 'custom');
+                }}
+                className={`py-2.5 rounded-full font-extrabold text-sm border transition ${
+                  isHost ? 'bento-press cursor-pointer' : 'cursor-default'
+                } ${
+                  roundMode === 'custom'
+                    ? 'bg-amber-500 border-amber-600 text-zinc-950 shadow-[0_3px_0_#9a3412]'
+                    : 'bg-zinc-100 dark:bg-[#27272a] border-zinc-300 dark:border-zinc-700 text-zinc-800 dark:text-zinc-300'
+                }`}
+              >
+                ✏️ Özel
+              </button>
             </div>
 
+            {roundMode === 'custom' && (
+              <div className="p-3.5 rounded-2xl bg-zinc-100 dark:bg-[#27272a]/70 border border-zinc-300 dark:border-zinc-700 space-y-2 animate-fade-in-up">
+                <div className="flex items-center gap-3">
+                  <label className="text-xs font-bold text-zinc-700 dark:text-zinc-300 whitespace-nowrap">
+                    Tur Sayısı (1–28):
+                  </label>
+                  <input
+                    type="number"
+                    min={1}
+                    max={28}
+                    readOnly={!isHost}
+                    value={displayCustomRounds}
+                    onChange={(e) => {
+                      if (isHost) setLocalCustomRounds(e.target.value);
+                    }}
+                    className={`w-24 p-2 rounded-xl bg-white dark:bg-zinc-900 border border-zinc-300 dark:border-zinc-700 text-center font-mono font-black text-zinc-900 dark:text-white focus:outline-none ${
+                      isHost ? 'focus:border-amber-500' : 'cursor-default'
+                    }`}
+                  />
+                </div>
+                {customRoundError && (
+                  <p className="text-xs font-bold text-rose-600 dark:text-rose-400">
+                    ⚠️ {customRoundError}
+                  </p>
+                )}
+              </div>
+            )}
+          </div>
+
+          <div className="space-y-2">
+            <label className="block text-xs font-bold text-zinc-600 dark:text-zinc-400 uppercase tracking-wider">
+              Tur Süresi
+            </label>
+            <div className="grid grid-cols-3 gap-2.5">
+              {[45, 60, 90].map((sec) => (
+                <button
+                  key={sec}
+                  type="button"
+                  disabled={!isHost}
+                  onClick={() => {
+                    if (!isHost) return;
+                    sound.select();
+                    void patchGameState('roundDuration', sec);
+                  }}
+                  className={`py-2.5 rounded-full font-extrabold text-sm border transition ${
+                    isHost ? 'bento-press cursor-pointer' : 'cursor-default'
+                  } ${
+                    selectedDuration === sec
+                      ? 'bg-amber-500 border-amber-600 text-zinc-950 shadow-[0_3px_0_#9a3412]'
+                      : 'bg-zinc-100 dark:bg-[#27272a] border-zinc-300 dark:border-zinc-700 text-zinc-800 dark:text-zinc-300'
+                  }`}
+                >
+                  ⏱ {sec} sn
+                </button>
+              ))}
+            </div>
+          </div>
+
+          {isHost ? (
             <button
               onClick={() => handleStartGame()}
               disabled={Boolean(customRoundError)}
@@ -1001,15 +1043,12 @@ export function IsimSehir({
             >
               Harf Çarkını Çevir ve Başla →
             </button>
-          </div>
-        ) : (
-          <div className="py-10 text-center space-y-2.5 bg-zinc-100 dark:bg-[#27272a]/50 rounded-3xl border border-zinc-200 dark:border-zinc-800">
-            <div className="text-3xl animate-bounce">📝</div>
-            <p className="text-zinc-800 dark:text-zinc-300 font-semibold">
-              Oda kurucusu tur sayısını ve süreyi seçiyor...
-            </p>
-          </div>
-        )}
+          ) : (
+            <div className="p-3.5 rounded-2xl bg-amber-500/10 border border-amber-400/35 text-center text-xs sm:text-sm font-bold text-amber-900 dark:text-amber-200 animate-pulse">
+              👀 Host ayarları seçiyor — birazdan başlıyor...
+            </div>
+          )}
+        </div>
       </div>
     );
   }
@@ -1288,7 +1327,7 @@ export function IsimSehir({
           </div>
         </div>
 
-        {/* CANLI İTİRAZ OYLAMA KARTLARI (Mobil & Masaüstü Hızlı Erişim) */}
+        {/* CANLI İTİRAZ OYLAMA KARTLARI */}
         {openAppeals.length > 0 && (
           <div className="space-y-2.5">
             {openAppeals.map((appeal) => {
@@ -1416,7 +1455,6 @@ export function IsimSehir({
                             )}
                           </div>
 
-                          {/* HÜCRE İTİRAZ BUTONU VEYA DURUMU */}
                           {canAppeal && (
                             <button
                               type="button"
