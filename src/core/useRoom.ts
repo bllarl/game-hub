@@ -25,7 +25,21 @@ import {
   toServerTimestampValue,
 } from './clock';
 import { auth, db } from './firebase';
-import type { Player, ReactionEvent, Room, RoomStatus } from './types';
+import {
+  computeMarathonLegScores,
+  getMarathonChampions,
+  mergeMarathonTotals,
+  pickRandomMarathonQueue,
+} from './marathon';
+import type {
+  MarathonLegResult,
+  MarathonLength,
+  MarathonState,
+  Player,
+  ReactionEvent,
+  Room,
+  RoomStatus,
+} from './types';
 
 const STORAGE_ROOM_KEY = 'gamehub_active_room';
 const CODE_CHARS = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
@@ -630,6 +644,7 @@ export function useRoom() {
           updates.hostId = promotedId;
           updates.status = 'LOBBY';
           updates.gameState = {};
+          updates.marathon = deleteField();
         }
       }
 
@@ -747,6 +762,7 @@ export function useRoom() {
 
     if (status === 'LOBBY') {
       payload.gameState = {};
+      payload.marathon = deleteField();
       const specs = Object.values(room.spectators || {});
       if (specs.length > 0) {
         const now = Date.now();
@@ -758,6 +774,436 @@ export function useRoom() {
     }
 
     await updateDoc(roomDocRef, payload);
+  }
+
+  // 14. Parti Maratonu: Lobide canlı kurulum panelini aç (3 veya 5 oyunluk benzersiz seri)
+  async function openMarathonSetup(length: MarathonLength = 3) {
+    if (!room || !uid || room.hostId !== uid) return;
+    const roomDocRef = doc(db, 'rooms', room.roomCode);
+    const totalPlayerCount =
+      Object.keys(room.players || {}).length + Object.keys(room.spectators || {}).length;
+    const queue = pickRandomMarathonQueue(length, totalPlayerCount);
+
+    const draft: MarathonState = {
+      id: `mar-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+      status: 'SETUP',
+      length,
+      queue,
+      currentIndex: 0,
+      results: [],
+      totals: {},
+      championUids: [],
+      startedAt: 0,
+      finishedAt: 0,
+    };
+
+    const payload: Record<string, unknown> = {
+      status: 'LOBBY',
+      gameId: '',
+      gameState: {},
+      marathon: draft,
+      expiresAt: nextRoomExpiryDate(),
+    };
+
+    const specs = Object.values(room.spectators || {});
+    if (specs.length > 0) {
+      const now = Date.now();
+      specs.forEach((spec) => {
+        payload[`players.${spec.uid}`] = { ...spec, lastSeen: now };
+      });
+      payload.spectators = {};
+    }
+
+    await updateDoc(roomDocRef, payload);
+  }
+
+  // 15. Parti Maratonu: Host kurulum taslağını canlı güncelle (misafirler salt-okunur izler)
+  async function updateMarathonDraft(length: MarathonLength, queue: string[]) {
+    if (!room || !uid || room.hostId !== uid) return;
+    if (room.marathon?.status !== 'SETUP') return;
+
+    const uniqueQueue = Array.from(new Set(queue)).slice(0, length);
+    const roomDocRef = doc(db, 'rooms', room.roomCode);
+    await updateDoc(roomDocRef, {
+      'marathon.length': length,
+      'marathon.queue': uniqueQueue,
+      expiresAt: nextRoomExpiryDate(),
+    });
+  }
+
+  // 16. Parti Maratonu: Kurulumu iptal et ve normal lobiye dön
+  async function cancelMarathonSetup() {
+    if (!room || !uid || room.hostId !== uid) return;
+    const roomDocRef = doc(db, 'rooms', room.roomCode);
+    await updateDoc(roomDocRef, {
+      marathon: deleteField(),
+      expiresAt: nextRoomExpiryDate(),
+    });
+  }
+
+  // 17. Parti Maratonu: Seriyi ilk oyunla başlat (bekleyen seyircileri oyunculara terfi ettir)
+  async function startMarathon() {
+    if (!room || !uid || room.hostId !== uid) return;
+    const m = room.marathon;
+    if (!m || m.status !== 'SETUP') return;
+    const uniqueQueue = Array.from(new Set(m.queue || [])).slice(0, m.length);
+    if (uniqueQueue.length !== m.length) return;
+
+    const roomDocRef = doc(db, 'rooms', room.roomCode);
+    const nextMarathon: MarathonState = {
+      ...m,
+      status: 'ACTIVE',
+      queue: uniqueQueue,
+      currentIndex: 0,
+      results: [],
+      totals: {},
+      championUids: [],
+      startedAt: Date.now(),
+      finishedAt: 0,
+    };
+
+    const updates: Record<string, unknown> = {
+      status: 'PLAYING',
+      gameId: uniqueQueue[0],
+      gameState: {},
+      marathon: nextMarathon,
+      expiresAt: nextRoomExpiryDate(),
+    };
+
+    const specs = Object.values(room.spectators || {});
+    if (specs.length > 0) {
+      const now = Date.now();
+      specs.forEach((spec) => {
+        updates[`players.${spec.uid}`] = { ...spec, lastSeen: now };
+      });
+      updates.spectators = {};
+    }
+
+    await updateDoc(roomDocRef, updates);
+  }
+
+  // 18. Parti Maratonu: Oyun sonu skorunu atomik Firestore transaction ile kaydet
+  // Otomatik host devrine ve çift tetiklenmeye %100 dayanıklıdır.
+  // Ara oyunlarda kupa dağıtılmaz; yalnızca maraton finalinde şampiyona +2 🏆 ve +1 winStreak verilir.
+  async function recordMarathonGameResult(
+    legIndex: number,
+    gameId: string,
+    gameName: string,
+    rawScores: Record<string, number>
+  ) {
+    if (!room || !uid || room.hostId !== uid) return;
+    const roomDocRef = doc(db, 'rooms', room.roomCode);
+
+    await runTransaction(db, async (tx) => {
+      const snap = await tx.get(roomDocRef);
+      if (!snap.exists()) return;
+
+      const latest = snap.data() as Room;
+      if (latest.hostId !== uid) return;
+      if (latest.status !== 'PLAYING') return;
+
+      const m = latest.marathon;
+      if (!m || m.status !== 'ACTIVE') return;
+      if (m.currentIndex !== legIndex) return;
+
+      const latestPhase = (latest.gameState as { phase?: string } | undefined)?.phase;
+      if (latestPhase !== 'finished') return;
+
+      const existingResults = Array.isArray(m.results) ? m.results : [];
+      if (existingResults.some((r) => r.legIndex === legIndex)) return;
+
+      const activePlayersMap = latest.players || {};
+      const activePlayersList = Object.values(activePlayersMap);
+      const { entries, winnerUids } = computeMarathonLegScores(activePlayersList, rawScores);
+
+      const now = Date.now();
+      const legResult: MarathonLegResult = {
+        legIndex,
+        gameId,
+        gameName,
+        completedAt: now,
+        winnerUids,
+        entries,
+      };
+
+      const nextResults = [...existingResults, legResult];
+      const nextTotals = mergeMarathonTotals(m.totals || {}, legResult, activePlayersMap);
+      const isFinalLeg = legIndex + 1 >= (m.queue || []).length;
+
+      const updates: Record<string, unknown> = {
+        gameState: {},
+        expiresAt: nextRoomExpiryDate(),
+      };
+
+      // Bekleyen seyircileri bir sonraki oyun / podyum için aktif oyunculara terfi ettir
+      const specs = Object.values(latest.spectators || {});
+      if (specs.length > 0) {
+        specs.forEach((spec) => {
+          updates[`players.${spec.uid}`] = { ...spec, lastSeen: now };
+        });
+        updates.spectators = {};
+      }
+
+      if (isFinalLeg) {
+        const champions = getMarathonChampions(nextTotals);
+        const finishedMarathon: MarathonState = {
+          ...m,
+          status: 'FINISHED',
+          results: nextResults,
+          totals: nextTotals,
+          championUids: champions,
+          finishedAt: now,
+        };
+
+        updates.status = 'FINISHED';
+        updates.marathon = finishedMarathon;
+
+        if (champions.length > 0) {
+          const champSet = new Set(champions);
+          Object.keys(activePlayersMap).forEach((playerId) => {
+            if (champSet.has(playerId)) {
+              updates[`players.${playerId}.trophies`] = increment(2);
+              updates[`players.${playerId}.winStreak`] = increment(1);
+            } else {
+              updates[`players.${playerId}.winStreak`] = 0;
+            }
+          });
+        }
+      } else {
+        const nextMarathon: MarathonState = {
+          ...m,
+          status: 'ACTIVE',
+          results: nextResults,
+          totals: nextTotals,
+          championUids: [],
+          finishedAt: 0,
+        };
+        updates.status = 'SCORING';
+        updates.marathon = nextMarathon;
+      }
+
+      tx.update(roomDocRef, updates);
+    });
+  }
+
+  // 19. Parti Maratonu: Ara tablodan sıradaki oyuna geç
+  async function advanceMarathonNextGame() {
+    if (!room || !uid || room.hostId !== uid) return;
+    const roomDocRef = doc(db, 'rooms', room.roomCode);
+
+    await runTransaction(db, async (tx) => {
+      const snap = await tx.get(roomDocRef);
+      if (!snap.exists()) return;
+
+      const latest = snap.data() as Room;
+      if (latest.hostId !== uid) return;
+      if (latest.status !== 'SCORING') return;
+
+      const m = latest.marathon;
+      if (!m || m.status !== 'ACTIVE') return;
+
+      const nextIndex = m.currentIndex + 1;
+      const now = Date.now();
+      const updates: Record<string, unknown> = {
+        expiresAt: nextRoomExpiryDate(),
+      };
+
+      const specs = Object.values(latest.spectators || {});
+      if (specs.length > 0) {
+        specs.forEach((spec) => {
+          updates[`players.${spec.uid}`] = { ...spec, lastSeen: now };
+        });
+        updates.spectators = {};
+      }
+
+      if (nextIndex >= (m.queue || []).length) {
+        const champions = getMarathonChampions(m.totals || {});
+        updates.status = 'FINISHED';
+        updates.gameState = {};
+        updates.marathon = {
+          ...m,
+          status: 'FINISHED',
+          championUids: champions,
+          finishedAt: now,
+        };
+
+        if (champions.length > 0) {
+          const champSet = new Set(champions);
+          Object.keys(latest.players || {}).forEach((playerId) => {
+            if (champSet.has(playerId)) {
+              updates[`players.${playerId}.trophies`] = increment(2);
+              updates[`players.${playerId}.winStreak`] = increment(1);
+            } else {
+              updates[`players.${playerId}.winStreak`] = 0;
+            }
+          });
+        }
+      } else {
+        updates.status = 'PLAYING';
+        updates.gameId = m.queue[nextIndex];
+        updates.gameState = {};
+        updates['marathon.currentIndex'] = nextIndex;
+      }
+
+      tx.update(roomDocRef, updates);
+    });
+  }
+
+  // 20. Parti Maratonu: Ara tabloda sıradaki oyunu başka bir benzersiz oyunla değiştir
+  async function swapUpcomingMarathonGame(newGameId: string) {
+    if (!room || !uid || room.hostId !== uid) return;
+    const m = room.marathon;
+    if (!m || m.status !== 'ACTIVE' || room.status !== 'SCORING') return;
+
+    const upcomingIndex = m.currentIndex + 1;
+    if (upcomingIndex >= m.queue.length) return;
+    if (m.queue.includes(newGameId)) return;
+
+    const nextQueue = [...m.queue];
+    nextQueue[upcomingIndex] = newGameId;
+
+    await updateDoc(doc(db, 'rooms', room.roomCode), {
+      'marathon.queue': nextQueue,
+      expiresAt: nextRoomExpiryDate(),
+    });
+  }
+
+  // 21. Parti Maratonu: Aktif oyunu (PLAYING) veya sıradaki oyunu (SCORING) atla
+  async function skipMarathonGame() {
+    if (!room || !uid || room.hostId !== uid) return;
+    const roomDocRef = doc(db, 'rooms', room.roomCode);
+
+    await runTransaction(db, async (tx) => {
+      const snap = await tx.get(roomDocRef);
+      if (!snap.exists()) return;
+
+      const latest = snap.data() as Room;
+      if (latest.hostId !== uid) return;
+      const m = latest.marathon;
+      if (!m || m.status !== 'ACTIVE') return;
+
+      const now = Date.now();
+      const targetIndex = latest.status === 'SCORING' ? m.currentIndex + 1 : m.currentIndex;
+      if (targetIndex < 0 || targetIndex >= m.queue.length) return;
+
+      const nextQueue = m.queue.filter((_, idx) => idx !== targetIndex);
+      const existingResults = Array.isArray(m.results) ? m.results : [];
+      const hasAnyNext =
+        latest.status === 'SCORING'
+          ? m.currentIndex + 1 < nextQueue.length
+          : m.currentIndex < nextQueue.length;
+
+      const updates: Record<string, unknown> = {
+        expiresAt: nextRoomExpiryDate(),
+      };
+
+      const specs = Object.values(latest.spectators || {});
+      if (specs.length > 0) {
+        specs.forEach((spec) => {
+          updates[`players.${spec.uid}`] = { ...spec, lastSeen: now };
+        });
+        updates.spectators = {};
+      }
+
+      if (!hasAnyNext) {
+        if (existingResults.length > 0) {
+          const champions = getMarathonChampions(m.totals || {});
+          updates.status = 'FINISHED';
+          updates.gameState = {};
+          updates.marathon = {
+            ...m,
+            queue: nextQueue,
+            status: 'FINISHED',
+            championUids: champions,
+            finishedAt: now,
+          };
+          if (champions.length > 0) {
+            const champSet = new Set(champions);
+            Object.keys(latest.players || {}).forEach((playerId) => {
+              if (champSet.has(playerId)) {
+                updates[`players.${playerId}.trophies`] = increment(2);
+                updates[`players.${playerId}.winStreak`] = increment(1);
+              } else {
+                updates[`players.${playerId}.winStreak`] = 0;
+              }
+            });
+          }
+        } else {
+          updates.status = 'LOBBY';
+          updates.gameId = '';
+          updates.gameState = {};
+          updates.marathon = deleteField();
+        }
+      } else if (latest.status === 'SCORING') {
+        updates['marathon.queue'] = nextQueue;
+      } else {
+        updates.status = 'PLAYING';
+        updates.gameId = nextQueue[m.currentIndex];
+        updates.gameState = {};
+        updates['marathon.queue'] = nextQueue;
+      }
+
+      tx.update(roomDocRef, updates);
+    });
+  }
+
+  // 22. Parti Maratonu: Maratonu erken bitir (en az 1 oyun oynandıysa podyuma git, yoksa lobiye dön)
+  async function finishMarathonEarly() {
+    if (!room || !uid || room.hostId !== uid) return;
+    const roomDocRef = doc(db, 'rooms', room.roomCode);
+
+    await runTransaction(db, async (tx) => {
+      const snap = await tx.get(roomDocRef);
+      if (!snap.exists()) return;
+
+      const latest = snap.data() as Room;
+      if (latest.hostId !== uid) return;
+      const m = latest.marathon;
+      if (!m || m.status !== 'ACTIVE') return;
+
+      const now = Date.now();
+      const existingResults = Array.isArray(m.results) ? m.results : [];
+      const updates: Record<string, unknown> = {
+        gameState: {},
+        expiresAt: nextRoomExpiryDate(),
+      };
+
+      const specs = Object.values(latest.spectators || {});
+      if (specs.length > 0) {
+        specs.forEach((spec) => {
+          updates[`players.${spec.uid}`] = { ...spec, lastSeen: now };
+        });
+        updates.spectators = {};
+      }
+
+      if (existingResults.length > 0) {
+        const champions = getMarathonChampions(m.totals || {});
+        updates.status = 'FINISHED';
+        updates.marathon = {
+          ...m,
+          status: 'FINISHED',
+          championUids: champions,
+          finishedAt: now,
+        };
+        if (champions.length > 0) {
+          const champSet = new Set(champions);
+          Object.keys(latest.players || {}).forEach((playerId) => {
+            if (champSet.has(playerId)) {
+              updates[`players.${playerId}.trophies`] = increment(2);
+              updates[`players.${playerId}.winStreak`] = increment(1);
+            } else {
+              updates[`players.${playerId}.winStreak`] = 0;
+            }
+          });
+        }
+      } else {
+        updates.status = 'LOBBY';
+        updates.gameId = '';
+        updates.marathon = deleteField();
+      }
+
+      tx.update(roomDocRef, updates);
+    });
   }
 
   return {
@@ -777,5 +1223,14 @@ export function useRoom() {
     updateGameState,
     patchGameState,
     updateRoomStatus,
+    openMarathonSetup,
+    updateMarathonDraft,
+    cancelMarathonSetup,
+    startMarathon,
+    recordMarathonGameResult,
+    advanceMarathonNextGame,
+    swapUpcomingMarathonGame,
+    skipMarathonGame,
+    finishMarathonEarly,
   };
 }

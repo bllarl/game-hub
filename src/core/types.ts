@@ -38,6 +38,55 @@ export interface VoiceSignalPayload {
   updatedAt: number;
 }
 
+export type MarathonLength = 3 | 5;
+export type MarathonStatus = 'SETUP' | 'ACTIVE' | 'FINISHED';
+
+export interface MarathonLegPlayerScore {
+  uid: string;
+  name: string;
+  avatar: string;
+  rawScore: number;
+  rank: number;
+  rankPoints: number;
+  normalizedPoints: number;
+  totalPoints: number;
+}
+
+export interface MarathonLegResult {
+  legIndex: number;
+  gameId: string;
+  gameName: string;
+  completedAt: number;
+  winnerUids: string[];
+  entries: MarathonLegPlayerScore[];
+}
+
+export interface MarathonPlayerTotal {
+  uid: string;
+  name: string;
+  avatar: string;
+  totalPoints: number;
+  winsCount: number;
+  totalRawScore: number;
+  gamesPlayed: number;
+  lastLegPoints: number;
+  previousRank: number;
+  currentRank: number;
+}
+
+export interface MarathonState {
+  id: string;
+  status: MarathonStatus;
+  length: MarathonLength;
+  queue: string[];
+  currentIndex: number;
+  results: MarathonLegResult[];
+  totals: Record<string, MarathonPlayerTotal>;
+  championUids: string[];
+  startedAt: number;
+  finishedAt: number;
+}
+
 export interface Room {
   roomCode: string;
   hostId: string;
@@ -50,6 +99,7 @@ export interface Room {
   reactions?: Record<string, ReactionEvent>;
   voicePeers?: Record<string, VoicePeerState>;
   voiceSignals?: Record<string, VoiceSignalPayload>;
+  marathon?: MarathonState;
   gameState: Record<string, unknown>;
 }
 

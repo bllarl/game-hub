@@ -8,6 +8,16 @@ export interface ReleaseNote {
 
 export const RELEASES: ReleaseNote[] = [
 {
+    version: '1.13.0',
+    date: '05.12.2026',
+    title: 'Parti Maratonu (3 & 5 Oyunluk Turnuva)',
+    highlights: [
+      'Lobide 3 veya 5 benzersiz oyundan oluşan canlı-senkron Parti Maratonu kurulumu ve tek tıkla "🎲 Rastgele Seç" özelliği eklendi.',
+      'Her oyun için 100 MP Sıralama + 100 MP Normalize Performans (maks. 200 MP) puan sistemi, oyunlar arası Maraton Ara Tablosu ve seri sonu Genel Şampiyonluk Podyumu devreye alındı.',
+      'Maraton finalinde genel şampiyona +2 🏆 kupa ve +1 🔥 galibiyet serisi ödülü eklendi; otomatik host devri ve seyirci terfisiyle tam uyumlu çalışır.',
+    ],
+},
+{
     version: '1.12.0',
     date: '05.12.2026',
     title: 'Seri Galibiyet Çerçevesi & Şampiyon Tacı',

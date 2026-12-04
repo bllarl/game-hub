@@ -1,13 +1,17 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { sound } from './core/sound';
 import { applyTheme, getInitialTheme, type ThemeMode } from './core/theme';
-import type { GamePlugin, Player, ReactionEvent } from './core/types';
+import type { GamePlugin, Player, ReactionEvent, RoomStatus } from './core/types';
 import { getRoomCodeFromUrl, useRoom } from './core/useRoom';
 import { GAME_REGISTRY, getGameById } from './games/registry';
 import { useAppUpdate } from './core/useAppUpdate';
 import { WhatsNewModal } from './core/components/WhatsNewModal';
 import { useVoiceChat } from './core/useVoiceChat';
 import { GameIdeaModal } from './core/components/GameIdeaModal';
+import { MarathonSetupPanel } from './core/components/MarathonSetupPanel';
+import { MarathonProgressBar } from './core/components/MarathonProgressBar';
+import { MarathonIntermission } from './core/components/MarathonIntermission';
+import { MarathonPodium } from './core/components/MarathonPodium';
 
 const AVATAR_OPTIONS = [
   '🦊', '🐼', '🦁', '👾', '🤖',
@@ -483,6 +487,15 @@ export default function App() {
     updateGameState,
     patchGameState,
     updateRoomStatus,
+    openMarathonSetup,
+    updateMarathonDraft,
+    cancelMarathonSetup,
+    startMarathon,
+    recordMarathonGameResult,
+    advanceMarathonNextGame,
+    swapUpcomingMarathonGame,
+    skipMarathonGame,
+    finishMarathonEarly,
   } = useRoom();
 
   const {
@@ -533,11 +546,14 @@ export default function App() {
   const [bubbles, setBubbles] = useState<FloatingBubble[]>([]);
   const [showConfetti, setShowConfetti] = useState(false);
   const [lobbyNowMs, setLobbyNowMs] = useState(() => Date.now());
+  const [marathonRetryTick, setMarathonRetryTick] = useState(0);
 
   const seenReactionIdsRef = useRef<Set<string>>(new Set());
   const reactionInitializedRef = useRef<boolean>(false);
   const prevFinishedRef = useRef<boolean>(false);
   const trophyAwardedRef = useRef<string>('');
+  const marathonCommitRef = useRef<string>('');
+  const prevMarathonFinishedRef = useRef<boolean>(false);
   const prevRoomCodeRef = useRef<string | null>(null);
   const knownPlayerIdsRef = useRef<Set<string>>(new Set());
 
@@ -647,6 +663,12 @@ export default function App() {
     trophyAwarded?: boolean;
   };
 
+  const marathon = room?.marathon;
+  const isMarathonSetup = Boolean(room?.status === 'LOBBY' && marathon?.status === 'SETUP');
+  const isMarathonActive = Boolean(marathon?.status === 'ACTIVE');
+  const isMarathonScoring = Boolean(room?.status === 'SCORING' && marathon?.status === 'ACTIVE');
+  const isMarathonFinished = Boolean(room?.status === 'FINISHED' && marathon?.status === 'FINISHED');
+
   const isFinished = Boolean(room?.status === 'PLAYING' && gs.phase === 'finished');
   const isTensionActive = Boolean(
     room?.status === 'PLAYING' &&
@@ -655,44 +677,122 @@ export default function App() {
       gs.tiedPlayerIds.length > 0
   );
 
+  const activeGame = room?.status === 'PLAYING' ? getGameById(room.gameId) : undefined;
+
   useEffect(() => {
     if (!room) {
       prevFinishedRef.current = false;
       trophyAwardedRef.current = '';
+      marathonCommitRef.current = '';
       setShowConfetti(false);
       return;
     }
 
     if (isFinished && !prevFinishedRef.current) {
-      setShowConfetti(true);
-      sound.confetti();
-      const timer = setTimeout(() => setShowConfetti(false), 3500);
       prevFinishedRef.current = true;
 
-      if (room.hostId === uid && !gs.trophyAwarded && gs.scores) {
-        const matchKey = `${room.roomCode}-${room.gameId}-${JSON.stringify(gs.scores)}`;
-        if (trophyAwardedRef.current !== matchKey) {
-          trophyAwardedRef.current = matchKey;
-          const activeIds = Object.keys(room.players || {});
-          const scored = activeIds.map((id) => ({
-            id,
-            pts: Number(gs.scores?.[id] || 0),
-          }));
-          const maxPts = Math.max(0, ...scored.map((s) => s.pts));
-          if (maxPts > 0) {
-            const winners = scored.filter((s) => s.pts === maxPts).map((s) => s.id);
-            awardGameTrophies(winners).catch(() => {});
+      // Maraton dışındaki tekli oyunlarda konfeti + kupa ödüllendirmesi
+      if (!isMarathonActive) {
+        setShowConfetti(true);
+        sound.confetti();
+        const timer = setTimeout(() => setShowConfetti(false), 3500);
+
+        if (room.hostId === uid && !gs.trophyAwarded && gs.scores) {
+          const matchKey = `${room.roomCode}-${room.gameId}-${JSON.stringify(gs.scores)}`;
+          if (trophyAwardedRef.current !== matchKey) {
+            trophyAwardedRef.current = matchKey;
+            const activeIds = Object.keys(room.players || {});
+            const scored = activeIds.map((id) => ({
+              id,
+              pts: Number(gs.scores?.[id] || 0),
+            }));
+            const maxPts = Math.max(0, ...scored.map((s) => s.pts));
+            if (maxPts > 0) {
+              const winners = scored.filter((s) => s.pts === maxPts).map((s) => s.id);
+              awardGameTrophies(winners).catch(() => {});
+            }
           }
         }
-      }
 
-      return () => clearTimeout(timer);
+        return () => clearTimeout(timer);
+      }
     }
 
     if (!isFinished) {
       prevFinishedRef.current = false;
     }
-  }, [isFinished, room?.roomCode, room?.gameId, room?.hostId, uid, gs.trophyAwarded]);
+  }, [
+    isFinished,
+    isMarathonActive,
+    room?.roomCode,
+    room?.gameId,
+    room?.hostId,
+    uid,
+    gs.trophyAwarded,
+  ]);
+
+  // --- PARTİ MARATONU: OYUN BİTİŞİNİ DIŞ KATMAN SEVİYESİNDE YAKALA & ARA TABLOYA/PODYUMA GEÇİR ---
+  // Otomatik host devrinde yeni host yetkiyi devraldığı anda da tetiklenir (transaction idempotent).
+  useEffect(() => {
+    if (
+      !room ||
+      !uid ||
+      !isMarathonActive ||
+      !marathon ||
+      !isFinished ||
+      !activeGame ||
+      room.hostId !== uid
+    ) {
+      return;
+    }
+
+    const alreadyRecorded = (marathon.results || []).some(
+      (r) => r.legIndex === marathon.currentIndex
+    );
+    if (alreadyRecorded) return;
+
+    const commitKey = `${marathon.id}-${marathon.currentIndex}-${uid}`;
+    if (marathonCommitRef.current === commitKey) return;
+    marathonCommitRef.current = commitKey;
+
+    recordMarathonGameResult(
+      marathon.currentIndex,
+      room.gameId,
+      activeGame.name,
+      gs.scores || {}
+    ).catch((err) => {
+      console.error('recordMarathonGameResult error:', err);
+      marathonCommitRef.current = '';
+      setTimeout(() => setMarathonRetryTick((t) => t + 1), 1500);
+    });
+  }, [
+    room?.roomCode,
+    room?.status,
+    room?.hostId,
+    room?.gameId,
+    uid,
+    isMarathonActive,
+    marathon?.id,
+    marathon?.currentIndex,
+    marathon?.results?.length,
+    isFinished,
+    activeGame?.name,
+    marathonRetryTick,
+  ]);
+
+  // --- PARTİ MARATONU FİNAL PODYUMU KONFETİSİ ---
+  useEffect(() => {
+    if (isMarathonFinished && !prevMarathonFinishedRef.current) {
+      prevMarathonFinishedRef.current = true;
+      setShowConfetti(true);
+      sound.confetti();
+      const timer = setTimeout(() => setShowConfetti(false), 4500);
+      return () => clearTimeout(timer);
+    }
+    if (!isMarathonFinished) {
+      prevMarathonFinishedRef.current = false;
+    }
+  }, [isMarathonFinished]);
 
   function handleToggleTheme() {
     sound.select();
@@ -744,8 +844,14 @@ export default function App() {
     }
   }
 
-  const activeGame = room?.status === 'PLAYING' ? getGameById(room.gameId) : undefined;
-  const activeAmbient = getGameMeta(activeGame);
+  const activeAmbient =
+    isMarathonScoring || isMarathonFinished
+      ? {
+          ...getGameMeta(undefined),
+          ambientTop: 'bg-amber-400/25 dark:bg-amber-500/20',
+          ambientBottom: 'bg-indigo-400/20 dark:bg-orange-500/20',
+        }
+      : getGameMeta(activeGame);
 
   // Hem giriş ekranında hem oda ekranında çalışan sürüm bildirimi ve Yenilikler modalı
   const updateOverlays = (
@@ -937,6 +1043,25 @@ export default function App() {
     });
   }
 
+  // Mini oyunların içindeki "Lobiye Dön" çağrılarını maraton aktifken ara tabloya/podyuma yönlendir
+  async function handleGameUpdateRoomStatus(nextStatus: RoomStatus) {
+    if (isMarathonActive && marathon && nextStatus === 'LOBBY') {
+      if (!isHost) return;
+      if (gs.phase === 'finished' && activeGame) {
+        await recordMarathonGameResult(
+          marathon.currentIndex,
+          room.gameId,
+          activeGame.name,
+          gs.scores || {}
+        );
+        return;
+      }
+      await finishMarathonEarly();
+      return;
+    }
+    await updateRoomStatus(nextStatus);
+  }
+
   return (
     <div className="theme-transition relative min-h-screen bg-zinc-100 dark:bg-[#09090b] text-zinc-900 dark:text-zinc-100 p-4 sm:p-6 pb-24 flex justify-center overflow-x-hidden">
       <AmbientBackdrop
@@ -993,7 +1118,7 @@ export default function App() {
 
             {/* Mobilde sağ üstte Lobi ve Çık */}
             <div className="flex sm:hidden items-center gap-1.5 shrink-0">
-              {isHost && room.status === 'PLAYING' && (
+              {isHost && room.status === 'PLAYING' && !isMarathonActive && (
                 <button
                   type="button"
                   onClick={() => {
@@ -1083,7 +1208,7 @@ export default function App() {
             <ThemeToggleButton theme={theme} onToggle={handleToggleTheme} />
 
             {/* Masaüstünde sağda Lobi ve Çık */}
-            {isHost && room.status === 'PLAYING' && (
+            {isHost && room.status === 'PLAYING' && !isMarathonActive && (
               <button
                 type="button"
                 onClick={() => {
@@ -1149,13 +1274,60 @@ export default function App() {
         {isSpectator && (
           <div className="p-3.5 rounded-2xl bg-sky-100/90 dark:bg-sky-500/15 backdrop-blur-md border border-sky-300 dark:border-sky-400/40 text-sky-900 dark:text-sky-200 text-xs sm:text-sm font-bold flex items-center justify-between gap-2 animate-pop-in">
             <span>
-              🍿 Seyirci Modundasın — Bu oyun bitip lobiye dönüldüğünde otomatik katılacaksın! Sol alttan tepki gönderebilirsin.
+              {isMarathonActive
+                ? '🍿 Seyirci Modundasın — Bu maraton oyunu bitince ara tabloda otomatik oyuncu olarak katılacaksın! Sol alttan tepki gönderebilirsin.'
+                : '🍿 Seyirci Modundasın — Bu oyun bitip lobiye dönüldüğünde otomatik katılacaksın! Sol alttan tepki gönderebilirsin.'}
             </span>
           </div>
         )}
 
-        {/* --- 2A. EKRAN: OYUN BİLGİLENDİRME & HAZIR ONAYI --- */}
-        {showBriefing && activeGame ? (
+        {/* AKTİF MARATON İLERLEME ŞERİDİ (Oyun & Briefing üstünde) */}
+        {room.status === 'PLAYING' && isMarathonActive && marathon && (
+          <MarathonProgressBar
+            marathon={marathon}
+            isHost={isHost && !isSpectator}
+            onSkipGame={() => {
+              void skipMarathonGame();
+            }}
+            onFinishEarly={() => {
+              void finishMarathonEarly();
+            }}
+          />
+        )}
+
+        {/* --- 2A. EKRAN: MARATON ARA TABLOSU (SCORING) --- */}
+        {isMarathonScoring && marathon ? (
+          <MarathonIntermission
+            marathon={marathon}
+            players={players}
+            uid={uid}
+            isHost={isHost && !isSpectator}
+            onNextGame={() => {
+              void advanceMarathonNextGame();
+            }}
+            onSwapUpcoming={(newGameId) => {
+              void swapUpcomingMarathonGame(newGameId);
+            }}
+            onSkipUpcoming={() => {
+              void skipMarathonGame();
+            }}
+            onFinishEarly={() => {
+              void finishMarathonEarly();
+            }}
+          />
+        ) : isMarathonFinished && marathon ? (
+          /* --- 2B. EKRAN: MARATON GENEL ŞAMPİYONLUK PODYUMU (FINISHED) --- */
+          <MarathonPodium
+            marathon={marathon}
+            isHost={isHost && !isSpectator}
+            onNewMarathon={(len) => {
+              void openMarathonSetup(len);
+            }}
+            onReturnToLobby={() => {
+              void updateRoomStatus('LOBBY');
+            }}
+          />
+        ) : showBriefing && activeGame ? (
           <main className="game-surface border border-zinc-200/90 dark:border-zinc-800/90 rounded-3xl overflow-hidden animate-fade-in-up">
             <div className={`h-1.5 w-full bg-gradient-to-r ${activeAmbient.accentBar}`} />
             <div className="p-6 sm:p-7 space-y-6">
@@ -1263,24 +1435,41 @@ export default function App() {
             </div>
           </main>
         ) : room.status === 'PLAYING' && activeGame ? (
-          /* --- 2B. EKRAN: AKTİF OYUN (Seyirciye salt okunur) --- */
-          <main
-            className={`game-surface border border-zinc-200/90 dark:border-zinc-800/90 rounded-3xl overflow-hidden animate-fade-in-up ${
-              isSpectator ? 'pointer-events-none select-none opacity-95' : ''
-            }`}
-          >
-            <div className={`h-1.5 w-full bg-gradient-to-r ${activeAmbient.accentBar}`} />
-            <div className="p-5 sm:p-7">
-              <activeGame.component
-                room={room}
-                uid={uid}
-                isHost={isHost && !isSpectator}
-                updateGameState={updateGameState}
-                patchGameState={patchGameState}
-                updateRoomStatus={updateRoomStatus}
-              />
-            </div>
-          </main>
+          /* --- 2C. EKRAN: AKTİF OYUN (Seyirciye salt okunur; maratonda bitiş anında ara tabloya köprü) --- */
+          isMarathonActive && isFinished ? (
+            <main className="game-surface border border-amber-400/50 dark:border-amber-500/40 rounded-3xl overflow-hidden animate-fade-in-up">
+              <div className="h-1.5 w-full bg-gradient-to-r from-amber-400 via-orange-500 to-indigo-500" />
+              <div className="p-8 sm:p-10 text-center space-y-3">
+                <div className="inline-flex w-16 h-16 rounded-3xl bg-amber-500/15 border border-amber-400/40 items-center justify-center text-4xl animate-bounce">
+                  🏆
+                </div>
+                <h2 className="text-2xl font-black text-zinc-900 dark:text-white">
+                  {activeGame.name} Tamamlandı!
+                </h2>
+                <p className="text-sm font-semibold text-zinc-600 dark:text-zinc-400">
+                  Maraton puanları hesaplanıyor ve ara tabloya geçiliyor...
+                </p>
+              </div>
+            </main>
+          ) : (
+            <main
+              className={`game-surface border border-zinc-200/90 dark:border-zinc-800/90 rounded-3xl overflow-hidden animate-fade-in-up ${
+                isSpectator ? 'pointer-events-none select-none opacity-95' : ''
+              }`}
+            >
+              <div className={`h-1.5 w-full bg-gradient-to-r ${activeAmbient.accentBar}`} />
+              <div className="p-5 sm:p-7">
+                <activeGame.component
+                  room={room}
+                  uid={uid}
+                  isHost={isHost && !isSpectator}
+                  updateGameState={updateGameState}
+                  patchGameState={patchGameState}
+                  updateRoomStatus={handleGameUpdateRoomStatus}
+                />
+              </div>
+            </main>
+          )
         ) : (
           /* --- 3. EKRAN: LOBİ & OYUN VİTRİNİ --- */
           <main className="space-y-5 animate-fade-in-up">
@@ -1414,7 +1603,63 @@ export default function App() {
               )}
             </section>
 
+            {isMarathonSetup && marathon ? (
+              <MarathonSetupPanel
+                marathon={marathon}
+                playerCount={players.length}
+                isHost={isHost}
+                onUpdateDraft={(len, nextQueue) => {
+                  void updateMarathonDraft(len, nextQueue);
+                }}
+                onCancel={() => {
+                  void cancelMarathonSetup();
+                }}
+                onStart={() => {
+                  void startMarathon();
+                }}
+              />
+            ) : (
             <section className="game-surface border border-zinc-200/90 dark:border-zinc-800/90 rounded-3xl p-5 sm:p-6 space-y-4">
+              {/* PARTİ MARATONU ÖNE ÇIKAN BANNER */}
+              <div className="relative overflow-hidden rounded-3xl border border-amber-400/55 dark:border-amber-500/40 bg-gradient-to-r from-amber-500/12 via-orange-500/10 to-indigo-500/12 p-4 sm:p-5 flex flex-col sm:flex-row sm:items-center justify-between gap-3.5">
+                <div className="flex items-start sm:items-center gap-3.5 min-w-0">
+                  <div className="w-12 h-12 rounded-2xl bg-amber-500/20 border border-amber-400/50 flex items-center justify-center text-2xl shrink-0">
+                    🏆
+                  </div>
+                  <div className="space-y-0.5 min-w-0">
+                    <div className="flex flex-wrap items-center gap-2">
+                      <h3 className="text-base sm:text-lg font-black text-zinc-900 dark:text-white">
+                        Parti Maratonu
+                      </h3>
+                      <span className="text-[10px] font-extrabold uppercase tracking-wider px-2 py-0.5 rounded-full bg-amber-500 text-zinc-950">
+                        3 veya 5 Oyun
+                      </span>
+                    </div>
+                    <p className="text-xs text-zinc-700 dark:text-zinc-300 leading-relaxed">
+                      Art arda 3 veya 5 benzersiz oyun seç, normalize puanlarla yarış ve finalde <b>+2 🏆</b> şampiyonluk kupasını kap!
+                    </p>
+                  </div>
+                </div>
+
+                {isHost ? (
+                  <button
+                    type="button"
+                    disabled={players.length < 2}
+                    onClick={() => {
+                      sound.swoosh();
+                      void openMarathonSetup(3);
+                    }}
+                    className="self-end sm:self-center shrink-0 px-5 py-2.5 rounded-full bg-amber-500 hover:bg-amber-400 disabled:opacity-45 disabled:cursor-not-allowed text-zinc-950 font-display font-extrabold text-xs shadow-[0_4px_0_#9a3412] disabled:shadow-none bento-press transition cursor-pointer"
+                  >
+                    {players.length < 2 ? 'En az 2 kişi gerekli' : 'Maraton Kur →'}
+                  </button>
+                ) : (
+                  <span className="self-start sm:self-center shrink-0 text-[11px] font-bold px-3 py-1 rounded-full bg-white/75 dark:bg-zinc-900/75 border border-amber-400/40 text-amber-900 dark:text-amber-200">
+                    Turnuva Modu
+                  </span>
+                )}
+              </div>
+
               <div className="flex flex-wrap justify-between items-center gap-2">
                 <div>
                   <h2 className="text-2xl font-black text-zinc-900 dark:text-white">
@@ -1528,6 +1773,7 @@ export default function App() {
                 </button>
               </div>
             </section>
+            )}
           </main>
         )}
       </div>
