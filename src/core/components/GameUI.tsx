@@ -1,6 +1,8 @@
 import { useContext, useEffect, useRef, useState } from 'react';
 import { MatchSummaryContext } from '../matchSummaryContext';
+import type { ShareCardInput } from '../shareCard';
 import { MatchSummaryCard } from './MatchSummaryCard';
+import { ShareScorecardButton } from './ShareScorecardButton';
 
 type AccentTheme = 'indigo' | 'emerald' | 'amber' | 'teal' | 'rose' | 'violet';
 
@@ -188,6 +190,8 @@ export interface PodiumPlayer {
   uid: string;
   name: string;
   avatar?: string;
+  trophies?: number;
+  winStreak?: number;
 }
 
 /**
@@ -201,6 +205,7 @@ export function GamePodium({
   accent = 'indigo',
   unitLabel = 'puan',
   hideMatchSummary = false,
+  hideShareButton = false,
 }: {
   title?: string;
   subtitle: string;
@@ -209,10 +214,39 @@ export function GamePodium({
   accent?: AccentTheme;
   unitLabel?: string;
   hideMatchSummary?: boolean;
+  hideShareButton?: boolean;
 }) {
   const matchSummaryCtx = useContext(MatchSummaryContext);
   const sorted = [...players].sort(
     (a, b) => (scores?.[b.uid] || 0) - (scores?.[a.uid] || 0)
+  );
+
+  const shareCardInput: ShareCardInput = {
+    roomCode: matchSummaryCtx.roomCode || 'HUB',
+    matchType: matchSummaryCtx.matchType || 'single',
+    matchTitle: matchSummaryCtx.matchTitle || subtitle || title,
+    subtitle,
+    unitLabel,
+    players: sorted.map((p) => {
+      const livePlayer = matchSummaryCtx.playersByUid?.[p.uid];
+      return {
+        uid: p.uid,
+        name: p.name,
+        avatar: p.avatar || livePlayer?.avatar,
+        score: Number(scores?.[p.uid] || 0),
+        trophies: livePlayer?.trophies ?? p.trophies ?? 0,
+        winStreak: livePlayer?.winStreak ?? p.winStreak ?? 0,
+      };
+    }),
+    summary: hideMatchSummary ? null : matchSummaryCtx.summary,
+    persona: matchSummaryCtx.persona,
+    marathonGames: matchSummaryCtx.marathonGames,
+  };
+
+  const isSummaryLoading = Boolean(
+    !hideMatchSummary &&
+      matchSummaryCtx.enabled &&
+      (!matchSummaryCtx.summary || matchSummaryCtx.summary.status === 'loading')
   );
 
   const first = sorted[0];
@@ -352,6 +386,16 @@ export function GamePodium({
             players={sorted}
             isHost={matchSummaryCtx.isHost}
             onRegenerate={matchSummaryCtx.onRegenerate}
+          />
+        </div>
+      )}
+
+      {/* PAYLAŞILABİLİR MAÇ KARNESİ BUTONU */}
+      {!hideShareButton && sorted.length > 0 && (
+        <div className="pt-1">
+          <ShareScorecardButton
+            cardInput={shareCardInput}
+            summaryLoading={isSummaryLoading}
           />
         </div>
       )}

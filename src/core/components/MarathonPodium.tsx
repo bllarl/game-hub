@@ -1,10 +1,14 @@
+import { useContext } from 'react';
 import {
   marathonTotalsToScoreMap,
   sortMarathonTotals,
 } from '../marathon';
+import { MatchSummaryContext } from '../matchSummaryContext';
+import type { ShareCardInput } from '../shareCard';
 import { sound } from '../sound';
 import type { MarathonLength, MarathonState } from '../types';
 import { GamePodium } from './GameUI';
+import { ShareScorecardButton } from './ShareScorecardButton';
 
 interface MarathonPodiumProps {
   marathon: MarathonState;
@@ -19,6 +23,7 @@ export function MarathonPodium({
   onNewMarathon,
   onReturnToLobby,
 }: MarathonPodiumProps) {
+  const matchSummaryCtx = useContext(MatchSummaryContext);
   const standings = sortMarathonTotals(marathon.totals || {});
   const scoreMap = marathonTotalsToScoreMap(marathon.totals || {});
   const podiumPlayers = standings.map((s) => ({
@@ -32,6 +37,33 @@ export function MarathonPodium({
   );
   const results = Array.isArray(marathon.results) ? marathon.results : [];
 
+  const marathonShareInput: ShareCardInput = {
+    roomCode: matchSummaryCtx.roomCode || 'HUB',
+    matchType: 'marathon',
+    matchTitle: `🏆 Parti Maratonu (${results.length} Oyun)`,
+    subtitle: `🏆 ${results.length} Oyunluk Turnuva Genel Sıralaması`,
+    unitLabel: 'MP',
+    players: standings.map((s) => {
+      const livePlayer = matchSummaryCtx.playersByUid?.[s.uid];
+      return {
+        uid: s.uid,
+        name: s.name,
+        avatar: s.avatar || livePlayer?.avatar,
+        score: s.totalPoints,
+        trophies: livePlayer?.trophies ?? 0,
+        winStreak: livePlayer?.winStreak ?? 0,
+      };
+    }),
+    summary: matchSummaryCtx.summary,
+    persona: matchSummaryCtx.persona,
+    marathonGames: results.map((r) => r.gameName).filter(Boolean),
+  };
+
+  const isSummaryLoading = Boolean(
+    matchSummaryCtx.enabled &&
+      (!matchSummaryCtx.summary || matchSummaryCtx.summary.status === 'loading')
+  );
+
   return (
     <main className="game-surface border border-amber-400/60 dark:border-amber-500/45 rounded-3xl overflow-hidden animate-fade-in-up">
       <div className="h-2 w-full bg-gradient-to-r from-amber-400 via-yellow-400 to-orange-500" />
@@ -44,6 +76,7 @@ export function MarathonPodium({
           scores={scoreMap}
           accent="amber"
           unitLabel="MP"
+          hideShareButton
         />
 
         {/* ŞAMPİYONLUK ÖDÜL BANDI */}
@@ -64,6 +97,14 @@ export function MarathonPodium({
               </span>
             </div>
           </div>
+        )}
+
+        {/* PAYLAŞILABİLİR MARATON KARNESİ BUTONU */}
+        {standings.length > 0 && (
+          <ShareScorecardButton
+            cardInput={marathonShareInput}
+            summaryLoading={isSummaryLoading}
+          />
         )}
 
         {/* GENEL İSTATİSTİK / EŞİTLİK BOZUCU ÖZETİ */}

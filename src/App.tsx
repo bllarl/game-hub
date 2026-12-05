@@ -1231,6 +1231,16 @@ export default function App() {
             void runMatchSummaryGeneration(true);
           }
         : undefined,
+    roomCode: room.roomCode,
+    matchType: isMarathonFinished ? 'marathon' : 'single',
+    matchTitle: isMarathonFinished
+      ? `🏆 Parti Maratonu (${marathon?.results?.length || marathon?.length || 0} Oyun)`
+      : activeGame?.name || 'Game Hub',
+    playersByUid: room.players || {},
+    marathonGames:
+      isMarathonFinished && marathon
+        ? (marathon.results || []).map((r) => r.gameName).filter(Boolean)
+        : undefined,
   };
 
   return (

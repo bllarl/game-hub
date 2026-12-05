@@ -8,6 +8,16 @@ export interface ReleaseNote {
 
 export const RELEASES: ReleaseNote[] = [
 {
+    version: '2.0.0',
+    date: '05.12.2026',
+    title: 'Paylaşılabilir Maç Karnesi',
+    highlights: [
+      'Tekil oyun podyumu (GamePodium) ve Parti Maratonu final podyumuna tek tıkla "📸 Skor Kartını Paylaş" özelliği eklendi.',
+      'Harici kütüphane olmadan tarayıcıda saf HTML5 Canvas ile 1080×1350 koyu/altın parti temalı PNG sonuç kartı üretilir; Game Hub başlığı, oda kodu, ilk 3 podyum sıralaması (avatar, puan, kupa/seri rozeti), AI Hakem yorumu ve oyuncu mini ünvanları şık tipografiyle yer alır.',
+      'Mobilde Web Share API (navigator.share) ile WhatsApp ve sistem paylaşım menüsüne doğrudan PNG gönderilir; masaüstünde veya desteklenmeyen tarayıcılarda görsel otomatik indirilir ve onay bildirimi gösterilir.',
+    ],
+},
+{
     version: '1.14.0',
     date: '05.12.2026',
     title: 'AI Hakem Karakteri & Maç Özeti',
