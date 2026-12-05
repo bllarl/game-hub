@@ -317,6 +317,20 @@ function getGameMeta(game?: GamePlugin, fallbackIndex = 0): GameVisualMeta {
     };
   }
 
+  if (key.includes('flag') || key.includes('bayrak') || key.includes('🏁')) {
+    return {
+      tag: 'Bayrak Yarışı',
+      duration: '~4 dk',
+      icon: '🏁',
+      accentBar: 'from-sky-500 via-cyan-500 to-emerald-400',
+      badge: 'bg-sky-500/15 text-sky-800 dark:text-sky-200 border-sky-400/45',
+      glow: 'hover:border-sky-400/80 hover:shadow-[0_14px_34px_-16px_rgba(14,165,233,0.45)]',
+      btn: 'bg-sky-500 hover:bg-sky-400 text-zinc-950 shadow-[0_4px_0_#0369a1]',
+      ambientTop: 'bg-sky-500/20 dark:bg-sky-500/20',
+      ambientBottom: 'bg-emerald-400/20 dark:bg-cyan-500/18',
+    };
+  }
+
   if (key.includes('eşini') || key.includes('memory') || key.includes('🃏')) {
     return {
       ...FALLBACK_THEMES[3],
@@ -2112,7 +2126,7 @@ export default function App() {
               </div>
 
               <div className="flex flex-wrap justify-between items-center gap-2">
-                <div>
+                <div className="min-w-0">
                   <h2 className="text-2xl font-black text-zinc-900 dark:text-white">
                     Oyun Vitrini
                   </h2>
@@ -2120,71 +2134,79 @@ export default function App() {
                     Modu seç, kuralları gör ve herkes hazır olunca başla
                   </p>
                 </div>
-                {!isHost && (
-                  <span className="text-xs font-semibold px-3 py-1.5 rounded-full bg-zinc-100 dark:bg-zinc-800 border border-zinc-200 dark:border-zinc-700 text-zinc-700 dark:text-zinc-300 animate-pulse">
-                    Host'un oyun seçmesi bekleniyor...
-                  </span>
-                )}
-              </div>
-
-              {/* KATEGORİ SEKMELERİ + GRUBA UYGUN FİLTRESİ */}
-              <div className="flex items-center gap-2 min-w-0">
-                <div className="flex-1 min-w-0 flex items-center gap-1.5 overflow-x-auto no-scrollbar py-0.5">
+                <div className="flex items-center gap-2 shrink-0">
+                  {!isHost && (
+                    <span className="hidden sm:inline-flex text-xs font-semibold px-3 py-1.5 rounded-full bg-zinc-100 dark:bg-zinc-800 border border-zinc-200 dark:border-zinc-700 text-zinc-700 dark:text-zinc-300 animate-pulse">
+                      Host'un oyun seçmesi bekleniyor...
+                    </span>
+                  )}
                   <button
                     type="button"
                     onClick={() => {
                       sound.select();
-                      setSelectedCategory('all');
+                      setGroupFitOnly((prev) => !prev);
                     }}
-                    className={`shrink-0 inline-flex items-center gap-1 px-3 py-1.5 rounded-full text-xs font-extrabold border transition cursor-pointer whitespace-nowrap bento-press ${
-                      selectedCategory === 'all'
-                        ? 'bg-indigo-600 dark:bg-indigo-500 text-white border-indigo-600 dark:border-indigo-500 shadow-sm'
-                        : 'bg-zinc-100/90 dark:bg-[#27272a]/90 text-zinc-700 dark:text-zinc-300 border-zinc-200 dark:border-zinc-700 hover:border-indigo-400/60'
+                    title={`${players.length} kişilik gruba uygun oyunları filtrele`}
+                    aria-pressed={groupFitOnly}
+                    className={`shrink-0 inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full text-xs font-extrabold border transition cursor-pointer whitespace-nowrap bento-press ${
+                      groupFitOnly
+                        ? 'bg-emerald-500 text-zinc-950 border-emerald-500 shadow-sm'
+                        : 'bg-white/90 dark:bg-[#222227]/90 text-zinc-700 dark:text-zinc-200 border-zinc-300 dark:border-zinc-700 hover:border-emerald-400'
                     }`}
                   >
-                    <span>🎯</span>
-                    <span>Tümü</span>
+                    <span>👥</span>
+                    <span>Gruba Uygun</span>
                   </button>
-
-                  {GAME_CATEGORIES.map((cat) => {
-                    const active = selectedCategory === cat.id;
-                    return (
-                      <button
-                        key={cat.id}
-                        type="button"
-                        onClick={() => {
-                          sound.select();
-                          setSelectedCategory(cat.id);
-                        }}
-                        className={`shrink-0 inline-flex items-center gap-1 px-3 py-1.5 rounded-full text-xs font-extrabold border transition cursor-pointer whitespace-nowrap bento-press ${
-                          active
-                            ? 'bg-indigo-600 dark:bg-indigo-500 text-white border-indigo-600 dark:border-indigo-500 shadow-sm'
-                            : 'bg-zinc-100/90 dark:bg-[#27272a]/90 text-zinc-700 dark:text-zinc-300 border-zinc-200 dark:border-zinc-700 hover:border-indigo-400/60'
-                        }`}
-                      >
-                        <span>{cat.icon}</span>
-                        <span>{cat.label}</span>
-                      </button>
-                    );
-                  })}
                 </div>
+              </div>
 
+              {!isHost && (
+                <div className="sm:hidden">
+                  <span className="inline-flex text-[11px] font-semibold px-3 py-1 rounded-full bg-zinc-100 dark:bg-zinc-800 border border-zinc-200 dark:border-zinc-700 text-zinc-700 dark:text-zinc-300 animate-pulse">
+                    Host'un oyun seçmesi bekleniyor...
+                  </span>
+                </div>
+              )}
+
+              {/* KATEGORİ SEKMELERİ (Mobilde tam genişlik, tek satır, iki yönlü akıcı kaydırma) */}
+              <div className="w-full min-w-0 -mx-0.5 px-0.5 flex flex-nowrap items-center gap-2 overflow-x-auto touch-pan-x no-scrollbar py-1">
                 <button
                   type="button"
                   onClick={() => {
                     sound.select();
-                    setGroupFitOnly((prev) => !prev);
+                    setSelectedCategory('all');
                   }}
-                  title={`${players.length} kişilik gruba uygun oyunları filtrele`}
-                  className={`shrink-0 inline-flex items-center gap-1 px-2.5 sm:px-3 py-1.5 rounded-full text-[11px] sm:text-xs font-extrabold border transition cursor-pointer whitespace-nowrap bento-press ${
-                    groupFitOnly
-                      ? 'bg-emerald-500 text-zinc-950 border-emerald-500 shadow-sm'
-                      : 'bg-white/90 dark:bg-[#222227]/90 text-zinc-700 dark:text-zinc-200 border-zinc-300 dark:border-zinc-700 hover:border-emerald-400'
+                  className={`shrink-0 whitespace-nowrap inline-flex items-center gap-1 px-3 py-1.5 rounded-full text-xs font-extrabold border transition cursor-pointer bento-press ${
+                    selectedCategory === 'all'
+                      ? 'bg-indigo-600 dark:bg-indigo-500 text-white border-indigo-600 dark:border-indigo-500 shadow-sm'
+                      : 'bg-zinc-100/90 dark:bg-[#27272a]/90 text-zinc-700 dark:text-zinc-300 border-zinc-200 dark:border-zinc-700 hover:border-indigo-400/60'
                   }`}
                 >
-                  <span>👥</span>
-                  <span>Gruba Uygun</span>
+                  <span>🎯</span>
+                  <span>Tümü</span>
                 </button>
+
+                {GAME_CATEGORIES.map((cat) => {
+                  const active = selectedCategory === cat.id;
+                  return (
+                    <button
+                      key={cat.id}
+                      type="button"
+                      onClick={() => {
+                        sound.select();
+                        setSelectedCategory(cat.id);
+                      }}
+                      className={`shrink-0 whitespace-nowrap inline-flex items-center gap-1 px-3 py-1.5 rounded-full text-xs font-extrabold border transition cursor-pointer bento-press ${
+                        active
+                          ? 'bg-indigo-600 dark:bg-indigo-500 text-white border-indigo-600 dark:border-indigo-500 shadow-sm'
+                          : 'bg-zinc-100/90 dark:bg-[#27272a]/90 text-zinc-700 dark:text-zinc-300 border-zinc-200 dark:border-zinc-700 hover:border-indigo-400/60'
+                      }`}
+                    >
+                      <span>{cat.icon}</span>
+                      <span>{cat.label}</span>
+                    </button>
+                  );
+                })}
               </div>
 
               {(() => {

@@ -8,6 +8,19 @@ export interface ReleaseNote {
 
 export const RELEASES: ReleaseNote[] = [
 {
+    version: '2.3.0',
+    date: '05.12.2026',
+    title: 'Yeni Oyun: 🏁 Bayrak Bilmece & Mobil Kategori Düzeltmesi',
+    highlights: [
+      'Yeni parti oyunu 🏁 Bayrak Bilmece eklendi! 190+ doğrulanmış ülke bayrağı, 10/15/20 bayrak seçeneği, Kolay/Orta/Zor seviyeleri, 20 saniyelik süre ve +1..+3 hız bonusu ile arkadaşlarınla yarış.',
+      'Zor modda birbirine ikiz kadar benzeyen bayraklar çeldirici olarak gelir; zirvede eşitlik olursa ani ölüm uzatma bayrağı açılır.',
+      'Bayrak görselleri tüm telefon ve bilgisayarlarda net görünecek şekilde çapraz platform yüksek çözünürlüklü görsellerle (SVG yedekli) sunulur.',
+    ],
+    fixes: [
+      'Dar telefon ekranlarında Oyun Vitrini kategori sekmelerinin tek satırda sağa-sola akıcı kaydırılması ve "👥 Gruba Uygun" filtresinin çakışmadan tek dokunuşla erişilebilir kalması sağlandı.',
+    ],
+},
+{
     version: '2.2.0',
     date: '05.12.2026',
     title: 'Kategori Vitrini, Lobi Durum Rozetleri & Gizli Kasa Altyapısı',

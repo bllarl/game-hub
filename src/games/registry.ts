@@ -35,6 +35,9 @@ const MemoryMatch = lazy(() =>
 const IsimSehir = lazy(() =>
   import('./isim-sehir/IsimSehir').then((m) => ({ default: m.IsimSehir }))
 );
+const FlagQuiz = lazy(() =>
+  import('./flag-quiz/FlagQuiz').then((m) => ({ default: m.FlagQuiz }))
+);
 
 export const GAME_REGISTRY: GamePlugin[] = [
   {
@@ -155,6 +158,23 @@ export const GAME_REGISTRY: GamePlugin[] = [
     minPlayers: 2,
     maxPlayers: 12,
     component: IsimSehir,
+  },
+  {
+    id: 'flag-quiz',
+    name: '🏁 Bayrak Bilmece',
+    description: '190+ ülke bayrağı arasından doğru ülkeyi en hızlı sen bil; hız bonusunu kap, ikiz bayrak tuzaklarına düşme!',
+    howToPlay: [
+      'Oda kurucusu bayrak sayısını (10, 15 veya 20) ve zorluğu (Kolay, Orta, Zor) seçer.',
+      'Her bayrak için 20 saniyen var; doğru cevap +10 puan, hızlı bilmek +1 ile +3 arası hız bonusu getirir.',
+      'Zor modda birbirine çok benzeyen ikiz bayraklar çeldirici olur; zirvede eşitlik çıkarsa uzatma bayrağı açılır.',
+    ],
+    category: 'party',
+    pace: 'quick',
+    marathonEligible: true,
+    resultMode: 'ranked',
+    minPlayers: 2,
+    maxPlayers: 12,
+    component: FlagQuiz,
   },
 ];
 

@@ -228,6 +228,10 @@ export function buildSingleGameMatchFacts(params: {
     highlights.push(`Oyun modu: ${mode}`);
   }
 
+  if (game.id === 'flag-quiz' && Array.isArray(gameState.questions)) {
+    highlights.push(`Toplam ${gameState.questions.length} ülke bayrağı soruldu.`);
+  }
+
   const shieldsLeft = (gameState.shieldsLeft as Record<string, number> | undefined) || undefined;
   const pairsFound = (gameState.pairsFound as Record<string, number> | undefined) || undefined;
 

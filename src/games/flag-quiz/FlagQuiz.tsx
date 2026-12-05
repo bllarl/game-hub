@@ -1,0 +1,899 @@
+import { useEffect, useRef, useState } from 'react';
+import { AnimatedScoreBadge, GamePodium } from '../../core/components/GameUI';
+import {
+  DIFFICULTY_OPTIONS,
+  getDifficultyMeta,
+  type DifficultyLevel,
+} from '../../core/difficulty';
+import { getMuted, setMuted, sound } from '../../core/sound';
+import type { GameComponentProps } from '../../core/types';
+import {
+  buildFlagQuestions,
+  FLAG_POOL,
+  getFlagPngUrl,
+  getFlagSvgUrl,
+  type GeneratedFlagQuestion,
+} from '../../data/pools/flags';
+
+interface PlayerFlagAnswer {
+  optionIndex: number;
+  submittedAt: number;
+}
+
+interface RoundGain {
+  base: number;
+  speedBonus: number;
+  total: number;
+}
+
+interface FlagQuizState {
+  phase: 'setup' | 'playing' | 'reveal' | 'finished';
+  difficulty: DifficultyLevel;
+  mainQuestionCount: number;
+  roundEndIndex: number;
+  currentIndex: number;
+  questions: GeneratedFlagQuestion[];
+  questionStartedAt: number;
+  phaseStartedAt: number;
+  answers: Record<string, PlayerFlagAnswer>;
+  lastRoundGains: Record<string, RoundGain>;
+  scores: Record<string, number>;
+  tiedPlayerIds: string[];
+  briefingPassed?: boolean;
+}
+
+const QUESTION_DURATION = 20;
+const REVEAL_DURATION_MS = 2500;
+const BASE_CORRECT_POINTS = 10;
+const ROUND_COUNT_OPTIONS = [10, 15, 20] as const;
+const OPTION_LETTERS = ['A', 'B', 'C', 'D'];
+
+const DIFFICULTY_FLAG_HINTS: Record<DifficultyLevel, string> = {
+  easy: 'Tanıdık ve popüler dünya bayrakları gelir.',
+  medium: 'Klasik ve orta seviye bayraklar karışık gelir; arada kafa karıştıran şıklar çıkar.',
+  hard: 'Nadir bayraklar ve birbirine ikiz kadar benzeyen bayrak çeldiricileri masaya düşer!',
+};
+
+const DEFAULT_STATE: FlagQuizState = {
+  phase: 'setup',
+  difficulty: 'medium',
+  mainQuestionCount: 10,
+  roundEndIndex: 10,
+  currentIndex: 0,
+  questions: [],
+  questionStartedAt: 0,
+  phaseStartedAt: 0,
+  answers: {},
+  lastRoundGains: {},
+  scores: {},
+  tiedPlayerIds: [],
+};
+
+function computeSpeedBonus(questionStartedAt: number, submittedAt: number): number {
+  const elapsedSec = Math.max(0, (submittedAt - questionStartedAt) / 1000);
+  const remainingSec = Math.max(0, QUESTION_DURATION - elapsedSec);
+  const bonus = Math.ceil((remainingSec / QUESTION_DURATION) * 3);
+  return Math.min(3, Math.max(1, bonus));
+}
+
+function FlagImage({ code }: { code: string }) {
+  const [sourceMode, setSourceMode] = useState<'png' | 'svg' | 'fallback'>('png');
+  const [loaded, setLoaded] = useState(false);
+
+  useEffect(() => {
+    setSourceMode('png');
+    setLoaded(false);
+  }, [code]);
+
+  if (sourceMode === 'fallback') {
+    return (
+      <div className="w-full max-w-[300px] aspect-[3/2] mx-auto rounded-2xl bg-zinc-200/80 dark:bg-zinc-800 border border-zinc-300 dark:border-zinc-700 flex flex-col items-center justify-center gap-1.5 text-zinc-500 dark:text-zinc-400">
+        <span className="text-4xl">🏁</span>
+        <span className="text-xs font-bold">Bayrak görseli yüklenemedi</span>
+      </div>
+    );
+  }
+
+  const src = sourceMode === 'png' ? getFlagPngUrl(code) : getFlagSvgUrl(code);
+
+  return (
+    <div className="relative w-full max-w-[300px] sm:max-w-[320px] aspect-[3/2] mx-auto rounded-2xl overflow-hidden bg-zinc-200/70 dark:bg-zinc-900/90 border-2 border-zinc-300/90 dark:border-zinc-700/90 shadow-lg flex items-center justify-center select-none">
+      {!loaded && (
+        <div className="absolute inset-0 animate-pulse bg-gradient-to-r from-zinc-200 via-zinc-100 to-zinc-200 dark:from-zinc-800 dark:via-zinc-700 dark:to-zinc-800" />
+      )}
+      <img
+        key={`${code}-${sourceMode}`}
+        src={src}
+        alt="Ülke bayrağı"
+        draggable={false}
+        onLoad={() => setLoaded(true)}
+        onError={() => {
+          setLoaded(false);
+          setSourceMode((prev) => (prev === 'png' ? 'svg' : 'fallback'));
+        }}
+        className={`w-full h-full object-contain p-1.5 transition-opacity duration-200 ${
+          loaded ? 'opacity-100' : 'opacity-0'
+        }`}
+      />
+    </div>
+  );
+}
+
+export function FlagQuiz({
+  room,
+  uid,
+  isHost,
+  updateGameState,
+  patchGameState,
+  updateRoomStatus,
+}: GameComponentProps) {
+  const [muted, setMutedState] = useState<boolean>(getMuted());
+  const [timeLeft, setTimeLeft] = useState<number>(QUESTION_DURATION);
+  const [revealProgress, setRevealProgress] = useState<number>(100);
+
+  const rawState = room.gameState as Partial<FlagQuizState> | undefined;
+  const state: FlagQuizState = rawState?.phase
+    ? { ...DEFAULT_STATE, ...(rawState as FlagQuizState) }
+    : { ...DEFAULT_STATE, ...(rawState || {}) };
+
+  const difficulty: DifficultyLevel = state.difficulty || 'medium';
+  const roundCount: number = ROUND_COUNT_OPTIONS.includes(
+    state.mainQuestionCount as (typeof ROUND_COUNT_OPTIONS)[number]
+  )
+    ? state.mainQuestionCount
+    : 10;
+
+  const players = Object.values(room.players || {});
+  const currentQuestion = state.questions?.[state.currentIndex];
+  const myAnswer = state.answers?.[uid];
+  const isTieBreaker = (state.tiedPlayerIds?.length || 0) > 0;
+  const activeDifficultyMeta = getDifficultyMeta(difficulty);
+  const isMarathonActive = room.marathon?.status === 'ACTIVE';
+
+  const eligiblePlayers = isTieBreaker
+    ? players.filter((p) => state.tiedPlayerIds.includes(p.uid))
+    : players;
+  const canIAnswer = !isTieBreaker || state.tiedPlayerIds.includes(uid);
+
+  const allAnswered =
+    eligiblePlayers.length > 0 &&
+    eligiblePlayers.every((p) => state.answers?.[p.uid] !== undefined);
+
+  const prevPhaseRef = useRef<string>(state.phase);
+  const lastTickSecRef = useRef<number>(QUESTION_DURATION);
+  const autoRevealedRef = useRef<number>(0);
+  const autoAdvancedRef = useRef<number>(0);
+  const streakRef = useRef<number>(0);
+  const busyRef = useRef<boolean>(false);
+  const stateRef = useRef<FlagQuizState>(state);
+  const playersRef = useRef(players);
+  const eligiblePlayersRef = useRef(eligiblePlayers);
+
+  stateRef.current = state;
+  playersRef.current = players;
+  eligiblePlayersRef.current = eligiblePlayers;
+
+  function toggleMute() {
+    const next = !muted;
+    setMuted(next);
+    setMutedState(next);
+  }
+
+  // Sıradaki bayrağı sessizce ön yükle (DOM'a ülke kodu eklemeden)
+  useEffect(() => {
+    if (state.phase !== 'playing' && state.phase !== 'reveal') return;
+    const nextQ = state.questions?.[state.currentIndex + 1];
+    if (!nextQ?.code) return;
+    const preload = new Image();
+    preload.src = getFlagPngUrl(nextQ.code);
+  }, [state.phase, state.currentIndex, state.questions]);
+
+  useEffect(() => {
+    if (state.phase === 'setup') {
+      streakRef.current = 0;
+    }
+    busyRef.current = false;
+  }, [state.phase, state.currentIndex, isHost]);
+
+  // 20 sn soru sayacı + süre bitince otomatik reveal
+  useEffect(() => {
+    if (state.phase !== 'playing' || !state.questionStartedAt) {
+      setTimeLeft(QUESTION_DURATION);
+      return;
+    }
+
+    lastTickSecRef.current = QUESTION_DURATION;
+
+    const tick = () => {
+      const elapsed = Math.floor((Date.now() - state.questionStartedAt) / 1000);
+      const remaining = Math.min(QUESTION_DURATION, Math.max(0, QUESTION_DURATION - elapsed));
+      setTimeLeft(remaining);
+
+      if (remaining !== lastTickSecRef.current) {
+        lastTickSecRef.current = remaining;
+        if (remaining > 0 && remaining <= 5) {
+          sound.urgentTick();
+        }
+      }
+
+      if (remaining === 0 && isHost && autoRevealedRef.current !== state.questionStartedAt) {
+        autoRevealedRef.current = state.questionStartedAt;
+        void handleReveal();
+      }
+    };
+
+    tick();
+    const interval = setInterval(tick, 200);
+    return () => clearInterval(interval);
+  }, [state.phase, state.questionStartedAt, state.currentIndex, isHost]);
+
+  // Tüm aktif oyuncular cevapladığında kısa gecikmeyle otomatik reveal
+  useEffect(() => {
+    if (!isHost || state.phase !== 'playing' || !allAnswered || !state.questionStartedAt) {
+      return;
+    }
+    if (autoRevealedRef.current === state.questionStartedAt) return;
+
+    const timer = setTimeout(() => {
+      if (autoRevealedRef.current === state.questionStartedAt) return;
+      autoRevealedRef.current = state.questionStartedAt;
+      void handleReveal();
+    }, 260);
+
+    return () => clearTimeout(timer);
+  }, [isHost, state.phase, allAnswered, state.questionStartedAt]);
+
+  // 2.5 sn reveal geri sayımı ve otomatik sonraki bayrağa geçiş
+  useEffect(() => {
+    if (state.phase !== 'reveal' || !state.phaseStartedAt) {
+      setRevealProgress(100);
+      return;
+    }
+
+    const tick = () => {
+      const elapsed = Math.max(0, Date.now() - state.phaseStartedAt);
+      const pct = Math.max(0, Math.min(100, ((REVEAL_DURATION_MS - elapsed) / REVEAL_DURATION_MS) * 100));
+      setRevealProgress(pct);
+
+      if (
+        elapsed >= REVEAL_DURATION_MS &&
+        isHost &&
+        autoAdvancedRef.current !== state.phaseStartedAt
+      ) {
+        autoAdvancedRef.current = state.phaseStartedAt;
+        void handleNext();
+      }
+    };
+
+    tick();
+    const interval = setInterval(tick, 80);
+    return () => clearInterval(interval);
+  }, [state.phase, state.phaseStartedAt, state.currentIndex, isHost]);
+
+  // Ses efektleri
+  useEffect(() => {
+    const prev = prevPhaseRef.current;
+    prevPhaseRef.current = state.phase;
+
+    if (prev !== 'reveal' && state.phase === 'reveal' && currentQuestion && canIAnswer) {
+      if (myAnswer && myAnswer.optionIndex === currentQuestion.correctIndex) {
+        sound.correct(streakRef.current);
+        streakRef.current += 1;
+      } else {
+        streakRef.current = 0;
+        sound.wrong();
+      }
+    }
+
+    if (prev !== 'finished' && state.phase === 'finished') {
+      sound.win();
+    }
+  }, [state.phase]);
+
+  async function handleStartGame(
+    overrideCount?: number,
+    overrideDifficulty?: DifficultyLevel
+  ) {
+    if (!isHost || busyRef.current) return;
+    busyRef.current = true;
+
+    try {
+      const targetCount = overrideCount ?? roundCount;
+      const chosenDifficulty = overrideDifficulty ?? difficulty;
+      const preparedQuestions = buildFlagQuestions(targetCount, chosenDifficulty);
+
+      const initialScores: Record<string, number> = {};
+      players.forEach((p) => {
+        initialScores[p.uid] = 0;
+      });
+
+      autoRevealedRef.current = 0;
+      autoAdvancedRef.current = 0;
+      sound.swoosh();
+
+      await updateGameState({
+        phase: 'playing',
+        difficulty: chosenDifficulty,
+        mainQuestionCount: preparedQuestions.length,
+        roundEndIndex: preparedQuestions.length,
+        currentIndex: 0,
+        questions: preparedQuestions,
+        questionStartedAt: Date.now(),
+        phaseStartedAt: 0,
+        answers: {},
+        lastRoundGains: {},
+        scores: initialScores,
+        tiedPlayerIds: [],
+        briefingPassed: true,
+      });
+    } finally {
+      busyRef.current = false;
+    }
+  }
+
+  async function handleSelectOption(optionIndex: number) {
+    if (state.phase !== 'playing' || !canIAnswer || myAnswer !== undefined) return;
+    sound.select();
+    const payload: PlayerFlagAnswer = {
+      optionIndex,
+      submittedAt: Date.now(),
+    };
+    await patchGameState(`answers.${uid}`, payload);
+  }
+
+  async function handleReveal() {
+    const latest = stateRef.current;
+    const latestQuestion = latest.questions?.[latest.currentIndex];
+    if (!isHost || !latestQuestion || latest.phase !== 'playing' || busyRef.current) return;
+    busyRef.current = true;
+    autoRevealedRef.current = latest.questionStartedAt;
+
+    try {
+      const updatedScores = { ...latest.scores };
+      const gains: Record<string, RoundGain> = {};
+      const eligibleIds = new Set(eligiblePlayersRef.current.map((p) => p.uid));
+
+      Object.entries(latest.answers || {}).forEach(([playerUid, ans]) => {
+        if (!eligibleIds.has(playerUid) || !ans) return;
+        if (ans.optionIndex === latestQuestion.correctIndex) {
+          const speedBonus = computeSpeedBonus(latest.questionStartedAt, ans.submittedAt);
+          const total = BASE_CORRECT_POINTS + speedBonus;
+          updatedScores[playerUid] = (updatedScores[playerUid] || 0) + total;
+          gains[playerUid] = {
+            base: BASE_CORRECT_POINTS,
+            speedBonus,
+            total,
+          };
+        }
+      });
+
+      await updateGameState({
+        ...latest,
+        phase: 'reveal',
+        phaseStartedAt: Date.now(),
+        scores: updatedScores,
+        lastRoundGains: gains,
+      });
+    } catch {
+      busyRef.current = false;
+    }
+  }
+
+  async function handleNext() {
+    const latest = stateRef.current;
+    if (!isHost || latest.phase !== 'reveal' || busyRef.current) return;
+    busyRef.current = true;
+
+    try {
+      const nextIndex = latest.currentIndex + 1;
+      const activePlayers = playersRef.current;
+      const inTieBreaker = (latest.tiedPlayerIds?.length || 0) > 0;
+      const activeEligible = inTieBreaker
+        ? activePlayers.filter((p) => latest.tiedPlayerIds.includes(p.uid))
+        : activePlayers;
+
+      if (nextIndex >= latest.roundEndIndex || (inTieBreaker && activeEligible.length <= 1)) {
+        const maxScore =
+          activeEligible.length > 0
+            ? Math.max(...activeEligible.map((p) => latest.scores?.[p.uid] || 0))
+            : 0;
+        const leaders = activeEligible.filter(
+          (p) => (latest.scores?.[p.uid] || 0) === maxScore
+        );
+
+        if (leaders.length > 1 && maxScore > 0) {
+          const usedCodes = latest.questions.map((q) => q.code);
+          const lastCorrectIdx = latest.questions[latest.questions.length - 1]?.correctIndex;
+          // Uzatma bayraklarında heyecanı artırmak için kullanılmamış zor/benzer bayrak seç
+          const tieDifficulty: DifficultyLevel =
+            latest.difficulty === 'easy' ? 'medium' : 'hard';
+          const bonusQuestions = buildFlagQuestions(1, tieDifficulty, usedCodes, lastCorrectIdx);
+
+          if (bonusQuestions.length > 0) {
+            sound.tieBreaker();
+            const updatedQuestions = [...latest.questions, bonusQuestions[0]];
+            autoRevealedRef.current = 0;
+
+            await updateGameState({
+              ...latest,
+              phase: 'playing',
+              questions: updatedQuestions,
+              currentIndex: nextIndex,
+              roundEndIndex: nextIndex + 1,
+              tiedPlayerIds: leaders.map((l) => l.uid),
+              questionStartedAt: Date.now(),
+              phaseStartedAt: 0,
+              answers: {},
+              lastRoundGains: {},
+            });
+            return;
+          }
+        }
+
+        await updateGameState({
+          ...latest,
+          phase: 'finished',
+        });
+        return;
+      }
+
+      autoRevealedRef.current = 0;
+      await updateGameState({
+        ...latest,
+        phase: 'playing',
+        currentIndex: nextIndex,
+        questionStartedAt: Date.now(),
+        phaseStartedAt: 0,
+        answers: {},
+        lastRoundGains: {},
+      });
+    } finally {
+      busyRef.current = false;
+    }
+  }
+
+  const sortedPlayers = [...players].sort(
+    (a, b) => (state.scores?.[b.uid] || 0) - (state.scores?.[a.uid] || 0)
+  );
+
+  const TopStatusBar = (
+    <div className="flex items-center justify-between pb-3.5 mb-5 border-b border-zinc-200 dark:border-zinc-800/90">
+      <div className="flex items-center gap-2">
+        <span className="text-xs font-bold uppercase tracking-wider text-zinc-600 dark:text-zinc-400">
+          Puanın
+        </span>
+        <AnimatedScoreBadge score={state.scores?.[uid] || 0} accent="teal" />
+      </div>
+      <button
+        type="button"
+        onClick={toggleMute}
+        className="text-xs font-bold px-3.5 py-1.5 rounded-full bg-zinc-100 dark:bg-[#27272a] hover:bg-zinc-200 dark:hover:bg-zinc-700 border border-zinc-300 dark:border-zinc-700/80 text-zinc-800 dark:text-zinc-200 transition cursor-pointer"
+      >
+        {muted ? '🔇 Ses Kapalı' : '🔊 Ses Açık'}
+      </button>
+    </div>
+  );
+
+  // --- 1. CANLI KURULUM EKRANI (SETUP) ---
+  if (state.phase === 'setup') {
+    return (
+      <div className="space-y-5 animate-fade-in-up">
+        <div className="flex justify-between items-center gap-2">
+          <div>
+            <span className="text-[11px] font-extrabold uppercase tracking-wider text-sky-700 dark:text-sky-400">
+              Dünya Bayrakları Yarışı
+            </span>
+            <h2 className="text-2xl font-black text-zinc-900 dark:text-white">
+              🏁 Bayrak Bilmece
+            </h2>
+          </div>
+          <div className="flex items-center gap-2">
+            {!isHost && (
+              <span className="hidden sm:inline-flex text-[11px] font-bold px-2.5 py-1 rounded-full bg-sky-500/15 text-sky-800 dark:text-sky-300 border border-sky-400/35">
+                👀 Canlı İzleme
+              </span>
+            )}
+            <button
+              type="button"
+              onClick={toggleMute}
+              className="text-xs font-bold px-3.5 py-1.5 rounded-full bg-zinc-100 dark:bg-[#27272a] hover:bg-zinc-200 dark:hover:bg-zinc-700 border border-zinc-300 dark:border-zinc-700 text-zinc-800 dark:text-zinc-200 cursor-pointer"
+            >
+              {muted ? '🔇' : '🔊'}
+            </button>
+          </div>
+        </div>
+
+        <p className="text-zinc-700 dark:text-zinc-300 text-sm font-medium leading-relaxed">
+          <b>{FLAG_POOL.length}</b> ülkeden oluşan doğrulamalı bayrak havuzunda en hızlı sen bil! Her doğru cevap <b>+10 puan</b>, hızlı yakalamak ise <b>+1 ile +3</b> arası hız bonusu kazandırır.
+        </p>
+
+        {/* BAYRAK SAYISI */}
+        <div className="space-y-2">
+          <label className="block text-xs font-bold text-zinc-600 dark:text-zinc-400 uppercase tracking-wider">
+            Bayrak Sayısı
+          </label>
+          <div className="grid grid-cols-3 gap-2.5">
+            {ROUND_COUNT_OPTIONS.map((count) => {
+              const isSelected = roundCount === count;
+              return (
+                <button
+                  key={count}
+                  type="button"
+                  disabled={!isHost}
+                  onClick={() => {
+                    if (!isHost) return;
+                    sound.select();
+                    void patchGameState('mainQuestionCount', count);
+                  }}
+                  className={`py-3 px-3 rounded-2xl border font-extrabold text-sm transition ${
+                    isHost ? 'bento-press cursor-pointer' : 'cursor-default'
+                  } ${
+                    isSelected
+                      ? 'bg-sky-500 border-sky-600 dark:border-sky-400 text-zinc-950 shadow-[0_3px_0_#0369a1]'
+                      : 'bg-zinc-100 dark:bg-[#27272a] border-zinc-300 dark:border-zinc-700 text-zinc-800 dark:text-zinc-300'
+                  }`}
+                >
+                  🏁 {count} Bayrak
+                </button>
+              );
+            })}
+          </div>
+        </div>
+
+        {/* ZORLUK SEVİYESİ */}
+        <div className="space-y-2">
+          <label className="block text-xs font-bold text-zinc-600 dark:text-zinc-400 uppercase tracking-wider">
+            Zorluk Seviyesi
+          </label>
+          <div className="grid grid-cols-3 gap-2.5">
+            {DIFFICULTY_OPTIONS.map((opt) => {
+              const isSelected = difficulty === opt.id;
+              return (
+                <button
+                  key={opt.id}
+                  type="button"
+                  disabled={!isHost}
+                  onClick={() => {
+                    if (!isHost) return;
+                    sound.select();
+                    void patchGameState('difficulty', opt.id);
+                  }}
+                  className={`py-2.5 px-3 rounded-full font-extrabold text-xs sm:text-sm border transition flex items-center justify-center gap-1.5 ${
+                    isHost ? 'bento-press cursor-pointer' : 'cursor-default'
+                  } ${
+                    isSelected
+                      ? 'bg-sky-500 border-sky-600 dark:border-sky-400 text-zinc-950 shadow-[0_3px_0_#0369a1]'
+                      : 'bg-zinc-100 dark:bg-[#27272a] border-zinc-300 dark:border-zinc-700 text-zinc-800 dark:text-zinc-300'
+                  }`}
+                >
+                  <span>{opt.icon}</span>
+                  <span>{opt.label}</span>
+                </button>
+              );
+            })}
+          </div>
+          <p className="text-[11px] font-medium text-zinc-600 dark:text-zinc-400 px-1">
+            {DIFFICULTY_FLAG_HINTS[difficulty]}
+          </p>
+        </div>
+
+        {isHost ? (
+          <button
+            type="button"
+            onClick={() => void handleStartGame()}
+            className="w-full py-3.5 rounded-full bg-sky-500 hover:bg-sky-400 font-display font-extrabold text-zinc-950 shadow-[0_4px_0_#0369a1] bento-press transition cursor-pointer"
+          >
+            Bayrakları Aç ve Başla →
+          </button>
+        ) : (
+          <div className="p-3.5 rounded-2xl bg-sky-500/10 border border-sky-400/35 text-center text-xs sm:text-sm font-bold text-sky-900 dark:text-sky-200 animate-pulse">
+            👀 Oda kurucusu ayarları seçiyor — birazdan başlıyor...
+          </div>
+        )}
+      </div>
+    );
+  }
+
+  // --- 2. AKTİF TUR & CEVAP GÖSTERİMİ (PLAYING / REVEAL) ---
+  if ((state.phase === 'playing' || state.phase === 'reveal') && currentQuestion) {
+    const progressPct = (timeLeft / QUESTION_DURATION) * 100;
+    const isReveal = state.phase === 'reveal';
+    const myGain = state.lastRoundGains?.[uid];
+
+    return (
+      <div key={state.currentIndex} className="space-y-5 animate-fade-in-up">
+        {TopStatusBar}
+
+        {isTieBreaker && (
+          <div className="p-3.5 rounded-2xl bg-amber-100 dark:bg-amber-500/15 border border-amber-300 dark:border-amber-400/40 text-amber-900 dark:text-amber-200 text-sm font-bold flex items-center justify-between gap-2 animate-pop-in">
+            <span>🔥 UZATMA BAYRAĞI! Zirvedeki eşitlik bu bayrakta bozuluyor.</span>
+            {!canIAnswer && (
+              <span className="shrink-0 text-xs bg-white/80 dark:bg-zinc-900 text-zinc-800 dark:text-zinc-200 px-2.5 py-0.5 rounded-full">
+                İzleyici
+              </span>
+            )}
+          </div>
+        )}
+
+        <div className="space-y-2.5">
+          <div className="flex flex-wrap justify-between items-center gap-2 text-sm">
+            <div className="flex items-center gap-1.5">
+              <span className="px-3 py-1 rounded-full bg-sky-100 dark:bg-sky-500/15 text-sky-800 dark:text-sky-300 font-bold text-xs">
+                🏁 Bayrak {state.currentIndex + 1} / {state.roundEndIndex}
+              </span>
+              <span
+                className={`px-2.5 py-1 rounded-full border font-bold text-[11px] ${activeDifficultyMeta.badgeClass}`}
+              >
+                {activeDifficultyMeta.icon} {activeDifficultyMeta.label}
+              </span>
+            </div>
+
+            {!isReveal ? (
+              <span
+                className={`font-mono font-extrabold text-xs px-3 py-1 rounded-full ${
+                  timeLeft <= 5
+                    ? 'bg-rose-100 dark:bg-rose-500/20 text-rose-700 dark:text-rose-300 border border-rose-300 dark:border-rose-500/40 animate-pulse'
+                    : 'bg-zinc-100 dark:bg-[#27272a] text-zinc-900 dark:text-zinc-100 border border-zinc-300 dark:border-zinc-700'
+                }`}
+              >
+                ⏱ {timeLeft}s
+              </span>
+            ) : (
+              <span className="font-mono font-extrabold text-xs px-3 py-1 rounded-full bg-emerald-100 dark:bg-emerald-500/20 text-emerald-800 dark:text-emerald-300 border border-emerald-300 dark:border-emerald-500/40">
+                {state.currentIndex + 1 >= state.roundEndIndex
+                  ? 'Sonuçlar açılıyor...'
+                  : 'Sonraki bayrağa geçiliyor...'}
+              </span>
+            )}
+          </div>
+
+          <div className="w-full h-2.5 bg-zinc-200 dark:bg-[#27272a] rounded-full overflow-hidden p-0.5">
+            {!isReveal ? (
+              <div
+                className={`h-full rounded-full transition-all duration-200 ease-linear ${
+                  timeLeft <= 5
+                    ? 'bg-rose-500'
+                    : 'bg-gradient-to-r from-sky-500 via-cyan-500 to-emerald-400'
+                }`}
+                style={{ width: `${progressPct}%` }}
+              />
+            ) : (
+              <div
+                className="h-full rounded-full bg-gradient-to-r from-emerald-500 to-teal-400 transition-all duration-100 ease-linear"
+                style={{ width: `${revealProgress}%` }}
+              />
+            )}
+          </div>
+        </div>
+
+        {/* BAYRAK KARTI */}
+        <div className="p-5 sm:p-6 rounded-3xl bg-zinc-100/90 dark:bg-[#27272a]/70 border border-zinc-200 dark:border-zinc-700/70 space-y-3 text-center">
+          <div className="text-xs font-extrabold uppercase tracking-wider text-zinc-500 dark:text-zinc-400">
+            Bu bayrak hangi ülkeye ait?
+          </div>
+          <FlagImage code={currentQuestion.code} />
+          {!isReveal && myAnswer !== undefined && canIAnswer && (
+            <div className="inline-flex items-center gap-1.5 text-xs font-extrabold px-3 py-1 rounded-full bg-sky-500/15 text-sky-800 dark:text-sky-200 border border-sky-400/40 animate-pop-in">
+              ✓ Cevabın kilitlendi — diğer oyuncular bekleniyor
+            </div>
+          )}
+        </div>
+
+        {/* 4 ŞIK */}
+        <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+          {currentQuestion.options.map((opt, idx) => {
+            const isMyPick = myAnswer?.optionIndex === idx;
+            let cardStyle =
+              'bg-white dark:bg-[#27272a] border-zinc-300 dark:border-zinc-700/80 hover:border-sky-500 dark:hover:border-sky-400 text-zinc-900 dark:text-zinc-100 shadow-[0_4px_0_#d4d4d8] dark:shadow-[0_4px_0_#18181b]';
+            let badgeStyle =
+              'bg-sky-100 dark:bg-zinc-900 text-sky-800 dark:text-sky-300 border-sky-200 dark:border-zinc-700';
+
+            if (!isReveal && isMyPick) {
+              cardStyle =
+                'bg-sky-100 dark:bg-sky-500/25 border-sky-600 dark:border-sky-400 text-sky-950 dark:text-white ring-2 ring-sky-500/30 shadow-[0_4px_0_#0369a1]';
+              badgeStyle = 'bg-sky-600 dark:bg-sky-500 text-white border-sky-600';
+            } else if (!isReveal && myAnswer !== undefined) {
+              cardStyle =
+                'bg-zinc-100/70 dark:bg-[#27272a]/50 border-zinc-200 dark:border-zinc-800 text-zinc-500 dark:text-zinc-400 shadow-none';
+              badgeStyle =
+                'bg-zinc-200 dark:bg-zinc-900/60 text-zinc-600 dark:text-zinc-500 border-zinc-300 dark:border-zinc-800';
+            } else if (isReveal) {
+              if (idx === currentQuestion.correctIndex) {
+                cardStyle =
+                  'bg-emerald-100 dark:bg-emerald-500/25 border-emerald-600 dark:border-emerald-400 text-emerald-950 dark:text-emerald-100 ring-2 ring-emerald-500/30 shadow-[0_4px_0_#065f46] animate-correct-ring';
+                badgeStyle =
+                  'bg-emerald-600 dark:bg-emerald-500 text-white dark:text-zinc-950 border-emerald-600';
+              } else if (isMyPick) {
+                cardStyle =
+                  'bg-rose-100 dark:bg-rose-500/25 border-rose-600 dark:border-rose-400 text-rose-950 dark:text-rose-100 shadow-[0_4px_0_#881337] animate-shake';
+                badgeStyle = 'bg-rose-600 dark:bg-rose-500 text-white border-rose-600';
+              } else {
+                cardStyle =
+                  'bg-zinc-100/70 dark:bg-[#27272a]/40 border-zinc-200 dark:border-zinc-800 text-zinc-500 dark:text-zinc-400 shadow-none';
+                badgeStyle =
+                  'bg-zinc-200 dark:bg-zinc-900/60 text-zinc-600 dark:text-zinc-500 border-zinc-300 dark:border-zinc-800';
+              }
+            }
+
+            return (
+              <button
+                key={idx}
+                type="button"
+                style={!isReveal ? { animationDelay: `${idx * 40}ms` } : undefined}
+                onClick={() => void handleSelectOption(idx)}
+                disabled={isReveal || !canIAnswer || myAnswer !== undefined}
+                className={`p-4 rounded-2xl border text-left font-bold flex items-center gap-3 bento-press transition cursor-pointer disabled:cursor-default ${
+                  !isReveal ? 'animate-fade-in-up' : ''
+                } ${cardStyle}`}
+              >
+                <span
+                  className={`w-8 h-8 rounded-xl border flex items-center justify-center text-xs font-black shrink-0 ${badgeStyle}`}
+                >
+                  {OPTION_LETTERS[idx] || idx + 1}
+                </span>
+                <span className="leading-snug">{opt}</span>
+              </button>
+            );
+          })}
+        </div>
+
+        {/* REVEAL AÇIKLAMA & PUAN ÖZETİ */}
+        {isReveal && (
+          <div className="space-y-3 animate-fade-in-up">
+            <div className="p-4 rounded-2xl bg-emerald-50 dark:bg-emerald-500/12 border border-emerald-300/80 dark:border-emerald-500/35 flex flex-wrap items-center justify-between gap-2 text-sm">
+              <div className="font-bold text-emerald-950 dark:text-emerald-100">
+                ✅ Doğru cevap: <span className="font-black">{currentQuestion.countryName}</span>
+                <span className="ml-2 text-xs font-semibold text-emerald-800/90 dark:text-emerald-300/90">
+                  ({currentQuestion.region})
+                </span>
+              </div>
+              {myGain ? (
+                <span className="text-xs font-mono font-black px-2.5 py-1 rounded-full bg-emerald-500 text-zinc-950">
+                  +{myGain.base} +{myGain.speedBonus}⚡ = +{myGain.total} puan
+                </span>
+              ) : currentQuestion.hasSimilarDistractors && difficulty === 'hard' ? (
+                <span className="text-[11px] font-bold px-2.5 py-0.5 rounded-full bg-amber-500/20 text-amber-900 dark:text-amber-200 border border-amber-400/40">
+                  Benzer bayrak tuzağı!
+                </span>
+              ) : null}
+            </div>
+
+            <div className="p-3.5 rounded-2xl bg-zinc-100 dark:bg-[#09090b]/70 border border-zinc-200 dark:border-zinc-800 space-y-2">
+              <div className="text-[11px] font-extrabold uppercase tracking-wider text-zinc-600 dark:text-zinc-400">
+                Güncel Sıralama
+              </div>
+              <div className="flex flex-wrap gap-2">
+                {sortedPlayers.map((p, i) => (
+                  <div
+                    key={p.uid}
+                    className="px-3 py-1.5 rounded-full bg-white dark:bg-[#27272a] border border-zinc-300 dark:border-zinc-700 text-xs flex items-center gap-1.5"
+                  >
+                    <span className="text-zinc-500 dark:text-zinc-400 font-bold">#{i + 1}</span>
+                    <span className="font-bold text-zinc-900 dark:text-white">
+                      {p.avatar ? `${p.avatar} ` : ''}
+                      {p.name}
+                    </span>
+                    <span className="font-mono font-extrabold text-teal-700 dark:text-teal-300">
+                      {state.scores?.[p.uid] || 0}
+                    </span>
+                  </div>
+                ))}
+              </div>
+            </div>
+          </div>
+        )}
+
+        {/* OYUNCU DURUM ROZETLERİ */}
+        <div className="pt-3 border-t border-zinc-200 dark:border-zinc-800/90 flex flex-wrap gap-2">
+          {eligiblePlayers.map((p) => {
+            const ans = state.answers?.[p.uid];
+            const hasAnswered = ans !== undefined;
+
+            if (isReveal) {
+              const isCorrect = hasAnswered && ans.optionIndex === currentQuestion.correctIndex;
+              const letter = hasAnswered
+                ? OPTION_LETTERS[ans.optionIndex] || String(ans.optionIndex + 1)
+                : null;
+              const gain = state.lastRoundGains?.[p.uid];
+
+              const badgeStyle = !hasAnswered
+                ? 'bg-zinc-100 dark:bg-[#27272a] border-zinc-300 dark:border-zinc-700 text-zinc-500 dark:text-zinc-400'
+                : isCorrect
+                ? 'bg-emerald-100 dark:bg-emerald-500/15 border-emerald-400 dark:border-emerald-400/40 text-emerald-800 dark:text-emerald-300'
+                : 'bg-rose-100 dark:bg-rose-500/15 border-rose-400 dark:border-rose-400/40 text-rose-800 dark:text-rose-300';
+
+              return (
+                <span
+                  key={p.uid}
+                  className={`inline-flex items-center gap-1.5 text-xs font-bold px-3 py-1 rounded-full border transition ${badgeStyle}`}
+                >
+                  <span>
+                    {p.avatar ? `${p.avatar} ` : ''}
+                    {p.name}
+                  </span>
+                  {hasAnswered ? (
+                    <span className="font-mono font-black">
+                      {letter} {isCorrect ? `✓ +${gain?.total || BASE_CORRECT_POINTS}` : '✕'}
+                    </span>
+                  ) : (
+                    <span className="font-normal opacity-80">• Boş</span>
+                  )}
+                </span>
+              );
+            }
+
+            return (
+              <span
+                key={p.uid}
+                className={`text-xs font-bold px-3 py-1 rounded-full border transition ${
+                  hasAnswered
+                    ? 'bg-emerald-100 dark:bg-emerald-500/15 border-emerald-400 dark:border-emerald-400/40 text-emerald-800 dark:text-emerald-300'
+                    : 'bg-zinc-100 dark:bg-[#27272a] border-zinc-300 dark:border-zinc-700 text-zinc-700 dark:text-zinc-400'
+                }`}
+              >
+                {hasAnswered ? '✓' : '⏳'} {p.name}
+              </span>
+            );
+          })}
+        </div>
+      </div>
+    );
+  }
+
+  // --- 3. FİNAL PODYUMU (FINISHED) ---
+  if (state.phase !== 'finished') {
+    return null;
+  }
+
+  return (
+    <div className="space-y-6">
+      <GamePodium
+        subtitle={`🏁 ${state.questions.length} Bayrak • ${activeDifficultyMeta.label} Seviye`}
+        players={players}
+        scores={state.scores || {}}
+        accent="teal"
+      />
+
+      {isMarathonActive ? (
+        <p className="text-center text-xs font-bold text-amber-700 dark:text-amber-300 animate-pulse">
+          🏆 Maraton puanları kaydediliyor...
+        </p>
+      ) : isHost ? (
+        <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 pt-2">
+          <button
+            type="button"
+            onClick={() => void handleStartGame(roundCount, difficulty)}
+            className="py-3 px-4 rounded-full bg-emerald-500 hover:bg-emerald-400 text-zinc-950 font-display font-extrabold text-xs shadow-[0_4px_0_#065f46] bento-press transition cursor-pointer"
+          >
+            Yeni Bayraklarla Tekrar
+          </button>
+          <button
+            type="button"
+            onClick={() =>
+              void updateGameState({
+                ...DEFAULT_STATE,
+                difficulty,
+                mainQuestionCount: roundCount,
+                briefingPassed: true,
+              } as unknown as Record<string, unknown>)
+            }
+            className="py-3 px-4 rounded-full bg-sky-500 hover:bg-sky-400 text-zinc-950 font-display font-extrabold text-xs shadow-[0_4px_0_#0369a1] bento-press transition cursor-pointer"
+          >
+            Ayarları Değiştir
+          </button>
+          <button
+            type="button"
+            onClick={() => void updateRoomStatus('LOBBY')}
+            className="py-3 px-4 rounded-full bg-zinc-200 dark:bg-zinc-700 hover:bg-zinc-300 dark:hover:bg-zinc-600 text-zinc-900 dark:text-white font-display font-extrabold text-xs shadow-[0_4px_0_#a1a1aa] dark:shadow-[0_4px_0_#27272a] bento-press transition cursor-pointer"
+          >
+            Lobiye Dön
+          </button>
+        </div>
+      ) : (
+        <p className="text-center text-xs text-zinc-600 dark:text-zinc-400">
+          Oda kurucusunun yeni hamlesi bekleniyor...
+        </p>
+      )}
+    </div>
+  );
+}
