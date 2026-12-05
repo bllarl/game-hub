@@ -1,4 +1,5 @@
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { Suspense, useEffect, useMemo, useRef, useState } from 'react';
+import { syncedNow } from './core/clock';
 import { sound } from './core/sound';
 import { applyTheme, getInitialTheme, type ThemeMode } from './core/theme';
 import type {
@@ -24,6 +25,8 @@ import { GAME_REGISTRY, getGameById } from './games/registry';
 import { useAppUpdate } from './core/useAppUpdate';
 import { WhatsNewModal } from './core/components/WhatsNewModal';
 import { useVoiceChat } from './core/useVoiceChat';
+import { useWakeLock } from './core/useWakeLock';
+import { GameErrorBoundary } from './core/components/GameErrorBoundary';
 import { GameIdeaModal } from './core/components/GameIdeaModal';
 import { MarathonSetupPanel } from './core/components/MarathonSetupPanel';
 import { MarathonProgressBar } from './core/components/MarathonProgressBar';
@@ -198,7 +201,7 @@ function getGameMeta(game?: GamePlugin, fallbackIndex = 0): GameVisualMeta {
   if (key.includes('everything') || key.includes('konu sende') || key.includes('🎯')) {
     return {
       ...FALLBACK_THEMES[0],
-      tag: 'AI Bilgi',
+      tag: 'Bilgi Yarışması',
       duration: '~5 dk',
       icon: '🎯',
     };
@@ -207,7 +210,7 @@ function getGameMeta(game?: GamePlugin, fallbackIndex = 0): GameVisualMeta {
   if (key.includes('closest') || key.includes('tam isabet') || key.includes('📏')) {
     return {
       ...FALLBACK_THEMES[1],
-      tag: 'AI Tahmin',
+      tag: 'Sayısal Tahmin',
       duration: '~5 dk',
       icon: '📏',
     };
@@ -216,7 +219,7 @@ function getGameMeta(game?: GamePlugin, fallbackIndex = 0): GameVisualMeta {
   if (key.includes('bluff') || key.includes('blöf') || key.includes('🎭')) {
     return {
       ...FALLBACK_THEMES[2],
-      tag: 'AI Sezgi',
+      tag: 'Sezgi & Blöf',
       duration: '~4 dk',
       icon: '🎭',
     };
@@ -224,7 +227,7 @@ function getGameMeta(game?: GamePlugin, fallbackIndex = 0): GameVisualMeta {
 
   if (key.includes('isim-sehir') || key.includes('isim şehir') || key.includes('📝')) {
     return {
-      tag: 'AI Kelime',
+      tag: 'Kelime Yarışı',
       duration: '~6 dk',
       icon: '📝',
       accentBar: 'from-amber-400 via-yellow-400 to-orange-500',
@@ -323,7 +326,7 @@ function PoweredByBadge({
   onOpenWhatsNew: () => void;
 }) {
   return (
-    <div className="fixed bottom-3 right-3 sm:right-4 z-40 flex items-center gap-1.5">
+    <div className="fixed bottom-[calc(0.75rem+env(safe-area-inset-bottom))] right-3 sm:right-4 z-40 flex items-center gap-1.5">
       <button
         type="button"
         onClick={() => {
@@ -424,6 +427,18 @@ function ReactionDock({
   cooldown: boolean;
 }) {
   const [mobileOpen, setMobileOpen] = useState(false);
+  const dockRef = useRef<HTMLDivElement | null>(null);
+
+  useEffect(() => {
+    if (!mobileOpen) return;
+    const handleOutside = (event: PointerEvent) => {
+      if (dockRef.current && !dockRef.current.contains(event.target as Node)) {
+        setMobileOpen(false);
+      }
+    };
+    document.addEventListener('pointerdown', handleOutside);
+    return () => document.removeEventListener('pointerdown', handleOutside);
+  }, [mobileOpen]);
 
   function handleMobilePick(emoji: string) {
     setMobileOpen(false);
@@ -431,7 +446,10 @@ function ReactionDock({
   }
 
   return (
-    <div className="fixed bottom-3 left-3 sm:left-4 z-40">
+    <div
+      ref={dockRef}
+      className="fixed bottom-[calc(0.75rem+env(safe-area-inset-bottom))] left-3 sm:left-4 z-40"
+    >
       {/* MASAÜSTÜ: Her zaman açık şık bar */}
       <div className="hidden sm:flex items-center gap-1 px-2 py-1 rounded-full bg-white/90 dark:bg-[#18181b]/90 backdrop-blur-md border border-zinc-200 dark:border-zinc-800 shadow-lg">
         {REACTION_EMOJIS.map((emoji) => (
@@ -448,7 +466,7 @@ function ReactionDock({
         ))}
       </div>
 
-      {/* MOBİL: Tek yüzen buton + açılır menü (sağ alt rozetle çakışmaz) */}
+      {/* MOBİL: Kompakt tek yüzen buton + dışa tıklayınca kapanan açılır menü */}
       <div className="sm:hidden relative flex flex-col items-start gap-2">
         {mobileOpen && (
           <div className="flex items-center gap-1 px-2 py-1.5 rounded-full bg-white/95 dark:bg-[#18181b]/95 backdrop-blur-md border border-zinc-200 dark:border-zinc-700 shadow-xl animate-pop-in">
@@ -473,10 +491,10 @@ function ReactionDock({
             setMobileOpen((prev) => !prev);
           }}
           aria-label="Tepki gönder"
-          className={`w-10 h-10 rounded-full flex items-center justify-center text-lg border shadow-lg backdrop-blur-md bento-press transition ${
+          className={`w-9 h-9 rounded-full flex items-center justify-center text-base border shadow-md backdrop-blur-md bento-press transition ${
             mobileOpen
               ? 'bg-indigo-600 border-indigo-500 text-white'
-              : 'bg-white/95 dark:bg-[#18181b]/95 border-zinc-200 dark:border-zinc-700 text-zinc-900 dark:text-white'
+              : 'bg-white/90 dark:bg-[#18181b]/90 border-zinc-200 dark:border-zinc-700 text-zinc-900 dark:text-white'
           }`}
         >
           {mobileOpen ? '✕' : '😊'}
@@ -534,14 +552,18 @@ export default function App() {
     joining: joiningVoice,
     voiceError,
     cgnatWarning,
+    audioBlocked,
     speakingUids,
     voicePeersMap,
     activeVoiceCount,
     joinVoice,
     leaveVoice,
     toggleMute: toggleVoiceMute,
+    unlockAudio,
     clearVoiceError,
   } = useVoiceChat(room, uid);
+
+  useWakeLock(room?.status === 'PLAYING');
 
   const [theme, setTheme] = useState<ThemeMode>(() => getInitialTheme());
   const [playerName, setPlayerName] = useState<string>(() => {
@@ -564,7 +586,7 @@ export default function App() {
   const [reactionCooldown, setReactionCooldown] = useState(false);
   const [bubbles, setBubbles] = useState<FloatingBubble[]>([]);
   const [showConfetti, setShowConfetti] = useState(false);
-  const [lobbyNowMs, setLobbyNowMs] = useState(() => Date.now());
+  const [lobbyNowMs, setLobbyNowMs] = useState(() => syncedNow());
   const [marathonRetryTick, setMarathonRetryTick] = useState(0);
 
   const seenReactionIdsRef = useRef<Set<string>>(new Set());
@@ -600,8 +622,8 @@ export default function App() {
 
   useEffect(() => {
     if (!room || room.status !== 'LOBBY') return;
-    setLobbyNowMs(Date.now());
-    const interval = setInterval(() => setLobbyNowMs(Date.now()), 5000);
+    setLobbyNowMs(syncedNow());
+    const interval = setInterval(() => setLobbyNowMs(syncedNow()), 5000);
     return () => clearInterval(interval);
   }, [room?.status]);
 
@@ -665,7 +687,7 @@ export default function App() {
       seenReactionIdsRef.current.add(r.id);
       const bubble: FloatingBubble = {
         ...r,
-        leftPct: 14 + Math.floor(Math.random() * 70),
+        leftPct: 22 + Math.floor(Math.random() * 56),
       };
       setBubbles((prev) => [...prev.slice(-10), bubble]);
       setTimeout(() => {
@@ -715,29 +737,10 @@ export default function App() {
     if (isFinished && !prevFinishedRef.current) {
       prevFinishedRef.current = true;
 
-      // Maraton dışındaki tekli oyunlarda konfeti + kupa ödüllendirmesi
       if (!isMarathonActive) {
         setShowConfetti(true);
         sound.confetti();
         const timer = setTimeout(() => setShowConfetti(false), 3500);
-
-        if (room.hostId === uid && !gs.trophyAwarded && gs.scores) {
-          const matchKey = `${room.roomCode}-${room.gameId}-${JSON.stringify(gs.scores)}`;
-          if (trophyAwardedRef.current !== matchKey) {
-            trophyAwardedRef.current = matchKey;
-            const activeIds = Object.keys(room.players || {});
-            const scored = activeIds.map((id) => ({
-              id,
-              pts: Number(gs.scores?.[id] || 0),
-            }));
-            const maxPts = Math.max(0, ...scored.map((s) => s.pts));
-            if (maxPts > 0) {
-              const winners = scored.filter((s) => s.pts === maxPts).map((s) => s.id);
-              awardGameTrophies(winners).catch(() => {});
-            }
-          }
-        }
-
         return () => clearTimeout(timer);
       }
     }
@@ -745,14 +748,48 @@ export default function App() {
     if (!isFinished) {
       prevFinishedRef.current = false;
     }
+  }, [isFinished, isMarathonActive, room?.roomCode]);
+
+  // Tekli oyun sonunda kupa + galibiyet serisi ödüllendirme (host devrine dayanıklı)
+  useEffect(() => {
+    if (
+      !room ||
+      !uid ||
+      !isFinished ||
+      isMarathonActive ||
+      room.hostId !== uid ||
+      gs.trophyAwarded ||
+      !gs.scores
+    ) {
+      return;
+    }
+
+    const matchKey = `${room.roomCode}-${room.gameId}-${JSON.stringify(gs.scores)}`;
+    if (trophyAwardedRef.current === matchKey) return;
+    trophyAwardedRef.current = matchKey;
+
+    const activeIds = Object.keys(room.players || {});
+    const scored = activeIds.map((id) => ({
+      id,
+      pts: Number(gs.scores?.[id] || 0),
+    }));
+    const maxPts = Math.max(0, ...scored.map((s) => s.pts));
+    if (maxPts > 0) {
+      const winners = scored.filter((s) => s.pts === maxPts).map((s) => s.id);
+      awardGameTrophies(winners).catch(() => {
+        trophyAwardedRef.current = '';
+      });
+    }
   }, [
     isFinished,
     isMarathonActive,
     room?.roomCode,
     room?.gameId,
     room?.hostId,
+    room?.players,
     uid,
     gs.trophyAwarded,
+    gs.scores,
   ]);
 
   // --- PARTİ MARATONU: OYUN BİTİŞİNİ DIŞ KATMAN SEVİYESİNDE YAKALA & ARA TABLOYA/PODYUMA GEÇİR ---
@@ -1003,7 +1040,7 @@ export default function App() {
   const updateOverlays = (
     <>
       {updateAvailable && (
-        <div className="fixed top-3 inset-x-3 sm:inset-x-auto sm:left-1/2 sm:-translate-x-1/2 z-50 mx-auto max-w-md flex items-center justify-between gap-2.5 rounded-2xl sm:rounded-full border border-indigo-400/50 bg-zinc-900/95 px-3.5 sm:px-4 py-2 text-xs sm:text-sm text-white shadow-xl backdrop-blur-md">
+        <div className="fixed top-[calc(0.75rem+env(safe-area-inset-top))] inset-x-3 sm:inset-x-auto sm:left-1/2 sm:-translate-x-1/2 z-50 mx-auto max-w-md flex items-center justify-between gap-2.5 rounded-2xl sm:rounded-full border border-indigo-400/50 bg-zinc-900/95 px-3.5 sm:px-4 py-2 text-xs sm:text-sm text-white shadow-xl backdrop-blur-md">
           <span className="min-w-0 font-semibold leading-snug">
             Yeni Game Hub sürümü hazır!
           </span>
@@ -1032,7 +1069,7 @@ export default function App() {
     const hasPrefilledInvite = joinCode.trim().length === 4;
 
     return (
-      <div className="theme-transition relative min-h-screen bg-zinc-100 dark:bg-[#09090b] text-zinc-900 dark:text-zinc-100 flex items-center justify-center p-4 pb-16 overflow-x-hidden">
+      <div className="theme-transition relative min-h-screen bg-zinc-100 dark:bg-[#09090b] text-zinc-900 dark:text-zinc-100 flex items-center justify-center p-4 pb-[calc(5rem+env(safe-area-inset-bottom))] overflow-x-hidden">
         <AmbientBackdrop
           topClass={activeAmbient.ambientTop}
           bottomClass={activeAmbient.ambientBottom}
@@ -1245,7 +1282,7 @@ export default function App() {
 
   return (
     <MatchSummaryContext.Provider value={matchSummaryContextValue}>
-    <div className="theme-transition relative min-h-screen bg-zinc-100 dark:bg-[#09090b] text-zinc-900 dark:text-zinc-100 p-4 sm:p-6 pb-24 flex justify-center overflow-x-hidden">
+    <div className="theme-transition relative min-h-screen bg-zinc-100 dark:bg-[#09090b] text-zinc-900 dark:text-zinc-100 p-4 sm:p-6 pb-[calc(6.5rem+env(safe-area-inset-bottom))] sm:pb-24 flex justify-center overflow-x-hidden">
       <AmbientBackdrop
         topClass={activeAmbient.ambientTop}
         bottomClass={activeAmbient.ambientBottom}
@@ -1255,17 +1292,17 @@ export default function App() {
       <ConfettiOverlay active={showConfetti} />
 
       {/* YUKARI SÜZÜLEN ANLIK TEPKİ BALONLARI */}
-      <div className="fixed inset-x-0 bottom-16 pointer-events-none z-50 h-52 overflow-visible">
+      <div className="fixed inset-x-0 bottom-16 pointer-events-none z-50 h-52 overflow-hidden">
         {bubbles.map((b) => (
           <div
             key={b.id}
             style={{ left: `${b.leftPct}%` }}
-            className="absolute bottom-0 -translate-x-1/2 animate-reaction-float flex items-center gap-1.5 px-3 py-1.5 rounded-full bg-white/95 dark:bg-zinc-900/95 border border-zinc-200 dark:border-zinc-700 shadow-lg"
+            className="absolute bottom-0 -translate-x-1/2 animate-reaction-float flex items-center gap-1.5 px-3 py-1.5 rounded-full bg-white/95 dark:bg-zinc-900/95 border border-zinc-200 dark:border-zinc-700 shadow-lg max-w-[85vw]"
           >
-            <span className="text-2xl leading-none flex items-center justify-center">
+            <span className="text-2xl leading-none flex items-center justify-center shrink-0">
               <ReactionGlyph emoji={b.emoji} size="lg" />
             </span>
-            <span className="text-[11px] font-extrabold text-zinc-800 dark:text-zinc-200 whitespace-nowrap">
+            <span className="text-[11px] font-extrabold text-zinc-800 dark:text-zinc-200 truncate max-w-[140px]">
               {b.senderAvatar} {b.senderName}
             </span>
           </div>
@@ -1344,7 +1381,7 @@ export default function App() {
                 <span>🎙️</span>
                 <span>{joiningVoice ? 'Bağlanıyor...' : 'Sese Katıl'}</span>
                 {activeVoiceCount > 0 && (
-                  <span className="px-1.5 py-0.2 rounded-full bg-emerald-500 text-zinc-950 font-mono text-[10px] font-black">
+                  <span className="px-1.5 py-0.5 rounded-full bg-emerald-500 text-zinc-950 font-mono text-[10px] font-black">
                     {activeVoiceCount}
                   </span>
                 )}
@@ -1444,6 +1481,22 @@ export default function App() {
               ✕
             </button>
           </div>
+        )}
+
+        {inVoice && audioBlocked && (
+          <button
+            type="button"
+            onClick={() => {
+              sound.select();
+              void unlockAudio();
+            }}
+            className="w-full text-left p-3 rounded-2xl bg-indigo-100/95 dark:bg-indigo-500/20 border border-indigo-400/60 text-indigo-950 dark:text-indigo-100 text-xs font-bold flex items-center justify-between gap-2 animate-pop-in cursor-pointer"
+          >
+            <span>🔊 Tarayıcı yeni katılan oyuncuların sesini otomatik oynatmayı engelledi. Herkesi duymak için buraya dokun.</span>
+            <span className="shrink-0 px-2.5 py-1 rounded-full bg-indigo-600 text-white text-[11px] font-black">
+              Sesi Aç
+            </span>
+          </button>
         )}
 
         {inVoice && cgnatWarning && (
@@ -1653,14 +1706,35 @@ export default function App() {
             >
               <div className={`h-1.5 w-full bg-gradient-to-r ${activeAmbient.accentBar}`} />
               <div className="p-5 sm:p-7">
-                <activeGame.component
-                  room={room}
-                  uid={uid}
+                <GameErrorBoundary
+                  resetKey={`${room.roomCode}:${room.gameId}:${room.status}`}
                   isHost={isHost && !isSpectator}
-                  updateGameState={updateGameState}
-                  patchGameState={patchGameState}
-                  updateRoomStatus={handleGameUpdateRoomStatus}
-                />
+                  onReturnToLobby={() => {
+                    void handleGameUpdateRoomStatus('LOBBY');
+                  }}
+                >
+                  <Suspense
+                    fallback={
+                      <div className="py-12 text-center space-y-3 animate-fade-in-up">
+                        <div className="inline-flex w-14 h-14 rounded-3xl bg-zinc-100 dark:bg-[#27272a] border border-zinc-200 dark:border-zinc-700 items-center justify-center text-3xl animate-bounce">
+                          {activeAmbient.icon}
+                        </div>
+                        <p className="text-sm font-bold text-zinc-600 dark:text-zinc-400">
+                          {activeGame.name} yükleniyor...
+                        </p>
+                      </div>
+                    }
+                  >
+                    <activeGame.component
+                      room={room}
+                      uid={uid}
+                      isHost={isHost && !isSpectator}
+                      updateGameState={updateGameState}
+                      patchGameState={patchGameState}
+                      updateRoomStatus={handleGameUpdateRoomStatus}
+                    />
+                  </Suspense>
+                </GameErrorBoundary>
               </div>
             </main>
           )
@@ -1712,10 +1786,10 @@ export default function App() {
                       key={p.uid}
                       title={prestige.title || undefined}
                       style={{ animationDelay: `${idx * 35}ms` }}
-                      className={`animate-pop-in pl-1.5 pr-3 py-1.5 rounded-full border text-sm font-semibold flex items-center gap-2 transition ${pillStyle}`}
+                      className={`animate-pop-in pl-1.5 pr-3 py-1.5 rounded-full border text-sm font-semibold flex flex-wrap items-center gap-1.5 sm:gap-2 max-w-full transition ${pillStyle}`}
                     >
                       <span
-                        className={`relative w-7 h-7 rounded-full border flex items-center justify-center text-base leading-none shadow-sm transition-all ${avatarRingStyle}`}
+                        className={`relative w-7 h-7 rounded-full border flex items-center justify-center text-base leading-none shadow-sm transition-all shrink-0 ${avatarRingStyle}`}
                       >
                         {prestige.crownIcon && (
                           <span
@@ -1732,7 +1806,7 @@ export default function App() {
                           </span>
                         )}
                       </span>
-                      <span>{p.name}</span>
+                      <span className="truncate max-w-[140px] sm:max-w-[200px]">{p.name}</span>
 
                       {isStale && (
                         <span
@@ -1968,11 +2042,11 @@ export default function App() {
                           Aradığın bir oyun mu var?
                         </h3>
                         <span className="text-[10px] font-extrabold uppercase tracking-wider px-2 py-0.5 rounded-full bg-indigo-500/15 text-indigo-700 dark:text-indigo-300">
-                          AI Atölye
+                          Oyun Fikri
                         </span>
                       </div>
                       <p className="text-xs text-zinc-600 dark:text-zinc-300">
-                        Fikrini anlat, AI asistanla birlikte netleştir ve doğrudan bize gönder!
+                        Aklındaki oyunu anlat, birkaç soruyla birlikte şekillendirip doğrudan bize gönder!
                       </p>
                     </div>
                   </div>

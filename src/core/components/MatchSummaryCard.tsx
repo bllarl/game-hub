@@ -50,7 +50,7 @@ export function MatchSummaryCard({
                 <span
                   className={`text-[10px] font-extrabold px-2 py-0.5 rounded-full border ${meta.badgeClass}`}
                 >
-                  AI Maç Özeti
+                  Maç Özeti
                 </span>
               </div>
               <p className="text-[11px] font-medium text-zinc-500 dark:text-zinc-400 truncate">

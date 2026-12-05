@@ -51,10 +51,10 @@ interface ClosestGuessState {
 const QUESTION_DURATION = 20;
 
 const LOADING_TIPS = [
-  'Kesin ve resmi tam sayılar doğrulanıyor...',
-  'Negatif ve muğlak sorular otomatik eleniyor...',
-  'Cevap sızıntısı kontrolleri yapılıyor...',
-  'Uzatma yedek soruları hazırlanıyor...',
+  'Cevabı net ve şaşırtıcı sayılar seçiliyor...',
+  'Tahmin etmesi keyifli sorular ayrılıyor...',
+  'İpucu sızmasın diye sorular gözden geçiriliyor...',
+  'Eşitlik çıkarsa diye uzatma soruları kenara alınıyor...',
 ];
 
 const POSITIVE_NUMERIC_RULES = `KRİTİK KURALLAR — KESİN DOĞRULUK, CEVAP GİZLİLİĞİ VE POZİTİF TAM SAYI:
@@ -135,9 +135,13 @@ function sanitizeNumericQuestions(questions: NumericQuestion[]): NumericQuestion
     }
 
     const sanitized: NumericQuestion = {
-      ...q,
       question: cleanQuestion,
       answer: finalAnswer,
+      unit: typeof q.unit === 'string' ? q.unit.trim() : '',
+      explanation:
+        typeof q.explanation === 'string' && q.explanation.trim()
+          ? q.explanation.trim()
+          : `Doğru cevap: ${finalAnswer.toLocaleString('tr-TR')}`,
     };
 
     if (Number.isInteger(finalAnswer)) {
@@ -192,8 +196,24 @@ export function ClosestGuess({
 
   const prevPhaseRef = useRef<string>(state.phase);
   const lastTickSecRef = useRef<number>(QUESTION_DURATION);
-  const autoRevealedRef = useRef<number>(-1);
+  const autoRevealedRef = useRef<number>(0);
   const streakRef = useRef<number>(0);
+  const busyRef = useRef<boolean>(false);
+  const mountedRef = useRef<boolean>(true);
+  const aiAbortRef = useRef<AbortController | null>(null);
+  const stateRef = useRef<ClosestGuessState>(state);
+  const eligiblePlayersRef = useRef(eligiblePlayers);
+  stateRef.current = state;
+  eligiblePlayersRef.current = eligiblePlayers;
+  const isMarathonActive = room.marathon?.status === 'ACTIVE';
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      aiAbortRef.current?.abort();
+    };
+  }, []);
 
   function toggleMute() {
     const next = !muted;
@@ -206,7 +226,7 @@ export function ClosestGuess({
       setLocalTopicInput(state.setupTopic || '');
       setLocalCustomCount(state.setupCustomCount || '');
     }
-  }, [state.phase]);
+  }, [state.phase, isHost]);
 
   useEffect(() => {
     if (!isHost || state.phase !== 'setup') return;
@@ -228,6 +248,7 @@ export function ClosestGuess({
 
   useEffect(() => {
     setGuessInput('');
+    busyRef.current = false;
     if (state.phase === 'setup' || state.phase === 'loading') {
       streakRef.current = 0;
     }
@@ -241,9 +262,9 @@ export function ClosestGuess({
 
     lastTickSecRef.current = QUESTION_DURATION;
 
-    const interval = setInterval(() => {
+    const tick = () => {
       const elapsed = Math.floor((Date.now() - state.questionStartedAt) / 1000);
-      const remaining = Math.max(0, QUESTION_DURATION - elapsed);
+      const remaining = Math.min(QUESTION_DURATION, Math.max(0, QUESTION_DURATION - elapsed));
       setTimeLeft(remaining);
 
       if (remaining !== lastTickSecRef.current) {
@@ -253,14 +274,17 @@ export function ClosestGuess({
         }
       }
 
-      if (remaining === 0 && isHost && autoRevealedRef.current !== state.currentIndex) {
-        autoRevealedRef.current = state.currentIndex;
-        handleReveal();
+      if (remaining === 0 && isHost && autoRevealedRef.current !== state.questionStartedAt) {
+        autoRevealedRef.current = state.questionStartedAt;
+        void handleReveal();
       }
-    }, 250);
+    };
+
+    tick();
+    const interval = setInterval(tick, 250);
 
     return () => clearInterval(interval);
-  }, [state.phase, state.questionStartedAt, state.currentIndex, isHost, state.answers]);
+  }, [state.phase, state.questionStartedAt, state.currentIndex, isHost]);
 
   useEffect(() => {
     const prev = prevPhaseRef.current;
@@ -289,10 +313,18 @@ export function ClosestGuess({
     const cleanTopic =
       overrideTopic ?? (topicMode === 'mixed' ? MIXED_TOPIC_LABEL : localTopicInput.trim());
     const chosenDifficulty = overrideDifficulty ?? difficulty;
-    const targetCount = localCustomCount
-      ? Math.min(30, Math.max(1, Number(localCustomCount)))
-      : questionCount;
-    if (!cleanTopic || !isHost) return;
+    const trimmedCount = localCustomCount.trim();
+    const parsedCount = Math.floor(Number(trimmedCount));
+    const targetCount =
+      trimmedCount && Number.isFinite(parsedCount)
+        ? Math.min(30, Math.max(1, parsedCount))
+        : questionCount;
+    if (!cleanTopic || !isHost || busyRef.current) return;
+    busyRef.current = true;
+
+    aiAbortRef.current?.abort();
+    const controller = new AbortController();
+    aiAbortRef.current = controller;
 
     const mixed = isMixedTopic(cleanTopic);
     const totalToFetch = targetCount + 8;
@@ -333,8 +365,10 @@ Sadece şu JSON formatında yanıt ver:
       const result = await generateGameContent<{ questions: NumericQuestion[] }>(
         systemPrompt,
         userPrompt,
-        { temperature: 0.25, reasoningEffort: 'medium' }
+        { temperature: 0.25, reasoningEffort: 'medium', signal: controller.signal }
       );
+
+      if (!mountedRef.current || controller.signal.aborted) return;
 
       const cleanQuestions = sanitizeNumericQuestions(result.questions || []).slice(
         0,
@@ -357,7 +391,7 @@ Sadece şu JSON formatında yanıt ver:
         initialScores[p.uid] = 0;
       });
 
-      autoRevealedRef.current = -1;
+      autoRevealedRef.current = 0;
 
       await updateGameState({
         phase: 'question',
@@ -375,6 +409,7 @@ Sadece şu JSON formatında yanıt ver:
         error: '',
       });
     } catch (err) {
+      if (!mountedRef.current || controller.signal.aborted) return;
       await updateGameState({
         ...DEFAULT_STATE,
         phase: 'setup',
@@ -385,6 +420,8 @@ Sadece şu JSON formatında yanıt ver:
         mainQuestionCount: questionCount,
         error: (err as Error).message,
       });
+    } finally {
+      busyRef.current = false;
     }
   }
 
@@ -392,8 +429,11 @@ Sadece şu JSON formatında yanıt ver:
     if (e) e.preventDefault();
     if (state.phase !== 'question' || !canIAnswer) return;
 
-    const parsed = Number(guessInput.replace(',', '.'));
-    if (guessInput.trim() === '' || Number.isNaN(parsed) || parsed < 0) return;
+    const raw = guessInput.trim().replace(',', '.');
+    const parsed = Number(raw);
+    if (raw === '' || !Number.isFinite(parsed) || parsed < 0 || parsed > 1e15) return;
+    // Aynı tahmini tekrar göndermek hız avantajını sıfırlamasın
+    if (myGuess && Math.abs(myGuess.value - parsed) < 1e-9) return;
 
     sound.select();
 
@@ -404,99 +444,124 @@ Sadece şu JSON formatında yanıt ver:
   }
 
   async function handleReveal() {
-    if (!isHost || !currentQuestion || state.phase !== 'question') return;
+    const latest = stateRef.current;
+    const latestQuestion = latest.questions?.[latest.currentIndex];
+    if (!isHost || !latestQuestion || latest.phase !== 'question' || busyRef.current) return;
+    busyRef.current = true;
+    autoRevealedRef.current = latest.questionStartedAt;
 
-    const updatedScores = { ...state.scores };
-    const roundPoints: Record<string, number> = {};
+    try {
+      const updatedScores = { ...latest.scores };
+      const roundPoints: Record<string, number> = {};
+      const eligibleIds = new Set(eligiblePlayersRef.current.map((p) => p.uid));
 
-    const entries = Object.entries(state.answers || {}).map(([playerUid, guess]) => ({
-      playerUid,
-      value: guess.value,
-      submittedAt: guess.submittedAt,
-      diff: Math.abs(guess.value - currentQuestion.answer),
-    }));
+      const entries = Object.entries(latest.answers || {})
+        .filter(([playerUid, guess]) => eligibleIds.has(playerUid) && Number.isFinite(guess?.value))
+        .map(([playerUid, guess]) => ({
+          playerUid,
+          value: guess.value,
+          submittedAt: guess.submittedAt,
+          diff: Math.abs(guess.value - latestQuestion.answer),
+        }));
 
-    if (entries.length > 0) {
-      const minDiff = Math.min(...entries.map((e) => e.diff));
-      const winners = entries
-        .filter((e) => e.diff === minDiff)
-        .sort((a, b) => a.submittedAt - b.submittedAt);
+      if (entries.length > 0) {
+        const minDiff = Math.min(...entries.map((e) => e.diff));
+        const winners = entries
+          .filter((e) => Math.abs(e.diff - minDiff) < 1e-9)
+          .sort((a, b) => a.submittedAt - b.submittedAt);
 
-      if (minDiff === 0) {
-        winners.forEach((w, idx) => {
-          const pts = idx === 0 ? 20 : 15;
-          roundPoints[w.playerUid] = pts;
-          updatedScores[w.playerUid] = (updatedScores[w.playerUid] || 0) + pts;
-        });
-      } else if (winners.length === 1) {
-        const w = winners[0];
-        roundPoints[w.playerUid] = 10;
-        updatedScores[w.playerUid] = (updatedScores[w.playerUid] || 0) + 10;
-      } else {
-        winners.forEach((w, idx) => {
-          const pts = idx === 0 ? 15 : 10;
-          roundPoints[w.playerUid] = pts;
-          updatedScores[w.playerUid] = (updatedScores[w.playerUid] || 0) + pts;
-        });
+        const fastestTime = winners[0]?.submittedAt ?? 0;
+
+        if (minDiff < 1e-9) {
+          // Tam isabet: en hızlı (ve aynı ms eşitler) +20, diğer tam isabetler +15
+          winners.forEach((w) => {
+            const pts = w.submittedAt === fastestTime ? 20 : 15;
+            roundPoints[w.playerUid] = pts;
+            updatedScores[w.playerUid] = (updatedScores[w.playerUid] || 0) + pts;
+          });
+        } else if (winners.length === 1) {
+          // Tek başına en yakın: +10
+          const w = winners[0];
+          roundPoints[w.playerUid] = 10;
+          updatedScores[w.playerUid] = (updatedScores[w.playerUid] || 0) + 10;
+        } else {
+          // Eşit yakınlık: en hızlı (ve aynı ms eşitler) +10, diğer eşitler +7 (tek kazanandan fazla değil)
+          winners.forEach((w) => {
+            const pts = w.submittedAt === fastestTime ? 10 : 7;
+            roundPoints[w.playerUid] = pts;
+            updatedScores[w.playerUid] = (updatedScores[w.playerUid] || 0) + pts;
+          });
+        }
       }
-    }
 
-    await updateGameState({
-      ...state,
-      phase: 'reveal',
-      roundPoints,
-      scores: updatedScores,
-      error: '',
-    });
+      await updateGameState({
+        ...latest,
+        phase: 'reveal',
+        roundPoints,
+        scores: updatedScores,
+        error: '',
+      });
+    } catch {
+      busyRef.current = false;
+    }
   }
 
   async function handleNext() {
-    if (!isHost) return;
+    if (!isHost || state.phase !== 'reveal' || busyRef.current) return;
+    busyRef.current = true;
 
-    const nextIndex = state.currentIndex + 1;
+    try {
+      const nextIndex = state.currentIndex + 1;
 
-    if (nextIndex >= state.roundEndIndex) {
-      const checkList = isTieBreaker
-        ? players.filter((p) => state.tiedPlayerIds.includes(p.uid))
-        : players;
+      if (nextIndex >= state.roundEndIndex || (isTieBreaker && eligiblePlayers.length <= 1)) {
+        const checkList = isTieBreaker
+          ? players.filter((p) => state.tiedPlayerIds.includes(p.uid))
+          : players;
 
-      const maxScore = Math.max(...checkList.map((p) => state.scores?.[p.uid] || 0));
-      const leaders = checkList.filter((p) => (state.scores?.[p.uid] || 0) === maxScore);
+        const maxScore =
+          checkList.length > 0
+            ? Math.max(...checkList.map((p) => state.scores?.[p.uid] || 0))
+            : 0;
+        const leaders = checkList.filter((p) => (state.scores?.[p.uid] || 0) === maxScore);
 
-      if (leaders.length > 1) {
-        const leaderIds = leaders.map((l) => l.uid);
-        sound.tieBreaker();
+        if (leaders.length > 1 && maxScore > 0) {
+          const leaderIds = leaders.map((l) => l.uid);
+          sound.tieBreaker();
 
-        if (nextIndex < state.questions.length) {
-          const nextRoundEnd = Math.min(nextIndex + 3, state.questions.length);
+          if (nextIndex < state.questions.length) {
+            const nextRoundEnd = Math.min(nextIndex + 3, state.questions.length);
+            await updateGameState({
+              ...state,
+              phase: 'question',
+              currentIndex: nextIndex,
+              roundEndIndex: nextRoundEnd,
+              tiedPlayerIds: leaderIds,
+              questionStartedAt: Date.now(),
+              answers: {},
+              roundPoints: {},
+              error: '',
+            });
+            return;
+          }
+
+          aiAbortRef.current?.abort();
+          const controller = new AbortController();
+          aiAbortRef.current = controller;
+
           await updateGameState({
             ...state,
-            phase: 'question',
-            currentIndex: nextIndex,
-            roundEndIndex: nextRoundEnd,
+            phase: 'loading',
             tiedPlayerIds: leaderIds,
-            questionStartedAt: Date.now(),
-            answers: {},
-            roundPoints: {},
             error: '',
           });
-          return;
-        }
 
-        await updateGameState({
-          ...state,
-          phase: 'loading',
-          tiedPlayerIds: leaderIds,
-          error: '',
-        });
-
-        try {
-          const askedQuestions = state.questions.map((q) => q.question).join(' | ');
-          const difficultyRules = getDifficultyPrompt(
-            'closest-guess',
-            state.difficulty || 'medium'
-          );
-          const systemPrompt = `Sen eğlenceli bir Türkçe sayısal tahmin yarışması sunucususun.
+          try {
+            const askedQuestions = state.questions.map((q) => q.question).join(' | ');
+            const difficultyRules = getDifficultyPrompt(
+              'closest-guess',
+              state.difficulty || 'medium'
+            );
+            const systemPrompt = `Sen eğlenceli bir Türkçe sayısal tahmin yarışması sunucususun.
 Eşitlik bozulmadı! Tam 5 adet, öncekilerden tamamen farklı, cevabı KESİN BİR POZİTİF TAM SAYI olan uzatma sorusu üret.
 ${difficultyRules}
 ${POSITIVE_NUMERIC_RULES}
@@ -512,69 +577,75 @@ Sadece şu JSON formatında yanıt ver:
   ]
 }`;
 
-          const tieUserPrompt = isMixedTopic(state.topic)
-            ? `${buildMixedTopicInstruction(5, 'soru')}\nDaha önce sorulanlar (bunları tekrar etme): ${askedQuestions}`
-            : `Konu: ${state.topic}\nDaha önce sorulanlar (bunları tekrar etme): ${askedQuestions}`;
+            const tieUserPrompt = isMixedTopic(state.topic)
+              ? `${buildMixedTopicInstruction(5, 'soru')}\nDaha önce sorulanlar (bunları tekrar etme): ${askedQuestions}`
+              : `Konu: ${state.topic}\nDaha önce sorulanlar (bunları tekrar etme): ${askedQuestions}`;
 
-          const result = await generateGameContent<{ questions: NumericQuestion[] }>(
-            systemPrompt,
-            tieUserPrompt,
-            { temperature: 0.25, reasoningEffort: 'medium' }
-          );
+            const result = await generateGameContent<{ questions: NumericQuestion[] }>(
+              systemPrompt,
+              tieUserPrompt,
+              { temperature: 0.25, reasoningEffort: 'medium', signal: controller.signal }
+            );
 
-          const cleanBonus = sanitizeNumericQuestions(result.questions || []).slice(0, 3);
+            if (!mountedRef.current || controller.signal.aborted) return;
 
-          if (cleanBonus.length === 0) {
-            throw new Error('Uzatma soruları üretilemedi.');
+            const cleanBonus = sanitizeNumericQuestions(result.questions || []).slice(0, 3);
+
+            if (cleanBonus.length === 0) {
+              throw new Error('Uzatma soruları üretilemedi.');
+            }
+
+            saveAskedQuestions(
+              'closest-guess',
+              state.topic,
+              cleanBonus.map((q) => q.question)
+            );
+
+            const updatedQuestions = [...state.questions, ...cleanBonus];
+
+            await updateGameState({
+              ...state,
+              phase: 'question',
+              questions: updatedQuestions,
+              currentIndex: nextIndex,
+              roundEndIndex: nextIndex + cleanBonus.length,
+              tiedPlayerIds: leaderIds,
+              questionStartedAt: Date.now(),
+              answers: {},
+              roundPoints: {},
+              error: '',
+            });
+            return;
+          } catch (err) {
+            if (!mountedRef.current || controller.signal.aborted) return;
+            await updateGameState({
+              ...state,
+              phase: 'reveal',
+              error: `Uzatma soruları çekilemedi, tekrar dene: ${(err as Error).message}`,
+            });
+            return;
           }
-
-          saveAskedQuestions(
-            'closest-guess',
-            state.topic,
-            cleanBonus.map((q) => q.question)
-          );
-
-          const updatedQuestions = [...state.questions, ...cleanBonus];
-
-          await updateGameState({
-            ...state,
-            phase: 'question',
-            questions: updatedQuestions,
-            currentIndex: nextIndex,
-            roundEndIndex: nextIndex + cleanBonus.length,
-            tiedPlayerIds: leaderIds,
-            questionStartedAt: Date.now(),
-            answers: {},
-            roundPoints: {},
-            error: '',
-          });
-          return;
-        } catch (err) {
-          await updateGameState({
-            ...state,
-            phase: 'reveal',
-            error: `Uzatma soruları çekilemedi, tekrar dene: ${(err as Error).message}`,
-          });
-          return;
         }
+
+        await updateGameState({
+          ...state,
+          phase: 'finished',
+        });
+        return;
       }
 
       await updateGameState({
         ...state,
-        phase: 'finished',
+        phase: 'question',
+        currentIndex: nextIndex,
+        questionStartedAt: Date.now(),
+        answers: {},
+        roundPoints: {},
+        error: '',
       });
-      return;
+    } finally {
+      busyRef.current = false;
     }
-
-    await updateGameState({
-      ...state,
-      phase: 'question',
-      currentIndex: nextIndex,
-      questionStartedAt: Date.now(),
-      answers: {},
-      roundPoints: {},
-      error: '',
-    });
   }
 
   const sortedPlayers = [...players].sort(
@@ -807,22 +878,43 @@ Sadece şu JSON formatında yanıt ver:
 
   if (state.phase === 'loading') {
     return (
-      <SmartAILoading
-        icon={isTieBreaker ? '🔥' : '📏'}
-        accent="emerald"
-        title={
-          isTieBreaker
-            ? 'Eşitlik bozulmadı! Uzatma soruları hazırlanıyor...'
-            : isMixedTopic(state.topic)
-            ? `Sürpriz sayısal sorular (${activeDifficultyMeta.label}) hazırlanıyor...`
-            : `"${state.topic}" (${activeDifficultyMeta.label}) soruları hazırlanıyor...`
-        }
-        tips={
-          isTieBreaker
-            ? ['Tek bir şampiyon çıkana kadar devam!', 'Kesin sayısal uzatma soruları seçiliyor...']
-            : LOADING_TIPS
-        }
-      />
+      <div className="space-y-4">
+        <SmartAILoading
+          icon={isTieBreaker ? '🔥' : '📏'}
+          accent="emerald"
+          title={
+            isTieBreaker
+              ? 'Eşitlik bozulmadı! Uzatma soruları geliyor...'
+              : isMixedTopic(state.topic)
+              ? `Ortaya karışık sayısal sorular (${activeDifficultyMeta.label}) hazırlanıyor...`
+              : `"${state.topic}" (${activeDifficultyMeta.label}) soruları hazırlanıyor...`
+          }
+          tips={
+            isTieBreaker
+              ? ['Tek bir şampiyon çıkana kadar devam!', 'Net sayısal uzatma soruları seçiliyor...']
+              : LOADING_TIPS
+          }
+        />
+        {isHost && (
+          <div className="flex justify-center">
+            <button
+              type="button"
+              onClick={() => {
+                aiAbortRef.current?.abort();
+                busyRef.current = false;
+                void updateGameState(
+                  isTieBreaker
+                    ? { ...state, phase: 'reveal', error: 'Yükleme iptal edildi, tekrar deneyebilirsin.' }
+                    : { ...DEFAULT_STATE, phase: 'setup', error: 'Yükleme iptal edildi.' }
+                );
+              }}
+              className="px-4 py-2 rounded-full bg-zinc-200 dark:bg-zinc-800 hover:bg-zinc-300 dark:hover:bg-zinc-700 text-zinc-800 dark:text-zinc-200 text-xs font-extrabold transition cursor-pointer"
+            >
+              ✕ İptal Et / Geri Dön
+            </button>
+          </div>
+        )}
+      </div>
     );
   }
 
@@ -1004,7 +1096,7 @@ Sadece şu JSON formatında yanıt ver:
                         {row.guess.value.toLocaleString('tr-TR')}
                       </span>
                     ) : (
-                      <span className="text-xs text-zinc-500 italic">Cevap yok</span>
+                      <span className="text-xs text-zinc-500 dark:text-zinc-400 italic">Cevap yok</span>
                     )}
                     {row.guess && (
                       <span className="text-xs font-medium text-zinc-600 dark:text-zinc-400">
@@ -1014,7 +1106,7 @@ Sadece şu JSON formatında yanıt ver:
                   </div>
                   {row.earned > 0 && (
                     <span className="px-3 py-0.5 rounded-full bg-emerald-500 text-zinc-950 font-mono font-black text-xs">
-                      +{row.earned} pts
+                      +{row.earned} puan
                     </span>
                   )}
                 </div>
@@ -1047,23 +1139,25 @@ Sadece şu JSON formatında yanıt ver:
         )}
 
         <div className="pt-3 border-t border-zinc-200 dark:border-zinc-800/90 space-y-3">
-          <div className="flex flex-wrap gap-2">
-            {eligiblePlayers.map((p) => {
-              const hasAnswered = state.answers?.[p.uid] !== undefined;
-              return (
-                <span
-                  key={p.uid}
-                  className={`text-xs font-bold px-3 py-1 rounded-full border transition ${
-                    hasAnswered
-                      ? 'bg-emerald-100 dark:bg-emerald-500/15 border-emerald-400 dark:border-emerald-400/40 text-emerald-800 dark:text-emerald-300'
-                      : 'bg-zinc-100 dark:bg-[#27272a] border-zinc-300 dark:border-zinc-700 text-zinc-700 dark:text-zinc-400'
-                  }`}
-                >
-                  {hasAnswered ? '✓' : '⏳'} {p.name}
-                </span>
-              );
-            })}
-          </div>
+          {state.phase === 'question' && (
+            <div className="flex flex-wrap gap-2">
+              {eligiblePlayers.map((p) => {
+                const hasAnswered = state.answers?.[p.uid] !== undefined;
+                return (
+                  <span
+                    key={p.uid}
+                    className={`text-xs font-bold px-3 py-1 rounded-full border transition ${
+                      hasAnswered
+                        ? 'bg-emerald-100 dark:bg-emerald-500/15 border-emerald-400 dark:border-emerald-400/40 text-emerald-800 dark:text-emerald-300'
+                        : 'bg-zinc-100 dark:bg-[#27272a] border-zinc-300 dark:border-zinc-700 text-zinc-700 dark:text-zinc-400'
+                    }`}
+                  >
+                    {hasAnswered ? '✓' : '⏳'} {p.name}
+                  </span>
+                );
+              })}
+            </div>
+          )}
 
           <div className="flex justify-end">
             {isHost && state.phase === 'question' && (
@@ -1092,6 +1186,10 @@ Sadece şu JSON formatında yanıt ver:
     );
   }
 
+  if (state.phase !== 'finished') {
+    return null;
+  }
+
   return (
     <div className="space-y-6">
       <GamePodium
@@ -1101,7 +1199,11 @@ Sadece şu JSON formatında yanıt ver:
         accent="emerald"
       />
 
-      {isHost ? (
+      {isMarathonActive ? (
+        <p className="text-center text-xs font-bold text-amber-700 dark:text-amber-300 animate-pulse">
+          🏆 Maraton puanları kaydediliyor...
+        </p>
+      ) : isHost ? (
         <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 pt-2">
           <button
             onClick={() => handleStartGame(state.topic, state.difficulty)}

@@ -95,17 +95,44 @@ export const onRequestPost: PagesFunction<Env> = async (context) => {
       });
     }
 
-    const body = (await context.request.json()) as MatchSummaryRequest;
+    const body = (await context.request.json().catch(() => null)) as MatchSummaryRequest | null;
+    if (!body || typeof body !== 'object') {
+      return new Response(JSON.stringify({ error: 'Geçersiz istek.' }), {
+        status: 400,
+        headers: { 'Content-Type': 'application/json' },
+      });
+    }
+
     const persona: RefereePersona =
       body.persona === 'savage' || body.persona === 'absurd'
         ? body.persona
         : 'standard';
-    const players = Array.isArray(body.players) ? body.players.slice(0, 12) : [];
-    const highlights = Array.isArray(body.highlights)
-      ? body.highlights.slice(0, 8)
-      : [];
-    const gameName = (body.gameName || 'Parti Oyunu').slice(0, 80);
-    const unitLabel = (body.unitLabel || 'puan').slice(0, 16);
+    const players: MatchPlayerFact[] = (Array.isArray(body.players) ? body.players : [])
+      .filter((p): p is MatchPlayerFact => Boolean(p) && typeof p === 'object' && typeof p.uid === 'string')
+      .slice(0, 12)
+      .map((p) => ({
+        uid: p.uid.slice(0, 64),
+        name: (typeof p.name === 'string' ? p.name : 'Oyuncu').trim().slice(0, 32),
+        score: Number.isFinite(Number(p.score)) ? Number(p.score) : 0,
+        rank: Number.isFinite(Number(p.rank)) ? Number(p.rank) : 1,
+        trophies: Number.isFinite(Number(p.trophies)) ? Number(p.trophies) : 0,
+        winStreak: Number.isFinite(Number(p.winStreak)) ? Number(p.winStreak) : 0,
+        ...(typeof p.extra === 'string' && p.extra.trim()
+          ? { extra: p.extra.trim().slice(0, 80) }
+          : {}),
+      }));
+    const highlights = (Array.isArray(body.highlights) ? body.highlights : [])
+      .filter((h): h is string => typeof h === 'string' && h.trim().length > 0)
+      .slice(0, 8)
+      .map((h) => h.trim().slice(0, 160));
+    const gameName = (typeof body.gameName === 'string' && body.gameName.trim()
+      ? body.gameName.trim()
+      : 'Parti Oyunu'
+    ).slice(0, 80);
+    const unitLabel = (typeof body.unitLabel === 'string' && body.unitLabel.trim()
+      ? body.unitLabel.trim()
+      : 'puan'
+    ).slice(0, 16);
     const matchType = body.matchType === 'marathon' ? 'marathon' : 'single';
 
     if (players.length === 0) {
@@ -120,18 +147,18 @@ export const onRequestPost: PagesFunction<Env> = async (context) => {
 
     const personaInstruction = getPersonaInstruction(persona);
 
-    const systemPrompt = `Sen Game Hub çok oyunculu parti oyunu platformunun yapay zeka hakemisin.
+    const systemPrompt = `Sen Game Hub arkadaş grubu parti oyunlarının maç sonu hakemisin.
 ${personaInstruction}
 
 KESİN KURALLAR:
-1. Çıktıdaki TÜM metinler İSTİSNASIZ %100 doğal, akıcı ve doğru TÜRKÇE olmalıdır. Tek bir İngilizce cümle veya kelime sızıntısı olmasın.
+1. Çıktıdaki TÜM metinler İSTİSNASIZ %100 doğal, samimi ve akıcı günlük TÜRKÇE olmalıdır. Çeviri kokan, resmi, robotik kalıplar veya "yapay zeka / AI" vurgusu ASLA kullanma; arkadaş masasında gülerek anlatılıyormuş gibi konuş.
 2. YALNIZCA verilen maç verilerine dayan. Verilmeyen skorlar, turlar veya olaylar uydurma.
 3. "commentary": Skorlara, puan farkına ve maç özetine göre TAM 2 cümlelik esprili maç yorumu yaz (maksimum 260 karakter). Oyuncu isimlerini doğru kullan.
 4. "titles": Verilen her oyuncu için (her "uid" tam olarak 1 kez yer alacak) BENZERSİZ bir mini ünvan üret:
    - "uid": Oyuncunun birebir aynı uid değeri.
    - "emoji": Ünvana uyan tek bir emoji.
    - "title": 2 ila 4 kelimelik akılda kalıcı Türkçe mini ünvan (ör. "Günün Blöfçüsü", "Son Saniye Kahramanı", "Mayın Mıknatısı", "Demir Kalkan"). İki oyuncuya aynı ünvanı verme.
-   - "reason": 4 ila 9 kelimelik kısa Türkçe esprili gerekçe.
+   - "reason": 4 ila 9 kelimelik kısa, doğal ve esprili Türkçe gerekçe.
 5. String değerlerin içinde çift tırnak (") kullanma, gerekirse tek tırnak (') kullan.
 6. Yanıtın SADECE geçerli ve eksiksiz bir JSON objesi olsun.`;
 
@@ -172,9 +199,16 @@ SADECE şu JSON şemasıyla yanıt ver:
           { role: 'user', content: userPrompt },
         ],
       }),
+      signal: AbortSignal.timeout(10000),
     });
 
-    const groqData = (await groqRes.json()) as GroqResponse;
+    const rawText = await groqRes.text();
+    let groqData: GroqResponse = {};
+    try {
+      groqData = JSON.parse(rawText) as GroqResponse;
+    } catch {
+      groqData = {};
+    }
     const rawContent = groqData.choices?.[0]?.message?.content;
     const validJson =
       extractValidJson(rawContent) ||

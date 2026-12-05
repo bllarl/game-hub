@@ -22,7 +22,7 @@ export function RefereePersonaSelector({
       <div className="flex flex-wrap items-center justify-between gap-2">
         <div className="flex items-center gap-2 min-w-0">
           <span className="text-xs font-extrabold uppercase tracking-wider text-zinc-600 dark:text-zinc-400">
-            🤖 AI Hakem Karakteri
+            🎙️ Hakem Tarzı
           </span>
           {!isHost && (
             <span className="inline-flex items-center gap-1 text-[10px] font-bold px-2 py-0.5 rounded-full bg-indigo-500/12 text-indigo-700 dark:text-indigo-300 border border-indigo-400/35">
@@ -56,7 +56,9 @@ export function RefereePersonaSelector({
               } ${
                 isSelected
                   ? persona.activeCardClass
-                  : 'bg-zinc-100/80 dark:bg-[#27272a]/80 border-zinc-200 dark:border-zinc-700/80 text-zinc-700 dark:text-zinc-300 hover:border-zinc-400/70'
+                  : `bg-zinc-100/80 dark:bg-[#27272a]/80 border-zinc-200 dark:border-zinc-700/80 text-zinc-700 dark:text-zinc-300 ${
+                      isHost ? 'hover:border-zinc-400/70' : ''
+                    }`
               }`}
             >
               <div className="flex items-center justify-between gap-1.5 min-w-0">

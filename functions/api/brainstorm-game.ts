@@ -12,6 +12,31 @@ export interface GameIdeaSummary {
   aiFeasibility: string;
 }
 
+function extractValidJson(raw?: string): string | null {
+  if (!raw) return null;
+  const cleaned = raw
+    .replace(/^```(?:json)?\s*/i, '')
+    .replace(/\s*```$/i, '')
+    .trim();
+  try {
+    JSON.parse(cleaned);
+    return cleaned;
+  } catch {
+    const start = cleaned.indexOf('{');
+    const end = cleaned.lastIndexOf('}');
+    if (start !== -1 && end > start) {
+      const slice = cleaned.slice(start, end + 1);
+      try {
+        JSON.parse(slice);
+        return slice;
+      } catch {
+        return null;
+      }
+    }
+    return null;
+  }
+}
+
 export async function onRequestPost(context: {
   request: Request;
   env: Record<string, string | undefined>;
@@ -25,18 +50,20 @@ export async function onRequestPost(context: {
       });
     }
 
-    const body = (await context.request.json()) as {
-      messages?: ChatMessage[];
-      forceSummary?: boolean;
-    };
+    const body = (await context.request.json().catch(() => null)) as {
+      messages?: unknown;
+      forceSummary?: unknown;
+    } | null;
 
-    const rawMessages = Array.isArray(body.messages) ? body.messages : [];
+    const rawMessages = Array.isArray(body?.messages) ? body.messages : [];
     const sanitizedMessages: ChatMessage[] = rawMessages
       .filter(
         (m): m is ChatMessage =>
-          (m.role === 'user' || m.role === 'assistant') &&
-          typeof m.content === 'string' &&
-          m.content.trim().length > 0
+          Boolean(m) &&
+          typeof m === 'object' &&
+          ((m as ChatMessage).role === 'user' || (m as ChatMessage).role === 'assistant') &&
+          typeof (m as ChatMessage).content === 'string' &&
+          (m as ChatMessage).content.trim().length > 0
       )
       .slice(-12)
       .map((m) => ({
@@ -52,12 +79,12 @@ export async function onRequestPost(context: {
       });
     }
 
-    const mustSummarize = Boolean(body.forceSummary) || userTurns >= 5;
+    const mustSummarize = Boolean(body?.forceSummary) || userTurns >= 5;
 
-    const systemPrompt = `Sen "Game Hub" çok oyunculu parti oyunu platformunun Oyun Tasarım Asistanısın.
-Platform altyapısı: React + TypeScript + Firebase Firestore (gerçek zamanlı oda senkronizasyonu) + Groq AI + WebRTC Sesli Sohbet. Oyunlar telefondan kolayca oynanan, 2–10 kişilik, 3–6 dakikalık hızlı parti oyunlarıdır.
+    const systemPrompt = `Sen "Game Hub" arkadaş grubu parti oyunlarının oyun tasarımcısısın.
+Platform altyapısı: React + TypeScript + Firebase Firestore (gerçek zamanlı oda senkronizasyonu) + sunucu taraflı içerik üretimi + WebRTC Sesli Sohbet. Oyunlar telefondan kolayca oynanan, 2–10 kişilik, 3–6 dakikalık hızlı parti oyunlarıdır.
 
-Görevin: Kullanıcının anlattığı oyun fikrini samimi, yapıcı ve kısa bir Türkçe ile olgunlaştırmak.
+Görevin: Kullanıcının anlattığı oyun fikrini arkadaş ortamında sohbet ediyormuş gibi samimi, doğal ve kısa bir Türkçe ile olgunlaştırmak. Robotik kalıplar veya gereksiz "yapay zeka / AI" vurgusu kullanma.
 
 Kurallar:
 1. ${
@@ -98,50 +125,95 @@ SADECE şu JSON şemasıyla yanıt ver:
       body: JSON.stringify({
         model,
         temperature: 0.5,
+        reasoning_effort: 'low',
+        max_completion_tokens: 1800,
         response_format: { type: 'json_object' },
         messages: [{ role: 'system', content: systemPrompt }, ...sanitizedMessages],
       }),
+      signal: AbortSignal.timeout(20000),
     });
 
-    if (!groqRes.ok) {
-      const detail = await groqRes.text();
-      return new Response(JSON.stringify({ error: 'Groq error', detail }), {
+    const rawBody = await groqRes.text();
+    let groqData: {
+      choices?: Array<{ message?: { content?: string } }>;
+      error?: { failed_generation?: string };
+    } = {};
+    try {
+      groqData = JSON.parse(rawBody) as typeof groqData;
+    } catch {
+      groqData = {};
+    }
+
+    const validJson =
+      extractValidJson(groqData.choices?.[0]?.message?.content) ||
+      extractValidJson(groqData.error?.failed_generation);
+
+    if (!validJson) {
+      return new Response(JSON.stringify({ error: 'AI yanıtı çözümlenemedi.' }), {
         status: 502,
         headers: { 'Content-Type': 'application/json' },
       });
     }
 
-    const groqData = (await groqRes.json()) as {
-      choices?: Array<{ message?: { content?: string } }>;
-    };
-    const raw = groqData.choices?.[0]?.message?.content || '{}';
-    const cleanJson = raw.replace(/^```json\s*/i, '').replace(/```$/i, '').trim();
-    const parsed = JSON.parse(cleanJson) as {
+    const parsed = JSON.parse(validJson) as {
       stage?: 'questioning' | 'summary';
-      reply?: string;
-      summary?: GameIdeaSummary | null;
+      reply?: unknown;
+      summary?: Partial<GameIdeaSummary> | null;
     };
 
-    const stage = parsed.summary ? 'summary' : parsed.stage || 'questioning';
+    const rawSummary = parsed.summary;
+    const normalizedSummary: GameIdeaSummary | null =
+      rawSummary &&
+      typeof rawSummary === 'object' &&
+      typeof rawSummary.title === 'string' &&
+      rawSummary.title.trim().length > 0
+        ? {
+            title: rawSummary.title.trim().slice(0, 100),
+            tagline:
+              typeof rawSummary.tagline === 'string'
+                ? rawSummary.tagline.trim().slice(0, 200)
+                : '',
+            concept:
+              typeof rawSummary.concept === 'string'
+                ? rawSummary.concept.trim().slice(0, 1000)
+                : '',
+            howToPlay: Array.isArray(rawSummary.howToPlay)
+              ? rawSummary.howToPlay
+                  .filter((s): s is string => typeof s === 'string' && s.trim().length > 0)
+                  .slice(0, 6)
+                  .map((s) => s.trim().slice(0, 260))
+              : [],
+            playersAndDuration:
+              typeof rawSummary.playersAndDuration === 'string' && rawSummary.playersAndDuration.trim()
+                ? rawSummary.playersAndDuration.trim().slice(0, 60)
+                : '2–8 Kişi • ~5 dk',
+            aiFeasibility:
+              typeof rawSummary.aiFeasibility === 'string'
+                ? rawSummary.aiFeasibility.trim().slice(0, 220)
+                : '',
+          }
+        : null;
+
+    const stage = normalizedSummary ? 'summary' : parsed.stage || 'questioning';
 
     return new Response(
       JSON.stringify({
         stage,
-        reply: parsed.reply || 'Fikrini değerlendirdim, detaylandıralım!',
-        summary: parsed.summary || null,
+        reply:
+          typeof parsed.reply === 'string' && parsed.reply.trim()
+            ? parsed.reply.trim().slice(0, 1000)
+            : 'Fikrini değerlendirdim, detaylandıralım!',
+        summary: normalizedSummary,
       }),
       {
         status: 200,
         headers: { 'Content-Type': 'application/json' },
       }
     );
-  } catch (err) {
-    return new Response(
-      JSON.stringify({ error: 'Brainstorm failed', detail: String(err) }),
-      {
-        status: 500,
-        headers: { 'Content-Type': 'application/json' },
-      }
-    );
+  } catch {
+    return new Response(JSON.stringify({ error: 'Brainstorm failed' }), {
+      status: 500,
+      headers: { 'Content-Type': 'application/json' },
+    });
   }
 }

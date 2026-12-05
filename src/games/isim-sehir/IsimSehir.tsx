@@ -72,10 +72,10 @@ const CATEGORIES: CategoryDef[] = [
 ];
 
 const JUDGE_TIPS = [
-  'AI Hakem sözlüğü açtı, cevapları inceliyor...',
-  'Uydurma şehirler ve yanlış kategoriler ayıklanıyor...',
-  'Aynı cevabı yazanlar yakalanıp yarı puana bölünüyor...',
-  'Tur puan tablosu hazırlanıyor...',
+  'Hakem kağıtları topladı, cevaplara bakıyor...',
+  'Uydurma şehirler ve alakasız kelimeler ayıklanıyor...',
+  'Pişti olan cevaplar yarı puana bölünüyor...',
+  'Tur puanları hesaplanıyor...',
 ];
 
 const EMPTY_ANSWERS: Record<CategoryKey, string> = {
@@ -118,32 +118,46 @@ function pickNextLetter(used: string[]): { letter: string; nextUsed: string[] } 
 }
 
 function normalizeTr(text: string): string {
-  return text.trim().replace(/\s+/g, ' ').toLocaleLowerCase('tr-TR');
+  return text.trim().normalize('NFC').replace(/\s+/g, ' ').toLocaleLowerCase('tr-TR');
 }
 
-function startsWithLetterTr(text: string, letter: string): boolean {
-  const trimmed = text.trim();
+function startsWithLetterTr(text: string, letter: string, allowAnyWord = false): boolean {
+  const trimmed = text.trim().normalize('NFC');
   if (!trimmed) return false;
-  return trimmed.charAt(0).toLocaleUpperCase('tr-TR') === letter.toLocaleUpperCase('tr-TR');
+  const target = letter.trim().normalize('NFC').toLocaleUpperCase('tr-TR');
+  if (trimmed.charAt(0).toLocaleUpperCase('tr-TR') === target) return true;
+  if (allowAnyWord) {
+    return trimmed
+      .split(/\s+/)
+      .some((w) => w.length > 0 && w.charAt(0).toLocaleUpperCase('tr-TR') === target);
+  }
+  return false;
 }
 
 function recalculateRoundWithAppeals(
   latest: IsimSehirState,
   appealsMap: Record<string, CellAppeal>,
-  participants: Player[]
+  fallbackParticipants: Player[]
 ): {
   roundResults: Record<string, Record<CategoryKey, CellResult>>;
   roundTotals: Record<string, number>;
   scores: Record<string, number>;
 } {
+  // Turu oynayan tüm katılımcıları (ayrılanlar dahil) koru ki çift cevaplar haksız +10 olmasın
+  const participantIds = Array.from(
+    new Set([
+      ...Object.keys(latest.roundResults || {}),
+      ...fallbackParticipants.map((p) => p.uid),
+    ])
+  );
   const nextRoundResults: Record<string, Record<CategoryKey, CellResult>> = {};
 
-  participants.forEach((p) => {
-    const existingRow = latest.roundResults?.[p.uid] || ({} as Record<CategoryKey, CellResult>);
-    nextRoundResults[p.uid] = {} as Record<CategoryKey, CellResult>;
+  participantIds.forEach((pid) => {
+    const existingRow = latest.roundResults?.[pid] || ({} as Record<CategoryKey, CellResult>);
+    nextRoundResults[pid] = {} as Record<CategoryKey, CellResult>;
     CATEGORIES.forEach((c) => {
       const cell = existingRow[c.key];
-      nextRoundResults[p.uid][c.key] = cell
+      nextRoundResults[pid][c.key] = cell
         ? { ...cell }
         : {
             answer: '',
@@ -179,9 +193,9 @@ function recalculateRoundWithAppeals(
     unlu: {},
   };
 
-  participants.forEach((p) => {
+  participantIds.forEach((pid) => {
     CATEGORIES.forEach((c) => {
-      const cell = nextRoundResults[p.uid]?.[c.key];
+      const cell = nextRoundResults[pid]?.[c.key];
       if (cell?.valid) {
         const key = cell.normalizedKey || normalizeTr(cell.answer);
         if (key) {
@@ -194,10 +208,10 @@ function recalculateRoundWithAppeals(
   const nextRoundTotals: Record<string, number> = {};
   const nextScores: Record<string, number> = { ...(latest.baseScores || {}) };
 
-  participants.forEach((p) => {
+  participantIds.forEach((pid) => {
     let total = 0;
     CATEGORIES.forEach((c) => {
-      const cell = nextRoundResults[p.uid][c.key];
+      const cell = nextRoundResults[pid][c.key];
       if (!cell.valid) {
         cell.points = 0;
         cell.isDuplicate = false;
@@ -222,8 +236,8 @@ function recalculateRoundWithAppeals(
       total += cell.points;
     });
 
-    nextRoundTotals[p.uid] = total;
-    nextScores[p.uid] = (latest.baseScores?.[p.uid] || 0) + total;
+    nextRoundTotals[pid] = total;
+    nextScores[pid] = (latest.baseScores?.[pid] || 0) + total;
   });
 
   return {
@@ -286,6 +300,18 @@ export function IsimSehir({
   const evalTriggeredKeyRef = useRef<string>('');
   const lastTickSecRef = useRef<number>(60);
   const prevPhaseRef = useRef<string>(state.phase);
+  const mountedRef = useRef<boolean>(true);
+  const evalAbortRef = useRef<AbortController | null>(null);
+  const nextBusyRef = useRef<boolean>(false);
+  const isMarathonActive = room.marathon?.status === 'ACTIVE';
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      evalAbortRef.current?.abort();
+    };
+  }, []);
 
   function toggleMute() {
     const next = !muted;
@@ -299,8 +325,12 @@ export function IsimSehir({
     }
     if (state.phase === 'spinning' || state.phase === 'setup') {
       setDraft({ ...EMPTY_ANSWERS });
+      autoSubmitKeyRef.current = '';
+      evalTriggeredKeyRef.current = '';
+      setTimeLeft(state.roundDuration || 60);
     }
-  }, [state.currentRound, state.phase]);
+    nextBusyRef.current = false;
+  }, [state.currentRound, state.phase, isHost]);
 
   useEffect(() => {
     if (!isHost || state.phase !== 'setup') return;
@@ -378,13 +408,17 @@ export function IsimSehir({
       return;
     }
 
-    const roundKey = `r-${state.currentRound}`;
+    const roundKey = `${state.spinStartedAt}-${state.currentRound}`;
     lastTickSecRef.current = state.roundDuration;
     let bufferTimer: ReturnType<typeof setTimeout> | null = null;
+    let evalStarted = false;
 
-    const interval = setInterval(() => {
+    const tick = () => {
       const latest = stateRef.current;
-      const remaining = Math.max(0, Math.ceil((latest.roundEndsAt - Date.now()) / 1000));
+      const remaining = Math.min(
+        latest.roundDuration || 60,
+        Math.max(0, Math.ceil((latest.roundEndsAt - Date.now()) / 1000))
+      );
       setTimeLeft(remaining);
 
       if (remaining !== lastTickSecRef.current) {
@@ -397,37 +431,46 @@ export function IsimSehir({
       if (remaining === 0) {
         if (amIActive && !latest.submissions?.[uid] && autoSubmitKeyRef.current !== roundKey) {
           autoSubmitKeyRef.current = roundKey;
-          patchGameState(`submissions.${uid}`, cleanDraft(draftRef.current));
+          void patchGameState(`submissions.${uid}`, cleanDraft(draftRef.current));
         }
 
         if (isHost && evalTriggeredKeyRef.current !== roundKey) {
           evalTriggeredKeyRef.current = roundKey;
           bufferTimer = setTimeout(() => {
-            handleEvaluateRound();
+            evalStarted = true;
+            void handleEvaluateRound();
           }, 1500);
         }
       }
-    }, 250);
+    };
+
+    tick();
+    const interval = setInterval(tick, 250);
 
     return () => {
       clearInterval(interval);
-      if (bufferTimer) clearTimeout(bufferTimer);
+      if (bufferTimer) {
+        clearTimeout(bufferTimer);
+        if (!evalStarted && evalTriggeredKeyRef.current === roundKey) {
+          evalTriggeredKeyRef.current = '';
+        }
+      }
     };
-  }, [state.phase, state.roundEndsAt, state.currentRound, isHost, amIActive, uid]);
+  }, [state.phase, state.currentRound, state.spinStartedAt, isHost, amIActive, uid]);
 
   useEffect(() => {
     if (!isHost || state.phase !== 'writing' || !allSubmitted) return;
-    const roundKey = `r-${state.currentRound}`;
+    const roundKey = `${state.spinStartedAt}-${state.currentRound}`;
     if (evalTriggeredKeyRef.current === roundKey) return;
     evalTriggeredKeyRef.current = roundKey;
-    handleEvaluateRound();
-  }, [isHost, state.phase, allSubmitted, state.currentRound]);
+    void handleEvaluateRound();
+  }, [isHost, state.phase, allSubmitted, state.currentRound, state.spinStartedAt]);
 
   useEffect(() => {
     const prev = prevPhaseRef.current;
     prevPhaseRef.current = state.phase;
 
-    if (prev !== 'round_result' && state.phase === 'round_result') {
+    if (prev !== 'round_result' && state.phase === 'round_result' && amIActive) {
       const myRoundPts = state.roundTotals?.[uid] || 0;
       if (myRoundPts >= 40) {
         sound.correct(3);
@@ -440,7 +483,7 @@ export function IsimSehir({
     if (prev !== 'finished' && state.phase === 'finished') {
       sound.win();
     }
-  }, [state.phase]);
+  }, [state.phase, amIActive]);
 
   // --- İTİRAZ OYLAMASI ÇOĞUNLUK KONTROLÜ & OTOMATİK PUAN GÜNCELLEME ---
   useEffect(() => {
@@ -568,28 +611,42 @@ export function IsimSehir({
 
     sound.select();
     const cleaned = cleanDraft(draft);
-    autoSubmitKeyRef.current = `r-${state.currentRound}`;
+    autoSubmitKeyRef.current = `${state.spinStartedAt}-${state.currentRound}`;
 
     await patchGameState(`submissions.${uid}`, cleaned);
 
-    const allSixFilled = CATEGORIES.every((c) => cleaned[c.key].length > 0);
+    // 6/6 süre kısaltma için tüm alanların geçerli baş harfle başlaması ve başka bekleyen oyuncu olması gerekir
+    const allSixValidStart = CATEGORIES.every((c) =>
+      startsWithLetterTr(cleaned[c.key], state.currentLetter, c.key === 'unlu')
+    );
+    const otherPending = activePlayers.some(
+      (p) => p.uid !== uid && !state.submissions?.[p.uid]
+    );
     const remainingMs = state.roundEndsAt - Date.now();
-    if (allSixFilled && !state.hurryBy && remainingMs > 10500) {
+    if (allSixValidStart && otherPending && !state.hurryBy && remainingMs > 10500) {
       const myName = players.find((p) => p.uid === uid)?.name || 'Oyuncu';
       await patchGameState('hurryBy', myName);
       await patchGameState('roundEndsAt', Date.now() + 10000);
     }
   }
 
-  async function handleEvaluateRound() {
+  async function handleEvaluateRound(forceRetry = false) {
     if (!isHost) return;
     const latest = stateRef.current;
-    if (latest.phase !== 'writing') return;
+    if (!forceRetry && latest.phase !== 'writing') return;
+    if (forceRetry && latest.phase !== 'evaluating') return;
 
-    await updateGameState({
-      ...latest,
-      phase: 'evaluating',
-    });
+    evalAbortRef.current?.abort();
+    const controller = new AbortController();
+    evalAbortRef.current = controller;
+    const timeoutId = setTimeout(() => controller.abort(), 22000);
+
+    if (!forceRetry) {
+      await updateGameState({
+        ...latest,
+        phase: 'evaluating',
+      });
+    }
 
     const letter = latest.currentLetter;
     const participants = activePlayersRef.current;
@@ -623,7 +680,7 @@ export function IsimSehir({
             reason: 'Boş bırakıldı',
             normalizedKey: '',
           });
-        } else if (!startsWithLetterTr(answer, letter)) {
+        } else if (!startsWithLetterTr(answer, letter, c.key === 'unlu')) {
           prelimList.push({
             id,
             uid: p.uid,
@@ -661,6 +718,7 @@ export function IsimSehir({
             entries: toVerify,
             persona: normalizeRefereePersona(room.refereePersona),
           }),
+          signal: controller.signal,
         });
 
         if (!res.ok) throw new Error('Judge HTTP error');
@@ -683,7 +741,18 @@ export function IsimSehir({
         });
       } catch {
         judgeMode = 'fallback';
+      } finally {
+        clearTimeout(timeoutId);
       }
+    } else {
+      clearTimeout(timeoutId);
+    }
+
+    if (!mountedRef.current || controller.signal.aborted) return;
+
+    const missingAiVerdict = toVerify.some((item) => !aiMap.has(item.id));
+    if (missingAiVerdict && judgeMode === 'ai') {
+      judgeMode = 'fallback';
     }
 
     const judged = prelimList.map((item) => {
@@ -702,7 +771,7 @@ export function IsimSehir({
       return {
         ...item,
         valid: true,
-        reason: judgeMode === 'fallback' ? 'Harf doğrulandı' : 'Geçerli',
+        reason: 'Harf doğrulandı (yedek)',
       };
     });
 
@@ -818,64 +887,72 @@ export function IsimSehir({
   }
 
   async function handleNextRound() {
-    if (!isHost) return;
+    if (!isHost || state.phase !== 'round_result' || nextBusyRef.current) return;
+    nextBusyRef.current = true;
 
-    if (state.currentRound >= state.totalRounds) {
-      const maxScore = Math.max(...activePlayers.map((p) => state.scores?.[p.uid] || 0));
-      const leaders = activePlayers.filter((p) => (state.scores?.[p.uid] || 0) === maxScore);
+    try {
+      if (state.currentRound >= state.totalRounds || activePlayers.length < 2) {
+        const maxScore =
+          activePlayers.length > 0
+            ? Math.max(...activePlayers.map((p) => state.scores?.[p.uid] || 0))
+            : 0;
+        const leaders = activePlayers.filter((p) => (state.scores?.[p.uid] || 0) === maxScore);
 
-      if (leaders.length > 1) {
-        sound.tieBreaker();
-        const { letter, nextUsed } = pickNextLetter(state.usedLetters || []);
-        autoSubmitKeyRef.current = '';
-        evalTriggeredKeyRef.current = '';
+        if (leaders.length > 1 && maxScore > 0) {
+          sound.tieBreaker();
+          const { letter, nextUsed } = pickNextLetter(state.usedLetters || []);
+          autoSubmitKeyRef.current = '';
+          evalTriggeredKeyRef.current = '';
+
+          await updateGameState({
+            ...state,
+            phase: 'spinning',
+            currentRound: state.currentRound + 1,
+            currentLetter: letter,
+            usedLetters: nextUsed,
+            spinStartedAt: Date.now(),
+            roundEndsAt: 0,
+            hurryBy: null,
+            submissions: {},
+            roundResults: {},
+            roundTotals: {},
+            baseScores: { ...state.scores },
+            appeals: {},
+            tiedPlayerIds: leaders.map((l) => l.uid),
+          });
+          return;
+        }
 
         await updateGameState({
           ...state,
-          phase: 'spinning',
-          currentRound: state.currentRound + 1,
-          currentLetter: letter,
-          usedLetters: nextUsed,
-          spinStartedAt: Date.now(),
-          roundEndsAt: 0,
-          hurryBy: null,
-          submissions: {},
-          roundResults: {},
-          roundTotals: {},
-          baseScores: { ...state.scores },
-          appeals: {},
-          tiedPlayerIds: leaders.map((l) => l.uid),
+          phase: 'finished',
         });
         return;
       }
 
+      const { letter, nextUsed } = pickNextLetter(state.usedLetters || []);
+      autoSubmitKeyRef.current = '';
+      evalTriggeredKeyRef.current = '';
+
       await updateGameState({
         ...state,
-        phase: 'finished',
+        phase: 'spinning',
+        currentRound: state.currentRound + 1,
+        currentLetter: letter,
+        usedLetters: nextUsed,
+        spinStartedAt: Date.now(),
+        roundEndsAt: 0,
+        hurryBy: null,
+        submissions: {},
+        roundResults: {},
+        roundTotals: {},
+        baseScores: { ...state.scores },
+        appeals: {},
+        tiedPlayerIds: [],
       });
-      return;
+    } catch {
+      nextBusyRef.current = false;
     }
-
-    const { letter, nextUsed } = pickNextLetter(state.usedLetters || []);
-    autoSubmitKeyRef.current = '';
-    evalTriggeredKeyRef.current = '';
-
-    await updateGameState({
-      ...state,
-      phase: 'spinning',
-      currentRound: state.currentRound + 1,
-      currentLetter: letter,
-      usedLetters: nextUsed,
-      spinStartedAt: Date.now(),
-      roundEndsAt: 0,
-      hurryBy: null,
-      submissions: {},
-      roundResults: {},
-      roundTotals: {},
-      baseScores: { ...state.scores },
-      appeals: {},
-      tiedPlayerIds: [],
-    });
   }
 
   const sortedPlayers = [...players].sort(
@@ -906,7 +983,7 @@ export function IsimSehir({
         <div className="flex justify-between items-center">
           <div>
             <span className="text-[11px] font-extrabold uppercase tracking-wider text-amber-700 dark:text-amber-400">
-              AI Hakemli Klasik Kelime Yarışı
+              Klasik Kelime Yarışı
             </span>
             <h2 className="text-2xl font-black text-zinc-900 dark:text-white">
               📝 İsim Şehir
@@ -1299,14 +1376,25 @@ export function IsimSehir({
   // --- EKRAN 4: AI HAKEM KONTROL EDİYOR ---
   if (state.phase === 'evaluating') {
     return (
-      <div>
+      <div className="space-y-4">
         {TopStatusBar}
         <SmartAILoading
-          icon="🤖"
+          icon="⚖️"
           accent="amber"
-          title={`"${state.currentLetter}" Harfi Değerlendiriliyor...`}
+          title={`"${state.currentLetter}" Harfi Cevapları Kontrol Ediliyor...`}
           tips={JUDGE_TIPS}
         />
+        {isHost && (
+          <div className="flex justify-center pt-1">
+            <button
+              type="button"
+              onClick={() => void handleEvaluateRound(true)}
+              className="px-4 py-2 rounded-full bg-zinc-200 dark:bg-zinc-800 hover:bg-zinc-300 dark:hover:bg-zinc-700 text-zinc-800 dark:text-zinc-200 text-xs font-extrabold transition cursor-pointer"
+            >
+              🔄 Değerlendirmeyi Yeniden Başlat
+            </button>
+          </div>
+        )}
       </div>
     );
   }
@@ -1315,6 +1403,7 @@ export function IsimSehir({
   if (state.phase === 'round_result') {
     const allAppeals = Object.values(state.appeals || {});
     const openAppeals = allAppeals.filter((a) => a.status === 'open');
+    const validVoterSet = new Set(players.map((p) => p.uid));
 
     return (
       <div className="space-y-5 animate-pop-in">
@@ -1340,8 +1429,11 @@ export function IsimSehir({
               const catMeta = CATEGORIES.find((c) => c.key === appeal.category);
               const cell = state.roundResults?.[appeal.targetUid]?.[appeal.category];
               const myVote = appeal.votes?.[uid];
-              const yesCount = Object.values(appeal.votes || {}).filter((v) => v === true).length;
-              const noCount = Object.values(appeal.votes || {}).filter((v) => v === false).length;
+              const activeVoteEntries = Object.entries(appeal.votes || {}).filter(([vId]) =>
+                validVoterSet.has(vId)
+              );
+              const yesCount = activeVoteEntries.filter(([, v]) => v === true).length;
+              const noCount = activeVoteEntries.filter(([, v]) => v === false).length;
 
               return (
                 <div
@@ -1488,7 +1580,7 @@ export function IsimSehir({
                                 </span>
                               )}
                               {appeal.status === 'rejected' && (
-                                <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-zinc-200 dark:bg-zinc-800 text-zinc-500 font-bold text-[10px]">
+                                <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-zinc-200 dark:bg-zinc-800 text-zinc-600 dark:text-zinc-400 font-bold text-[10px]">
                                   ✕ İtiraz Reddedildi
                                 </span>
                               )}
@@ -1513,7 +1605,7 @@ export function IsimSehir({
               key={p.uid}
               className="px-3 py-1.5 rounded-full bg-white dark:bg-[#27272a] border border-zinc-300 dark:border-zinc-700 text-xs flex items-center gap-2"
             >
-              <span className="text-zinc-500 font-bold">#{idx + 1}</span>
+              <span className="text-zinc-500 dark:text-zinc-400 font-bold">#{idx + 1}</span>
               <span className="font-bold text-zinc-900 dark:text-white">
                 {p.avatar ? `${p.avatar} ` : ''}
                 {p.name}
@@ -1560,7 +1652,11 @@ export function IsimSehir({
         accent="amber"
       />
 
-      {isHost ? (
+      {isMarathonActive ? (
+        <p className="text-center text-xs font-bold text-amber-700 dark:text-amber-300 animate-pulse">
+          🏆 Maraton puanları kaydediliyor...
+        </p>
+      ) : isHost ? (
         <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 pt-2">
           <button
             onClick={() => handleStartGame(state.totalRounds, state.roundDuration)}

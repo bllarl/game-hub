@@ -18,6 +18,8 @@ interface MemoryState {
   setupCustomCols?: string;
   rows: number;
   cols: number;
+  baseRows?: number;
+  baseCols?: number;
   themeId: ThemeId;
   cards: MemoryCard[];
   flippedIndices: number[];
@@ -173,6 +175,9 @@ export function MemoryMatch({
   const prevLockedRef = useRef<boolean>(state.isLocked);
   const lastTickSecRef = useRef<number>(TURN_DURATION);
   const autoTimeoutKeyRef = useRef<string>('');
+  const stateRef = useRef<MemoryState>(state);
+  stateRef.current = state;
+  const isMarathonActive = room.marathon?.status === 'ACTIVE';
 
   function toggleMute() {
     const next = !muted;
@@ -185,7 +190,7 @@ export function MemoryMatch({
       setLocalCustomRows(state.setupCustomRows || '4');
       setLocalCustomCols(state.setupCustomCols || '6');
     }
-  }, [state.phase]);
+  }, [state.phase, isHost]);
 
   useEffect(() => {
     if (!isHost || state.phase !== 'setup') return;
@@ -240,15 +245,17 @@ export function MemoryMatch({
     if (!isHost || state.phase !== 'playing' || !state.isLocked) return;
 
     const timer = setTimeout(() => {
-      const len = state.turnOrder.length || 1;
-      const nextIdx = (state.turnIndex + 1) % len;
-      updateGameState({
-        ...state,
+      const latest = stateRef.current;
+      if (latest.phase !== 'playing' || !latest.isLocked) return;
+      const len = latest.turnOrder.length || 1;
+      const nextIdx = (latest.turnIndex + 1) % len;
+      void updateGameState({
+        ...latest,
         flippedIndices: [],
         isLocked: false,
         streak: 0,
         turnIndex: nextIdx,
-        turnCount: state.turnCount + 1,
+        turnCount: latest.turnCount + 1,
         turnStartedAt: Date.now(),
       });
     }, MISMATCH_DELAY_MS);
@@ -262,8 +269,20 @@ export function MemoryMatch({
     const connectedIds = new Set(players.map((p) => p.uid));
     if (activePlayerUid && !connectedIds.has(activePlayerUid)) {
       const remainingOrder = state.turnOrder.filter((id) => connectedIds.has(id));
-      if (remainingOrder.length < 1) return;
-      updateGameState({
+      if (remainingOrder.length < 1 || (isTieBreaker && remainingOrder.length < 2)) {
+        void updateGameState({
+          ...state,
+          phase: 'finished',
+          turnOrder: remainingOrder,
+          flippedIndices: [],
+          isLocked: false,
+          streak: 0,
+          lastEvent: 'Rakip odadan ayrıldığı için oyun sonlandırıldı.',
+          lastEventTone: 'neutral',
+        });
+        return;
+      }
+      void updateGameState({
         ...state,
         turnOrder: remainingOrder,
         turnIndex: state.turnIndex % remainingOrder.length,
@@ -276,7 +295,7 @@ export function MemoryMatch({
         lastEventTone: 'neutral',
       });
     }
-  }, [isHost, state.phase, activePlayerUid, players.length]);
+  }, [isHost, state.phase, activePlayerUid, players.length, isTieBreaker]);
 
   // --- HAMLE SÜRESİ SAYACI ---
   useEffect(() => {
@@ -286,11 +305,12 @@ export function MemoryMatch({
     }
 
     lastTickSecRef.current = TURN_DURATION;
-    const turnKey = `${state.tieBreakerRound}-${state.turnCount}`;
+    const turnKey = `${state.tieBreakerRound}-${state.turnCount}-${state.turnStartedAt}`;
 
-    const interval = setInterval(() => {
-      const elapsed = Math.floor((Date.now() - state.turnStartedAt) / 1000);
-      const remaining = Math.max(0, TURN_DURATION - elapsed);
+    const tick = () => {
+      const elapsedMs = Date.now() - state.turnStartedAt;
+      const elapsed = Math.floor(elapsedMs / 1000);
+      const remaining = Math.min(TURN_DURATION, Math.max(0, TURN_DURATION - elapsed));
       setTimeLeft(remaining);
 
       if (remaining !== lastTickSecRef.current) {
@@ -300,23 +320,35 @@ export function MemoryMatch({
         }
       }
 
-      if (remaining === 0 && isHost && autoTimeoutKeyRef.current !== turnKey) {
+      // 650ms tolerans: son milisaniyedeki misafir kart eşleştirmesiyle çakışmayı önler
+      if (
+        elapsedMs >= TURN_DURATION * 1000 + 650 &&
+        isHost &&
+        autoTimeoutKeyRef.current !== turnKey
+      ) {
+        const latest = stateRef.current;
+        if (latest.phase !== 'playing' || latest.isLocked || latest.turnCount !== state.turnCount) {
+          return;
+        }
         autoTimeoutKeyRef.current = turnKey;
-        const len = state.turnOrder.length || 1;
+        const len = latest.turnOrder.length || 1;
         const timedOutName = activePlayer?.name || 'Oyuncu';
-        updateGameState({
-          ...state,
+        void updateGameState({
+          ...latest,
           flippedIndices: [],
           isLocked: false,
           streak: 0,
-          turnIndex: (state.turnIndex + 1) % len,
-          turnCount: state.turnCount + 1,
+          turnIndex: (latest.turnIndex + 1) % len,
+          turnCount: latest.turnCount + 1,
           turnStartedAt: Date.now(),
           lastEvent: `⏱ ${timedOutName} süreyi kaçırdı, sıra geçti!`,
           lastEventTone: 'bad',
         });
       }
-    }, 250);
+    };
+
+    tick();
+    const interval = setInterval(tick, 250);
 
     return () => clearInterval(interval);
   }, [
@@ -382,6 +414,8 @@ export function MemoryMatch({
       setupCustomCols: localCustomCols,
       rows,
       cols,
+      baseRows: rows,
+      baseCols: cols,
       themeId: theme,
       cards: buildDeck(rows, cols, theme),
       flippedIndices: [],
@@ -401,23 +435,37 @@ export function MemoryMatch({
   }
 
   async function handleStartTieBreaker() {
-    if (!isHost || state.tiedPlayerIds.length < 2) return;
+    if (!isHost) return;
+    const liveIds = new Set(players.map((p) => p.uid));
+    const liveTiedIds = (state.tiedPlayerIds || []).filter((id) => liveIds.has(id));
+
+    if (liveTiedIds.length < 2) {
+      await updateGameState({
+        ...state,
+        phase: 'finished',
+        tiedPlayerIds: liveTiedIds,
+      });
+      return;
+    }
 
     autoTimeoutKeyRef.current = '';
 
     await updateGameState({
       ...state,
       phase: 'playing',
+      baseRows: state.baseRows || state.rows,
+      baseCols: state.baseCols || state.cols,
       rows: 3,
       cols: 4,
       cards: buildDeck(3, 4, state.themeId),
       flippedIndices: [],
       isLocked: false,
-      turnOrder: shuffleArray(state.tiedPlayerIds),
+      turnOrder: shuffleArray(liveTiedIds),
       turnIndex: 0,
       turnCount: 0,
       turnStartedAt: Date.now(),
       streak: 0,
+      tiedPlayerIds: liveTiedIds,
       lastEvent: '🔥 3×4 Uzatma Masası başladı! Liderlik için oyna.',
       lastEventTone: 'neutral',
       tieBreakerRound: (state.tieBreakerRound || 0) + 1,
@@ -432,103 +480,113 @@ export function MemoryMatch({
     if (state.flippedIndices.length >= 2) return;
 
     clickLockRef.current = true;
+    try {
+      if (state.flippedIndices.length === 0) {
+        sound.flip();
+        await updateGameState({
+          ...state,
+          flippedIndices: [cardIndex],
+        });
+        return;
+      }
 
-    if (state.flippedIndices.length === 0) {
-      sound.flip();
-      await updateGameState({
-        ...state,
-        flippedIndices: [cardIndex],
-      });
-      return;
-    }
+      const firstIndex = state.flippedIndices[0];
+      const firstCard = state.cards[firstIndex];
+      if (!firstCard) {
+        clickLockRef.current = false;
+        return;
+      }
+      const myName = players.find((p) => p.uid === uid)?.name || 'Oyuncu';
 
-    const firstIndex = state.flippedIndices[0];
-    const firstCard = state.cards[firstIndex];
-    const myName = players.find((p) => p.uid === uid)?.name || 'Oyuncu';
+      if (firstCard.icon === card.icon) {
+        const nextStreak = (state.streak || 0) + 1;
+        const gained = 100 + (nextStreak - 1) * 50;
 
-    if (firstCard && firstCard.icon === card.icon) {
-      const nextStreak = (state.streak || 0) + 1;
-      const gained = 100 + (nextStreak - 1) * 50;
+        const nextCards = state.cards.map((c, idx) =>
+          idx === firstIndex || idx === cardIndex ? { ...c, matchedBy: uid } : c
+        );
 
-      const nextCards = state.cards.map((c, idx) =>
-        idx === firstIndex || idx === cardIndex ? { ...c, matchedBy: uid } : c
-      );
+        const nextScores = {
+          ...state.scores,
+          [uid]: (state.scores?.[uid] || 0) + gained,
+        };
+        const nextPairs = {
+          ...state.pairsFound,
+          [uid]: (state.pairsFound?.[uid] || 0) + 1,
+        };
 
-      const nextScores = {
-        ...state.scores,
-        [uid]: (state.scores?.[uid] || 0) + gained,
-      };
-      const nextPairs = {
-        ...state.pairsFound,
-        [uid]: (state.pairsFound?.[uid] || 0) + 1,
-      };
+        const allMatched = nextCards.every((c) => c.matchedBy !== null);
 
-      const allMatched = nextCards.every((c) => c.matchedBy !== null);
+        if (allMatched) {
+          const contenders = isTieBreaker
+            ? players.filter((p) => state.tiedPlayerIds.includes(p.uid))
+            : players;
+          const maxScore =
+            contenders.length > 0
+              ? Math.max(...contenders.map((p) => nextScores[p.uid] || 0))
+              : 0;
+          const leaders = contenders.filter((p) => (nextScores[p.uid] || 0) === maxScore);
 
-      if (allMatched) {
-        const contenders = isTieBreaker
-          ? players.filter((p) => state.tiedPlayerIds.includes(p.uid))
-          : players;
-        const maxScore = Math.max(...contenders.map((p) => nextScores[p.uid] || 0));
-        const leaders = contenders.filter((p) => (nextScores[p.uid] || 0) === maxScore);
+          if (leaders.length > 1) {
+            await updateGameState({
+              ...state,
+              phase: 'tie_ready',
+              cards: nextCards,
+              flippedIndices: [],
+              isLocked: false,
+              streak: 0,
+              scores: nextScores,
+              pairsFound: nextPairs,
+              tiedPlayerIds: leaders.map((l) => l.uid),
+              lastEvent: `🔥 Eşitlik! ${leaders.map((l) => l.name).join(' ve ')} 3×4 uzatmaya gidiyor!`,
+              lastEventTone: 'neutral',
+            });
+            return;
+          }
 
-        if (leaders.length > 1) {
           await updateGameState({
             ...state,
-            phase: 'tie_ready',
+            phase: 'finished',
             cards: nextCards,
             flippedIndices: [],
             isLocked: false,
             streak: 0,
             scores: nextScores,
             pairsFound: nextPairs,
-            tiedPlayerIds: leaders.map((l) => l.uid),
-            lastEvent: `🔥 Eşitlik! ${leaders.map((l) => l.name).join(' ve ')} 3×4 uzatmaya gidiyor!`,
-            lastEventTone: 'neutral',
+            lastEvent: `🏆 ${myName} son çifti buldu ve oyun bitti!`,
+            lastEventTone: 'good',
           });
           return;
         }
 
+        const streakLabel = nextStreak > 1 ? ` (${nextStreak}x Seri! +${gained})` : ` (+${gained})`;
+
         await updateGameState({
           ...state,
-          phase: 'finished',
           cards: nextCards,
           flippedIndices: [],
           isLocked: false,
-          streak: 0,
+          streak: nextStreak,
           scores: nextScores,
           pairsFound: nextPairs,
-          lastEvent: `🏆 ${myName} son çifti buldu ve oyun bitti!`,
+          turnCount: state.turnCount + 1,
+          turnStartedAt: Date.now(),
+          lastEvent: `✨ ${myName} ${card.icon} çiftini buldu${streakLabel} — tekrar oynuyor!`,
           lastEventTone: 'good',
         });
         return;
       }
 
-      const streakLabel = nextStreak > 1 ? ` (${nextStreak}x Seri! +${gained})` : ` (+${gained})`;
-
       await updateGameState({
         ...state,
-        cards: nextCards,
-        flippedIndices: [],
-        isLocked: false,
-        streak: nextStreak,
-        scores: nextScores,
-        pairsFound: nextPairs,
-        turnCount: state.turnCount + 1,
-        turnStartedAt: Date.now(),
-        lastEvent: `✨ ${myName} ${card.icon} çiftini buldu${streakLabel} — tekrar oynuyor!`,
-        lastEventTone: 'good',
+        flippedIndices: [firstIndex, cardIndex],
+        isLocked: true,
+        lastEvent: `${myName} eşleştiremedi (${firstCard.icon} ≠ ${card.icon}) — sıra geçiyor...`,
+        lastEventTone: 'bad',
       });
-      return;
+    } catch {
+      clickLockRef.current = false;
     }
-
-    await updateGameState({
-      ...state,
-      flippedIndices: [firstIndex, cardIndex],
-      isLocked: true,
-      lastEvent: `${myName} eşleştiremedi (${firstCard.icon} ≠ ${card.icon}) — sıra geçiyor...`,
-      lastEventTone: 'bad',
-    });
   }
 
   const sortedPlayers = [...players].sort(
@@ -895,7 +953,7 @@ export function MemoryMatch({
                   <span
                     className={`font-black ${
                       state.cols >= 7 ? 'text-xs' : 'text-lg'
-                    } text-white/75`}
+                    } ${isMyTurn ? 'text-white/80' : 'text-zinc-700/70 dark:text-white/65'}`}
                   >
                     ✦
                   </span>
@@ -988,10 +1046,12 @@ export function MemoryMatch({
   }
 
   // --- EKRAN 4: OYUN SONU PODYUMU ---
+  const displayRows = state.baseRows || state.rows;
+  const displayCols = state.baseCols || state.cols;
   return (
     <div className="space-y-6">
       <GamePodium
-        subtitle={`🃏 Eşini Bul! (${state.rows}×${state.cols})`}
+        subtitle={`🃏 Eşini Bul! (${displayRows}×${displayCols})`}
         players={players}
         scores={state.scores || {}}
         accent="teal"
@@ -1009,10 +1069,14 @@ export function MemoryMatch({
         ))}
       </div>
 
-      {isHost ? (
+      {isMarathonActive ? (
+        <p className="text-center text-xs font-bold text-amber-700 dark:text-amber-300 animate-pulse">
+          🏆 Maraton puanları kaydediliyor...
+        </p>
+      ) : isHost ? (
         <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 pt-2">
           <button
-            onClick={() => handleStartGame(selectedRows, selectedCols, state.themeId)}
+            onClick={() => handleStartGame(displayRows, displayCols, state.themeId)}
             className="py-3 px-4 rounded-full bg-emerald-500 hover:bg-emerald-400 text-zinc-950 font-display font-extrabold text-xs shadow-[0_4px_0_#065f46] bento-press transition cursor-pointer"
           >
             Tekrar Oyna

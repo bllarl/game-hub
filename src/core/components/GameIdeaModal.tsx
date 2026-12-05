@@ -34,8 +34,11 @@ const STARTER_PROMPTS = [
 ];
 
 function getTodayStorageKey(): string {
-  const today = new Date().toISOString().slice(0, 10);
-  return `gamehub_ideas_sent_${today}`;
+  const now = new Date();
+  const y = now.getFullYear();
+  const m = String(now.getMonth() + 1).padStart(2, '0');
+  const d = String(now.getDate()).padStart(2, '0');
+  return `gamehub_ideas_sent_${y}-${m}-${d}`;
 }
 
 function getTodaySentCount(): number {
@@ -70,15 +73,36 @@ export function GameIdeaModal({
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
 
   const chatEndRef = useRef<HTMLDivElement | null>(null);
+  const abortControllerRef = useRef<AbortController | null>(null);
+  const savedToFirestoreRef = useRef(false);
 
   const userTurnCount = messages.filter((m) => m.role === 'user').length;
   const remainingQuota = Math.max(0, DAILY_LIMIT - getTodaySentCount());
+
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        sound.select();
+        onClose();
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => {
+      window.removeEventListener('keydown', onKeyDown);
+      abortControllerRef.current?.abort();
+    };
+  }, [onClose]);
 
   useEffect(() => {
     chatEndRef.current?.scrollIntoView({ behavior: 'smooth' });
   }, [messages, summary, thinking]);
 
   async function requestBrainstorm(nextMessages: ChatMessage[], forceSummary = false) {
+    abortControllerRef.current?.abort();
+    const controller = new AbortController();
+    abortControllerRef.current = controller;
+    const timeoutId = setTimeout(() => controller.abort(), 20000);
+
     setThinking(true);
     setErrorMsg(null);
 
@@ -90,36 +114,63 @@ export function GameIdeaModal({
           messages: nextMessages,
           forceSummary,
         }),
+        signal: controller.signal,
       });
 
       if (!res.ok) {
-        throw new Error('AI değerlendirme servisine ulaşılamadı.');
+        throw new Error('Fikir atölyesine şu an ulaşılamadı.');
       }
 
       const data = (await res.json()) as {
         stage?: 'questioning' | 'summary';
         reply?: string;
-        summary?: GameIdeaSummary | null;
+        summary?: Partial<GameIdeaSummary> | null;
       };
+
+      if (controller.signal.aborted) return;
+
+      const normalizedSummary: GameIdeaSummary | null =
+        data.summary && typeof data.summary.title === 'string' && data.summary.title.trim()
+          ? {
+              title: data.summary.title.trim(),
+              tagline: typeof data.summary.tagline === 'string' ? data.summary.tagline : '',
+              concept: typeof data.summary.concept === 'string' ? data.summary.concept : '',
+              howToPlay: Array.isArray(data.summary.howToPlay)
+                ? data.summary.howToPlay.filter((s): s is string => typeof s === 'string' && Boolean(s.trim()))
+                : [],
+              playersAndDuration:
+                typeof data.summary.playersAndDuration === 'string'
+                  ? data.summary.playersAndDuration
+                  : '2–8 oyuncu • ~5 dk',
+              aiFeasibility:
+                typeof data.summary.aiFeasibility === 'string' ? data.summary.aiFeasibility : '',
+            }
+          : null;
 
       const aiReply =
         data.reply ||
-        (data.summary
+        (normalizedSummary
           ? 'Fikrini harika bir oyun konseptine dönüştürdüm! Aşağıdaki özeti onaylarsan doğrudan geliştiriciye ileteceğim. Okey misin?'
           : 'Fikrini çok sevdim! Netleştirmek için birkaç küçük detaya bakalım.');
 
       setMessages((prev) => [...prev, { role: 'assistant', content: aiReply }]);
 
-      if (data.summary) {
-        setSummary(data.summary);
+      if (normalizedSummary) {
+        savedToFirestoreRef.current = false;
+        setSummary(normalizedSummary);
         sound.correct(1);
       } else {
         sound.select();
       }
     } catch {
-      setErrorMsg('Bağlantıda kısa bir sorun oldu, mesajını tekrar gönderebilirsin.');
+      if (!controller.signal.aborted) {
+        setErrorMsg('Bağlantıda kısa bir sorun oldu, mesajını tekrar gönderebilirsin.');
+      }
     } finally {
-      setThinking(false);
+      clearTimeout(timeoutId);
+      if (!controller.signal.aborted) {
+        setThinking(false);
+      }
     }
   }
 
@@ -164,36 +215,51 @@ export function GameIdeaModal({
     sound.select();
 
     try {
-      // 1. Firestore yedek kaydı (kurallar kapalıysa mail akışını bozmaz)
-      try {
-        await addDoc(collection(db, 'game_ideas'), {
-          senderName,
-          senderUid,
-          roomCode,
-          summary,
-          transcript: messages,
-          status: 'new',
-          createdAt: Date.now(),
-          createdAtIso: new Date().toISOString(),
-        });
-      } catch {
-        // Firestore kuralı izin vermiyorsa sessizce mail adımına geç
+      // 1. Firestore yedek kaydı (retry'da çift yazım engellenir)
+      let firestoreSaved = savedToFirestoreRef.current;
+      if (!firestoreSaved) {
+        try {
+          await addDoc(collection(db, 'game_ideas'), {
+            senderName,
+            senderUid,
+            roomCode,
+            summary,
+            transcript: messages,
+            status: 'new',
+            createdAt: Date.now(),
+            createdAtIso: new Date().toISOString(),
+          });
+          savedToFirestoreRef.current = true;
+          firestoreSaved = true;
+        } catch {
+          // Firestore kuralı izin vermiyorsa mail adımını dene
+        }
       }
 
       // 2. Resend üzerinden geliştiriciye mail gönder
-      const res = await fetch('/api/submit-game-idea', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          senderName,
-          senderUid,
-          summary,
-          transcript: messages,
-        }),
-      });
+      let emailSent = false;
+      try {
+        const res = await fetch('/api/submit-game-idea', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            senderName,
+            senderUid,
+            roomCode,
+            summary,
+            transcript: messages,
+          }),
+        });
+        if (res.ok) {
+          const data = (await res.json().catch(() => ({}))) as { emailSent?: boolean };
+          emailSent = Boolean(data.emailSent);
+        }
+      } catch {
+        // Mail başarısız olursa firestoreSaved kontrolüne düş
+      }
 
-      if (!res.ok) {
-        throw new Error('Mail servisi yanıt vermedi.');
+      if (!firestoreSaved && !emailSent) {
+        throw new Error('Fikir kaydedilemedi.');
       }
 
       incrementTodaySentCount();
@@ -207,14 +273,25 @@ export function GameIdeaModal({
   }
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center p-3 sm:p-4 bg-black/70 backdrop-blur-sm animate-fade-in-up">
-      <div className="w-full max-w-xl max-h-[90vh] flex flex-col rounded-3xl bg-white dark:bg-[#16161d] border border-zinc-200 dark:border-zinc-800 shadow-2xl overflow-hidden">
+    <div
+      role="dialog"
+      aria-modal="true"
+      aria-label="Oyun Fikri Atölyesi"
+      onClick={(e) => {
+        if (e.target === e.currentTarget) {
+          sound.select();
+          onClose();
+        }
+      }}
+      className="fixed inset-0 z-50 flex items-center justify-center p-3 sm:p-4 bg-black/70 backdrop-blur-sm animate-fade-in-up"
+    >
+      <div className="w-full max-w-xl max-h-[90dvh] flex flex-col rounded-3xl bg-white dark:bg-[#16161d] border border-zinc-200 dark:border-zinc-800 shadow-2xl overflow-hidden">
         {/* Üst Başlık */}
-        <div className="flex items-start justify-between gap-3 p-4 sm:p-5 border-b border-zinc-200 dark:border-zinc-800 bg-gradient-to-r from-indigo-500/10 via-violet-500/10 to-amber-500/10">
+        <div className="shrink-0 flex items-start justify-between gap-3 p-4 sm:p-5 border-b border-zinc-200 dark:border-zinc-800 bg-gradient-to-r from-indigo-500/10 via-violet-500/10 to-amber-500/10">
           <div>
             <div className="flex items-center gap-2">
               <span className="text-[11px] font-extrabold uppercase tracking-wider px-2 py-0.5 rounded-full bg-indigo-500/15 text-indigo-700 dark:text-indigo-300 border border-indigo-400/35">
-                AI Oyun Atölyesi
+                Oyun Atölyesi
               </span>
               <span className="text-[11px] font-semibold text-zinc-500 dark:text-zinc-400">
                 Günlük hak: {remainingQuota}/{DAILY_LIMIT}
@@ -270,7 +347,7 @@ export function GameIdeaModal({
               {messages.length === 0 && (
                 <div className="space-y-3">
                   <div className="p-3.5 rounded-2xl bg-zinc-100 dark:bg-[#22222b] border border-zinc-200 dark:border-zinc-800 text-xs sm:text-sm text-zinc-700 dark:text-zinc-300 leading-relaxed">
-                    👋 Selam <b>{senderName}</b>! Nasıl bir parti oyunu oynamak isterdin? Fikrini ve kurallarını detaylıca anlat; AI asistanımız birkaç soruyla oyunu netleştirsin, sen de <b>"Okey"</b> dediğinde doğrudan geliştiriciye gönderelim.
+                    👋 Selam <b>{senderName}</b>! Arkadaşlarla oynasak efsane olur dediğin bir oyun fikri mi var? Aklındakini kısaca anlat, birkaç soruyla birlikte şekillendirelim; <b>"Okey"</b> dediğin anda doğrudan bize ulaşsın.
                   </div>
 
                   <div className="space-y-1.5">
@@ -315,7 +392,7 @@ export function GameIdeaModal({
                         >
                           {!isUser && (
                             <div className="text-[10px] font-extrabold uppercase tracking-wider text-indigo-600 dark:text-indigo-400 mb-1">
-                              🤖 AI Tasarım Asistanı
+                              💡 Oyun Tasarımcısı
                             </div>
                           )}
                           {msg.content}
@@ -326,11 +403,11 @@ export function GameIdeaModal({
                 </div>
               )}
 
-              {/* AI Düşünüyor Göstergesi */}
+              {/* Düşünüyor Göstergesi */}
               {thinking && (
                 <div className="flex items-center gap-2 text-xs font-bold text-indigo-600 dark:text-indigo-300 px-3 py-2 rounded-2xl bg-indigo-500/10 border border-indigo-400/30 w-fit animate-pulse">
-                  <span>🤖</span>
-                  <span>AI fikrini değerlendiriyor...</span>
+                  <span>💡</span>
+                  <span>Fikrine göz atılıyor...</span>
                 </div>
               )}
 
@@ -358,16 +435,18 @@ export function GameIdeaModal({
                     {summary.concept}
                   </p>
 
-                  <div className="space-y-1.5 p-3 rounded-2xl bg-white/75 dark:bg-zinc-900/75 border border-zinc-200/80 dark:border-zinc-800">
-                    <div className="text-[11px] font-extrabold uppercase tracking-wider text-zinc-500 dark:text-zinc-400">
-                      Nasıl Oynanır?
+                  {Array.isArray(summary.howToPlay) && summary.howToPlay.length > 0 && (
+                    <div className="space-y-1.5 p-3 rounded-2xl bg-white/75 dark:bg-zinc-900/75 border border-zinc-200/80 dark:border-zinc-800">
+                      <div className="text-[11px] font-extrabold uppercase tracking-wider text-zinc-500 dark:text-zinc-400">
+                        Nasıl Oynanır?
+                      </div>
+                      <ol className="list-decimal list-inside space-y-1 text-xs font-medium text-zinc-800 dark:text-zinc-200">
+                        {summary.howToPlay.map((step, i) => (
+                          <li key={i}>{step}</li>
+                        ))}
+                      </ol>
                     </div>
-                    <ol className="list-decimal list-inside space-y-1 text-xs font-medium text-zinc-800 dark:text-zinc-200">
-                      {summary.howToPlay.map((step, i) => (
-                        <li key={i}>{step}</li>
-                      ))}
-                    </ol>
-                  </div>
+                  )}
 
                   <div className="text-[11px] font-bold text-emerald-700 dark:text-emerald-300">
                     ⚙️ Teknik Not: {summary.aiFeasibility}
@@ -437,7 +516,7 @@ export function GameIdeaModal({
                       ? 'Özet üzerinde değiştirmek istediğin bir şey varsa yaz...'
                       : userTurnCount === 0
                       ? 'Aklındaki oyun fikrini, kurallarını ve nasıl kazanıldığını anlat...'
-                      : 'AI sorularını yanıtla veya eklemek istediğini yaz...'
+                      : 'Soruları yanıtla veya eklemek istediğini yaz...'
                   }
                   className="w-full px-3.5 py-2.5 pb-6 rounded-2xl bg-white dark:bg-[#1e1e26] border border-zinc-300 dark:border-zinc-700 text-xs sm:text-sm font-medium text-zinc-900 dark:text-white placeholder-zinc-400 focus:outline-none focus:border-indigo-500 resize-none disabled:opacity-50"
                 />

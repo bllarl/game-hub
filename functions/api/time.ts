@@ -4,6 +4,8 @@ export const onRequestGet: PagesFunction = async () => {
     headers: {
       'Content-Type': 'application/json',
       'Cache-Control': 'no-store, max-age=0',
+      'CDN-Cache-Control': 'no-store',
+      Pragma: 'no-cache',
     },
   });
 };

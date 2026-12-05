@@ -1,21 +1,37 @@
+import { lazy } from 'react';
 import type { GamePlugin } from '../core/types';
-import { EverythingQuiz } from './everything-quiz/EverythingQuiz';
-import { ClosestGuess } from './closest-guess/ClosestGuess';
-import { TrueOrBluff } from './true-or-bluff/TrueOrBluff';
-import { HotCold } from './hot-cold/HotCold';
-import { BoxDuel } from './box-duel/BoxDuel';
-import { MemoryMatch } from './memory-match/MemoryMatch';
-import { IsimSehir } from './isim-sehir/IsimSehir';
+
+const EverythingQuiz = lazy(() =>
+  import('./everything-quiz/EverythingQuiz').then((m) => ({ default: m.EverythingQuiz }))
+);
+const ClosestGuess = lazy(() =>
+  import('./closest-guess/ClosestGuess').then((m) => ({ default: m.ClosestGuess }))
+);
+const TrueOrBluff = lazy(() =>
+  import('./true-or-bluff/TrueOrBluff').then((m) => ({ default: m.TrueOrBluff }))
+);
+const HotCold = lazy(() =>
+  import('./hot-cold/HotCold').then((m) => ({ default: m.HotCold }))
+);
+const BoxDuel = lazy(() =>
+  import('./box-duel/BoxDuel').then((m) => ({ default: m.BoxDuel }))
+);
+const MemoryMatch = lazy(() =>
+  import('./memory-match/MemoryMatch').then((m) => ({ default: m.MemoryMatch }))
+);
+const IsimSehir = lazy(() =>
+  import('./isim-sehir/IsimSehir').then((m) => ({ default: m.IsimSehir }))
+);
 
 export const GAME_REGISTRY: GamePlugin[] = [
   {
     id: 'everything-quiz',
     name: '🎯 Konu Sende',
-    description: 'İstediğin konuyu yaz, AI anında 4 şıklı bilgi yarışması üretsin.',
+    description: 'Aklındaki konuyu yaz, 4 şıklı bilgi yarışması saniyeler içinde masaya gelsin.',
     howToPlay: [
-      'Oda kurucusu bir konu ve soru sayısı belirler.',
-      'Her soru için 20 saniyen var; süre bitmeden fikrini değiştirebilirsin.',
-      'Doğru cevap +100 puan getirir; 1. sırada eşitlik olursa uzatma turları açılır.',
+      'Oda kurucusu konuyu ve soru sayısını seçer — isterseniz ortaya karışık da oynayabilirsiniz.',
+      'Her soru için 20 saniyen var; süre bitmeden şıkkını değiştirebilirsin.',
+      'Doğru cevap +100 puan getirir; zirvede eşitlik olursa uzatma turları açılır.',
     ],
     minPlayers: 2,
     maxPlayers: 12,
@@ -24,11 +40,11 @@ export const GAME_REGISTRY: GamePlugin[] = [
   {
     id: 'closest-guess',
     name: '📏 Tam İsabet',
-    description: 'Cevabı sayı olan sorularda en yakın ve en hızlı tahmini yapan kazanır.',
+    description: 'Cevabı sayı olan sorularda en yakın tahmini yapan puanı kapar; eşitlikte hızlı olan kazanır.',
     howToPlay: [
-      'Yapay zeka cevabı kesin bir sayı olan sorular üretir.',
-      'Doğru cevaba en yakın tahmini yapan puanı kapar; eşitlikte daha hızlı gönderen öne geçer.',
-      'Tam isabet tutturan oyuncu ekstra bonus puan alır.',
+      'Her turda cevabı net bir sayı olan şaşırtıcı bir soru ekrana gelir.',
+      'Doğru cevaba en yakın tahmini yapan puanı kapar; aynı farkta daha hızlı gönderen öne geçer.',
+      'Sayıyı birebir tutturan oyuncu ekstra tam isabet bonusu alır.',
     ],
     minPlayers: 2,
     maxPlayers: 12,
@@ -37,10 +53,10 @@ export const GAME_REGISTRY: GamePlugin[] = [
   {
     id: 'true-or-bluff',
     name: '🎭 Gerçek mi, Blöf mü?',
-    description: 'AI’ın getirdiği şaşırtıcı bilgilerin gerçek mi yoksa uydurma mı olduğunu tahmin et.',
+    description: 'Kulağa tuhaf gelen bilgilerin hangisi gerçekten yaşanmış, hangisi ustaca bir blöf? Sezgine güven!',
     howToPlay: [
-      'Her turda kulağa şaşırtıcı gelen bir bilgi ekrana gelir.',
-      '15 saniye içinde bunun gerçekten yaşanmış bir bilgi mi yoksa AI uydurması (blöf) mı olduğuna karar ver.',
+      'Her turda masaya kulağa şaşırtıcı gelen bir iddia bırakılır.',
+      '15 saniye içinde bunun gerçek bir bilgi mi yoksa inandırıcı bir blöf mü olduğuna karar ver.',
       'Doğru sezgi +100 puan kazandırır.',
     ],
     minPlayers: 2,
@@ -50,11 +66,11 @@ export const GAME_REGISTRY: GamePlugin[] = [
   {
     id: 'hot-cold',
     name: '💣 Mayına Bastın!',
-    description: 'Daralan aralıkta mayına basmadan sıranı sav; sıkışınca Yön Değiştir veya Pas Geç kartını yak!',
+    description: 'Mayın Tarlası ızgarasında veya daralan sayı aralığında mayına basmadan sıranı sav; Yön Değiştir ve Pas Geç kartlarını akıllıca kullan!',
     howToPlay: [
-      'Sistem gizli bir mayın sayısı tutar; oyuncular sırayla 12 saniye içinde sayı söyler.',
-      'Mayın sayısını söyleyen veya süresi dolan patlar; hayatta kalan diğer herkes +100 puan alır.',
-      'Oyun boyu 1 kez 🔄 Yön Değiştir ve 1 kez ⏭️ Pas Geç kartıyla bombayı rakiplerine itebilirsin.',
+      'Mayın Tarlası modunda kapalı kutuları açıp komşu mayın ipuçlarını oku; Aralık modunda gizli mayın sayısına basmadan tahmin yap.',
+      'Her hamle için 12 saniyen var; mayına basan veya süresi dolan patlar, hayatta kalan diğer herkes +100 puan alır.',
+      'Oyun boyu 1 kez 🔄 Yön Değiştir ve 1 kez ⏭️ Pas Geç kartıyla sırayı rakiplerine itebilirsin.',
     ],
     minPlayers: 2,
     maxPlayers: 12,
@@ -65,7 +81,7 @@ export const GAME_REGISTRY: GamePlugin[] = [
     name: '👀 Kutuna Bak & Kitle',
     description: 'Kutunu gizlice gör, elinde bomba varsa rakibine kitle, elmas varsa kalkanını koru!',
     howToPlay: [
-      'Her turda herkes kendi kutusunun içini (Elmas, Altın veya Bomba) gizlice görür.',
+      'Her turda herkes kendi kutusunun içini (Elmas +200, Altın +100, Gümüş +50, Boş 0 veya Bomba -100) gizlice görür.',
       'Aynı anda 3 hamleden birini seçersin: 🛡️ Kalkan, 🥷 Zorla Takas veya 🤝 Barışçıl Kal (+50 bonus).',
       'Oyun boyu sadece 2 Kalkan hakkın var; kalkanı bitmiş rakipleri takip et!',
     ],
@@ -89,11 +105,11 @@ export const GAME_REGISTRY: GamePlugin[] = [
   {
     id: 'isim-sehir',
     name: '📝 İsim Şehir',
-    description: 'Çarktan çıkan Türkçe harfle 6 kategoriyi doldur; AI hakem cevapları kontrol edip puanlasın!',
+    description: 'Çarktan çıkan harfle 6 kategoriyi en hızlı sen doldur; hakem kontrol etsin, itirazda masa karar versin!',
     howToPlay: [
-      'Her turda çarktan Ğ hariç bir Türkçe harf seçilir ve herkes aynı anda 6 alanı doldurur.',
-      '6 alanı bitirip ilk gönderen kişi kalan süreyi 10 saniyeye çeker; süre bitince AI hakem doğruluk kontrolü yapar.',
-      'Her geçerli ve benzersiz cevap +10 puan, başka biriyle aynı olan cevap +5 puan kazandırır.',
+      'Her turda çarktan Ğ hariç bir Türkçe harf gelir ve herkes aynı anda 6 alanı doldurur.',
+      '6 alanı doğru harfle ilk bitiren kalan süreyi 10 saniyeye çeker; süre dolunca hakem cevapları kontrol eder.',
+      'Benzersiz doğru cevap +10, başka biriyle aynı cevap +5 puan kazandırır; karara katılmazsan oylama açabilirsin.',
     ],
     minPlayers: 2,
     maxPlayers: 12,

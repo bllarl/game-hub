@@ -153,14 +153,14 @@ export function buildSingleGameMatchFacts(params: {
 
   const mainCount =
     typeof gameState.mainQuestionCount === 'number' ? gameState.mainQuestionCount : 0;
-  const questionsArr = Array.isArray(gameState.questions)
-    ? gameState.questions
-    : Array.isArray(gameState.items)
-    ? gameState.items
-    : null;
-  if (mainCount > 0 && questionsArr && questionsArr.length > mainCount) {
+  const roundEndIndex =
+    typeof gameState.roundEndIndex === 'number' ? gameState.roundEndIndex : 0;
+  const currentIndex =
+    typeof gameState.currentIndex === 'number' ? gameState.currentIndex : 0;
+  const playedQuestionCount = Math.max(roundEndIndex, currentIndex + 1);
+  if (mainCount > 0 && playedQuestionCount > mainCount) {
     highlights.push(
-      `Birincilik eşitliği nedeniyle uzatma oynandı (${questionsArr.length - mainCount} ekstra soru).`
+      `Birincilik eşitliği nedeniyle uzatma oynandı (${playedQuestionCount - mainCount} ekstra soru).`
     );
   }
 

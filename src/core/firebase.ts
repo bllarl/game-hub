@@ -15,8 +15,17 @@ const app = initializeApp(firebaseConfig);
 export const auth = getAuth(app);
 export const db = getFirestore(app);
 
+let pendingAuthPromise: Promise<User> | null = null;
+
 export async function ensureAuth(): Promise<User> {
+  await auth.authStateReady();
   if (auth.currentUser) return auth.currentUser;
-  const credential = await signInAnonymously(auth);
-  return credential.user;
+  if (!pendingAuthPromise) {
+    pendingAuthPromise = signInAnonymously(auth)
+      .then((credential) => credential.user)
+      .finally(() => {
+        pendingAuthPromise = null;
+      });
+  }
+  return pendingAuthPromise;
 }

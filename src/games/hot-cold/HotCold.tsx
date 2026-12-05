@@ -212,6 +212,12 @@ export function HotCold({
   const prevPhaseRef = useRef<string>(state.phase);
   const lastTickSecRef = useRef<number>(TURN_DURATION);
   const autoBoomKeyRef = useRef<string>('');
+  const actionLockRef = useRef<boolean>(false);
+  const stateRef = useRef<MineState>(state);
+  const playersRef = useRef(players);
+  stateRef.current = state;
+  playersRef.current = players;
+  const isMarathonActive = room.marathon?.status === 'ACTIVE';
 
   function toggleMute() {
     const next = !muted;
@@ -223,7 +229,7 @@ export function HotCold({
     if (state.phase === 'setup') {
       setLocalCustomRange(state.setupCustomRange || '');
     }
-  }, [state.phase]);
+  }, [state.phase, isHost]);
 
   useEffect(() => {
     if (!isHost || state.phase !== 'setup') return;
@@ -239,14 +245,18 @@ export function HotCold({
     sound.select();
     setLocalCustomRange('');
     const nextRange = nextMode === 'grid' ? 25 : 100;
-    void patchGameState('mode', nextMode);
-    void patchGameState('maxRange', nextRange);
-    void patchGameState('setupCustomRange', '');
+    void updateGameState({
+      ...state,
+      mode: nextMode,
+      maxRange: nextRange,
+      setupCustomRange: '',
+    });
   }
 
   useEffect(() => {
     setGuessInput('');
     setInputError('');
+    actionLockRef.current = false;
   }, [state.turnCount, state.currentRound, state.phase]);
 
   // --- ODADAN ÇIKAN OYUNCUYU SIRADAN OTOMATİK DÜŞ ---
@@ -255,11 +265,28 @@ export function HotCold({
     const connectedIds = new Set(players.map((p) => p.uid));
     if (activePlayerUid && !connectedIds.has(activePlayerUid)) {
       const remainingOrder = state.turnOrder.filter((id) => connectedIds.has(id));
-      if (remainingOrder.length < 2) return;
-      updateGameState({
+      if (remainingOrder.length < 2) {
+        // Kalan tek oyuncu varsa oyunu/turu kilitlemeden temiz sonlandır
+        const updatedScores = { ...state.scores };
+        if (remainingOrder.length === 1) {
+          updatedScores[remainingOrder[0]] = (updatedScores[remainingOrder[0]] || 0) + 100;
+        }
+        void updateGameState({
+          ...state,
+          phase: 'finished',
+          turnOrder: remainingOrder,
+          scores: updatedScores,
+        });
+        return;
+      }
+      const nextIndex =
+        state.turnDirection === -1
+          ? (state.turnIndex - 1 + remainingOrder.length) % remainingOrder.length
+          : state.turnIndex % remainingOrder.length;
+      void updateGameState({
         ...state,
         turnOrder: remainingOrder,
-        turnIndex: state.turnIndex % remainingOrder.length,
+        turnIndex: nextIndex,
         turnStartedAt: Date.now(),
       });
     }
@@ -273,11 +300,11 @@ export function HotCold({
     }
 
     lastTickSecRef.current = TURN_DURATION;
-    const turnKey = `${state.currentRound}-${state.turnCount}`;
+    const turnKey = `${state.currentRound}-${state.turnCount}-${state.turnStartedAt}`;
 
-    const interval = setInterval(() => {
+    const tick = () => {
       const elapsed = Math.floor((Date.now() - state.turnStartedAt) / 1000);
-      const remaining = Math.max(0, TURN_DURATION - elapsed);
+      const remaining = Math.min(TURN_DURATION, Math.max(0, TURN_DURATION - elapsed));
       setTimeLeft(remaining);
 
       if (remaining !== lastTickSecRef.current) {
@@ -289,9 +316,14 @@ export function HotCold({
 
       if (remaining === 0 && isHost && activePlayerUid && autoBoomKeyRef.current !== turnKey) {
         autoBoomKeyRef.current = turnKey;
-        handleExplode(activePlayerUid, 'timeout');
+        handleExplode(activePlayerUid, 'timeout').catch(() => {
+          autoBoomKeyRef.current = '';
+        });
       }
-    }, 250);
+    };
+
+    tick();
+    const interval = setInterval(tick, 250);
 
     return () => clearInterval(interval);
   }, [
@@ -389,12 +421,14 @@ export function HotCold({
     reason: 'mine' | 'timeout',
     guessedOrCellVal?: number
   ) {
-    if (state.phase !== 'playing') return;
-    const victimName = players.find((p) => p.uid === victimUid)?.name || 'Oyuncu';
+    const latestState = stateRef.current;
+    const latestPlayers = playersRef.current;
+    if (latestState.phase !== 'playing') return;
+    const victimName = latestPlayers.find((p) => p.uid === victimUid)?.name || 'Oyuncu';
 
-    const updatedScores = { ...state.scores };
-    const activeIds = new Set(state.turnOrder);
-    players.forEach((p) => {
+    const updatedScores = { ...latestState.scores };
+    const activeIds = new Set(latestState.turnOrder);
+    latestPlayers.forEach((p) => {
       if (p.uid !== victimUid && activeIds.has(p.uid)) {
         updatedScores[p.uid] = (updatedScores[p.uid] || 0) + 100;
       }
@@ -404,92 +438,97 @@ export function HotCold({
       uid: victimUid,
       name: victimName,
       type: reason === 'timeout' ? 'timeout' : 'boom',
-      value: guessedOrCellVal,
+      ...(typeof guessedOrCellVal === 'number' ? { value: guessedOrCellVal } : {}),
     };
 
     await updateGameState({
-      ...state,
+      ...latestState,
       phase: 'round_over',
       explodedUid: victimUid,
       explodedReason: reason,
       explodedCell: guessedOrCellVal ?? null,
       scores: updatedScores,
-      history: [boomRecord, ...(state.history || [])].slice(0, 12),
+      history: [boomRecord, ...(latestState.history || [])].slice(0, 12),
     });
   }
 
   // --- MAYIN TARLASI MODU: KUTU AÇMA ---
   async function handleOpenGridCell(cellNum: number) {
-    if (!isMyTurn || state.mode !== 'grid') return;
+    if (!isMyTurn || state.mode !== 'grid' || actionLockRef.current) return;
 
     const openedCells = state.openedCells || {};
     if (openedCells[String(cellNum)]) return;
 
-    const mineCells = state.mineCells || [];
-    const mineSet = new Set(mineCells);
+    actionLockRef.current = true;
+    try {
+      const mineCells = state.mineCells || [];
+      const mineSet = new Set(mineCells);
 
-    if (mineSet.has(cellNum)) {
-      await handleExplode(uid, 'mine', cellNum);
-      return;
-    }
+      if (mineSet.has(cellNum)) {
+        await handleExplode(uid, 'mine', cellNum);
+        return;
+      }
 
-    sound.select();
-    const myName = players.find((p) => p.uid === uid)?.name || 'Oyuncu';
-    const adjacent = countAdjacentMines(cellNum, state.maxRange, state.gridCols, mineSet);
-    const nextOpened: Record<string, OpenedCell> = {
-      ...openedCells,
-      [String(cellNum)]: { uid, adjacent },
-    };
+      sound.select();
+      const myName = players.find((p) => p.uid === uid)?.name || 'Oyuncu';
+      const adjacent = countAdjacentMines(cellNum, state.maxRange, state.gridCols, mineSet);
+      const nextOpened: Record<string, OpenedCell> = {
+        ...openedCells,
+        [String(cellNum)]: { uid, adjacent },
+      };
 
-    const record: MoveRecord = {
-      uid,
-      name: myName,
-      type: 'cell',
-      value: cellNum,
-      adjacent,
-    };
+      const record: MoveRecord = {
+        uid,
+        name: myName,
+        type: 'cell',
+        value: cellNum,
+        adjacent,
+      };
 
-    const totalSafe = state.maxRange - mineCells.length;
-    const openedCount = Object.keys(nextOpened).length;
+      const totalSafe = state.maxRange - mineCells.length;
+      const openedCount = Object.keys(nextOpened).length;
 
-    if (openedCount >= totalSafe) {
-      const updatedScores = { ...state.scores };
-      const activeIds = new Set(state.turnOrder);
-      players.forEach((p) => {
-        if (activeIds.has(p.uid)) {
-          updatedScores[p.uid] = (updatedScores[p.uid] || 0) + 100;
-        }
-      });
+      if (openedCount >= totalSafe) {
+        const updatedScores = { ...state.scores };
+        const activeIds = new Set(state.turnOrder);
+        players.forEach((p) => {
+          if (activeIds.has(p.uid)) {
+            updatedScores[p.uid] = (updatedScores[p.uid] || 0) + 100;
+          }
+        });
+
+        await updateGameState({
+          ...state,
+          phase: 'round_over',
+          openedCells: nextOpened,
+          explodedUid: null,
+          explodedReason: 'cleared',
+          explodedCell: null,
+          scores: updatedScores,
+          history: [record, ...(state.history || [])].slice(0, 12),
+        });
+        return;
+      }
+
+      const nextIdx = getNextIndex(state.turnIndex, state.turnDirection, state.turnOrder.length);
 
       await updateGameState({
         ...state,
-        phase: 'round_over',
         openedCells: nextOpened,
-        explodedUid: null,
-        explodedReason: 'cleared',
-        explodedCell: null,
-        scores: updatedScores,
+        turnIndex: nextIdx,
+        turnCount: state.turnCount + 1,
+        turnStartedAt: Date.now(),
         history: [record, ...(state.history || [])].slice(0, 12),
       });
-      return;
+    } catch {
+      actionLockRef.current = false;
     }
-
-    const nextIdx = getNextIndex(state.turnIndex, state.turnDirection, state.turnOrder.length);
-
-    await updateGameState({
-      ...state,
-      openedCells: nextOpened,
-      turnIndex: nextIdx,
-      turnCount: state.turnCount + 1,
-      turnStartedAt: Date.now(),
-      history: [record, ...(state.history || [])].slice(0, 12),
-    });
   }
 
   // --- ARALIK MODU: SAYI TAHMİNİ ---
   async function handleSubmitGuess(e: React.FormEvent) {
     e.preventDefault();
-    if (!isMyTurn || state.mode !== 'range') return;
+    if (!isMyTurn || state.mode !== 'range' || actionLockRef.current) return;
 
     const val = parseInt(guessInput.trim(), 10);
     if (Number.isNaN(val)) {
@@ -502,137 +541,155 @@ export function HotCold({
     }
 
     setInputError('');
+    actionLockRef.current = true;
+    try {
+      if (val === state.mine) {
+        await handleExplode(uid, 'mine', val);
+        return;
+      }
 
-    if (val === state.mine) {
-      await handleExplode(uid, 'mine', val);
-      return;
+      sound.select();
+      const myName = players.find((p) => p.uid === uid)?.name || 'Oyuncu';
+      const isBelow = val < state.mine;
+      const nextMin = isBelow ? Math.max(state.minBound, val + 1) : state.minBound;
+      const nextMax = !isBelow ? Math.min(state.maxBound, val - 1) : state.maxBound;
+      const nextIdx = getNextIndex(state.turnIndex, state.turnDirection, state.turnOrder.length);
+
+      const record: MoveRecord = {
+        uid,
+        name: myName,
+        type: 'guess',
+        value: val,
+        direction: isBelow ? 'up' : 'down',
+      };
+
+      await updateGameState({
+        ...state,
+        minBound: nextMin,
+        maxBound: nextMax,
+        turnIndex: nextIdx,
+        turnCount: state.turnCount + 1,
+        turnStartedAt: Date.now(),
+        history: [record, ...(state.history || [])].slice(0, 12),
+      });
+    } catch {
+      actionLockRef.current = false;
     }
-
-    sound.select();
-    const myName = players.find((p) => p.uid === uid)?.name || 'Oyuncu';
-    const isBelow = val < state.mine;
-    const nextMin = isBelow ? Math.max(state.minBound, val + 1) : state.minBound;
-    const nextMax = !isBelow ? Math.min(state.maxBound, val - 1) : state.maxBound;
-    const nextIdx = getNextIndex(state.turnIndex, state.turnDirection, state.turnOrder.length);
-
-    const record: MoveRecord = {
-      uid,
-      name: myName,
-      type: 'guess',
-      value: val,
-      direction: isBelow ? 'up' : 'down',
-    };
-
-    await updateGameState({
-      ...state,
-      minBound: nextMin,
-      maxBound: nextMax,
-      turnIndex: nextIdx,
-      turnCount: state.turnCount + 1,
-      turnStartedAt: Date.now(),
-      history: [record, ...(state.history || [])].slice(0, 12),
-    });
   }
 
   async function handleUsePower(power: 'reverse' | 'skip') {
-    if (!isMyTurn) return;
+    if (!isMyTurn || actionLockRef.current) return;
     if (power === 'reverse' && myPowers.reverse <= 0) return;
     if (power === 'skip' && myPowers.skip <= 0) return;
 
-    sound.tieBreaker();
-    const myName = players.find((p) => p.uid === uid)?.name || 'Oyuncu';
+    actionLockRef.current = true;
+    try {
+      sound.tieBreaker();
+      const myName = players.find((p) => p.uid === uid)?.name || 'Oyuncu';
 
-    const nextDir: 1 | -1 =
-      power === 'reverse' ? (state.turnDirection === 1 ? -1 : 1) : state.turnDirection;
-    const nextIdx = getNextIndex(state.turnIndex, nextDir, state.turnOrder.length);
+      const nextDir: 1 | -1 =
+        power === 'reverse' ? (state.turnDirection === 1 ? -1 : 1) : state.turnDirection;
+      const nextIdx = getNextIndex(state.turnIndex, nextDir, state.turnOrder.length);
 
-    const updatedPowers: Record<string, PowerUps> = {
-      ...state.powerUps,
-      [uid]: {
-        reverse: power === 'reverse' ? myPowers.reverse - 1 : myPowers.reverse,
-        skip: power === 'skip' ? myPowers.skip - 1 : myPowers.skip,
-      },
-    };
+      const updatedPowers: Record<string, PowerUps> = {
+        ...state.powerUps,
+        [uid]: {
+          reverse: power === 'reverse' ? myPowers.reverse - 1 : myPowers.reverse,
+          skip: power === 'skip' ? myPowers.skip - 1 : myPowers.skip,
+        },
+      };
 
-    const record: MoveRecord = {
-      uid,
-      name: myName,
-      type: power,
-    };
+      const record: MoveRecord = {
+        uid,
+        name: myName,
+        type: power,
+      };
 
-    await updateGameState({
-      ...state,
-      turnDirection: nextDir,
-      turnIndex: nextIdx,
-      turnCount: state.turnCount + 1,
-      turnStartedAt: Date.now(),
-      powerUps: updatedPowers,
-      history: [record, ...(state.history || [])].slice(0, 12),
-    });
+      await updateGameState({
+        ...state,
+        turnDirection: nextDir,
+        turnIndex: nextIdx,
+        turnCount: state.turnCount + 1,
+        turnStartedAt: Date.now(),
+        powerUps: updatedPowers,
+        history: [record, ...(state.history || [])].slice(0, 12),
+      });
+    } catch {
+      actionLockRef.current = false;
+    }
   }
 
   async function handleNextRound() {
-    if (!isHost) return;
+    if (!isHost || state.phase !== 'round_over' || actionLockRef.current) return;
+    actionLockRef.current = true;
 
-    if (state.currentRound >= state.totalRounds) {
-      const checkList = isTieBreaker
-        ? players.filter((p) => state.tiedPlayerIds.includes(p.uid))
-        : players;
-      const maxScore = Math.max(...checkList.map((p) => state.scores?.[p.uid] || 0));
-      const leaders = checkList.filter((p) => (state.scores?.[p.uid] || 0) === maxScore);
+    try {
+      if (state.currentRound >= state.totalRounds) {
+        const checkList = isTieBreaker
+          ? players.filter((p) => state.tiedPlayerIds.includes(p.uid))
+          : players;
+        const maxScore =
+          checkList.length > 0
+            ? Math.max(...checkList.map((p) => state.scores?.[p.uid] || 0))
+            : 0;
+        const leaders = checkList.filter((p) => (state.scores?.[p.uid] || 0) === maxScore);
 
-      if (leaders.length > 1) {
-        sound.tieBreaker();
-        autoBoomKeyRef.current = '';
-        const board = buildRoundBoard(state.mode, state.maxRange, state.mineCount);
+        if (leaders.length > 1) {
+          sound.tieBreaker();
+          autoBoomKeyRef.current = '';
+          const board = buildRoundBoard(state.mode, state.maxRange, state.mineCount);
+          await updateGameState({
+            ...state,
+            phase: 'playing',
+            currentRound: state.currentRound + 1,
+            ...board,
+            turnOrder: leaders.map((l) => l.uid),
+            turnIndex: 0,
+            turnDirection: 1,
+            turnCount: 0,
+            turnStartedAt: Date.now(),
+            history: [],
+            explodedUid: null,
+            explodedReason: null,
+            explodedCell: null,
+            tiedPlayerIds: leaders.map((l) => l.uid),
+          });
+          return;
+        }
+
         await updateGameState({
           ...state,
-          phase: 'playing',
-          currentRound: state.currentRound + 1,
-          ...board,
-          turnOrder: leaders.map((l) => l.uid),
-          turnIndex: 0,
-          turnDirection: 1,
-          turnCount: 0,
-          turnStartedAt: Date.now(),
-          history: [],
-          explodedUid: null,
-          explodedReason: null,
-          explodedCell: null,
-          tiedPlayerIds: leaders.map((l) => l.uid),
+          phase: 'finished',
         });
         return;
       }
 
+      const baseOrder = players.map((p) => p.uid);
+      if (baseOrder.length === 0) return;
+      const shift = state.currentRound % baseOrder.length;
+      const rotatedOrder = [...baseOrder.slice(shift), ...baseOrder.slice(0, shift)];
+      autoBoomKeyRef.current = '';
+      const board = buildRoundBoard(state.mode, state.maxRange, state.mineCount);
+
       await updateGameState({
         ...state,
-        phase: 'finished',
+        phase: 'playing',
+        currentRound: state.currentRound + 1,
+        ...board,
+        turnOrder: rotatedOrder,
+        turnIndex: 0,
+        turnDirection: 1,
+        turnCount: 0,
+        turnStartedAt: Date.now(),
+        history: [],
+        explodedUid: null,
+        explodedReason: null,
+        explodedCell: null,
+        tiedPlayerIds: [],
       });
-      return;
+    } catch {
+      actionLockRef.current = false;
     }
-
-    const baseOrder = players.map((p) => p.uid);
-    const shift = state.currentRound % baseOrder.length;
-    const rotatedOrder = [...baseOrder.slice(shift), ...baseOrder.slice(0, shift)];
-    autoBoomKeyRef.current = '';
-    const board = buildRoundBoard(state.mode, state.maxRange, state.mineCount);
-
-    await updateGameState({
-      ...state,
-      phase: 'playing',
-      currentRound: state.currentRound + 1,
-      ...board,
-      turnOrder: rotatedOrder,
-      turnIndex: 0,
-      turnDirection: 1,
-      turnCount: 0,
-      turnStartedAt: Date.now(),
-      history: [],
-      explodedUid: null,
-      explodedReason: null,
-      explodedCell: null,
-      tiedPlayerIds: [],
-    });
   }
 
   const sortedPlayers = [...players].sort(
@@ -1156,7 +1213,7 @@ export function HotCold({
               ))}
             </div>
           ) : (
-            <div className="p-4 rounded-2xl bg-zinc-100/70 dark:bg-[#27272a]/40 border border-zinc-200 dark:border-zinc-800 text-center text-xs font-medium text-zinc-500">
+            <div className="p-4 rounded-2xl bg-zinc-100/70 dark:bg-[#27272a]/40 border border-zinc-200 dark:border-zinc-800 text-center text-xs font-medium text-zinc-500 dark:text-zinc-400">
               İlk hamleyi bekliyoruz...
             </div>
           )}
@@ -1168,6 +1225,9 @@ export function HotCold({
   // --- EKRAN 3: PATLAMA / TUR SONU ---
   if (state.phase === 'round_over') {
     const victim = players.find((p) => p.uid === state.explodedUid);
+    const victimDisplayName =
+      victim?.name || state.history?.[0]?.name || 'Oyuncu';
+    const isCleared = state.explodedReason === 'cleared';
     const mineSet = new Set(state.mineCells || []);
     const openedCells = state.openedCells || {};
 
@@ -1175,19 +1235,31 @@ export function HotCold({
       <div className="space-y-5 animate-pop-in">
         {TopStatusBar}
 
-        <div className="p-6 rounded-3xl bg-rose-100 dark:bg-rose-500/15 border border-rose-400/70 text-center space-y-2 animate-shake">
-          <div className="text-5xl">{state.explodedReason === 'cleared' ? '🎉' : '💥'}</div>
-          <div className="text-xs font-extrabold uppercase tracking-wider text-rose-800 dark:text-rose-300">
-            {state.explodedReason === 'cleared'
+        <div
+          className={`p-6 rounded-3xl border text-center space-y-2 ${
+            isCleared
+              ? 'bg-emerald-100 dark:bg-emerald-500/15 border-emerald-400/70 animate-pop-in'
+              : 'bg-rose-100 dark:bg-rose-500/15 border-rose-400/70 animate-shake'
+          }`}
+        >
+          <div className="text-5xl">{isCleared ? '🎉' : '💥'}</div>
+          <div
+            className={`text-xs font-extrabold uppercase tracking-wider ${
+              isCleared
+                ? 'text-emerald-800 dark:text-emerald-300'
+                : 'text-rose-800 dark:text-rose-300'
+            }`}
+          >
+            {isCleared
               ? 'Tüm Güvenli Kutular Açıldı!'
               : state.explodedReason === 'timeout'
               ? 'Süre Bitti — Mayın Elinde Patladı!'
               : 'Mayına Bastı!'}
           </div>
           <div className="text-2xl sm:text-3xl font-black text-zinc-900 dark:text-white">
-            {state.explodedReason === 'cleared'
+            {isCleared
               ? 'HERKES HAYATTA KALDI!'
-              : `${victim?.avatar ? `${victim.avatar} ` : ''}${victim?.name} PATLADI!`}
+              : `${victim?.avatar ? `${victim.avatar} ` : ''}${victimDisplayName} PATLADI!`}
           </div>
           <p className="text-sm font-bold text-zinc-800 dark:text-zinc-200">
             {state.mode === 'grid' ? (
@@ -1252,7 +1324,7 @@ export function HotCold({
                   className={`min-w-0 aspect-square rounded-lg border flex items-center justify-center font-mono text-[10px] font-bold ${
                     opened
                       ? 'bg-emerald-500/15 border-emerald-500/40 text-emerald-800 dark:text-emerald-300'
-                      : 'bg-zinc-100/70 dark:bg-zinc-900/60 border-zinc-200 dark:border-zinc-800 text-zinc-400'
+                      : 'bg-zinc-100/70 dark:bg-zinc-900/60 border-zinc-200 dark:border-zinc-800 text-zinc-500 dark:text-zinc-400'
                   }`}
                 >
                   {cellNum}
@@ -1313,7 +1385,11 @@ export function HotCold({
         accent="rose"
       />
 
-      {isHost ? (
+      {isMarathonActive ? (
+        <p className="text-center text-xs font-bold text-amber-700 dark:text-amber-300 animate-pulse">
+          🏆 Maraton puanları kaydediliyor...
+        </p>
+      ) : isHost ? (
         <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 pt-2">
           <button
             onClick={() =>

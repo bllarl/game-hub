@@ -947,7 +947,7 @@ function drawCommentarySection(
   ctx.fillText(`${meta.name} Yorumu`, cardX + 64, headerY + 14);
 
   const badgeFont = `800 13px ${DISPLAY_FONT}`;
-  const badgeText = 'AI MAÇ ÖZETİ';
+  const badgeText = 'MAÇ ÖZETİ';
   ctx.font = badgeFont;
   const badgeW = Math.ceil(ctx.measureText(badgeText).width + 28);
   drawPill(ctx, {

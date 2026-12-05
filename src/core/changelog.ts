@@ -8,6 +8,22 @@ export interface ReleaseNote {
 
 export const RELEASES: ReleaseNote[] = [
 {
+    version: '2.0.1',
+    date: '05.12.2026',
+    title: 'Tema, 3+ Kişi Ses Odası, Hız & Genel Kararlılık',
+    highlights: [
+      'Aydınlık ve karanlık tema artık telefon veya bilgisayarın sistem temasından etkilenmeden her cihazda kusursuz kontrastla çalışır; ilk açılıştaki tema sıçraması giderildi.',
+      '3 ve daha fazla kişilik ses odalarındaki tek yönlü ses ve bağlantı düşmesi sorunları çözüldü; tarayıcı ses izni engeli için tek tıkla "🔊 Sesi Aç" kurtarma bandı eklendi.',
+      'Tüm oyunlar talep anında yüklenecek şekilde bölündü (ilk açılış paketi 5 kat küçüldü), oyun sırasındaki beklenmedik hatalara karşı hata kalkanı ve oyun boyunca ekran uyanık tutma desteği eklendi.',
+      'Arayüz metinleri, oyun açıklamaları ve maç içi mesajlar daha doğal, samimi bir arkadaş ortamı Türkçesiyle yenilendi.',
+    ],
+    fixes: [
+      '7 oyunun tamamında tur geçişi, puanlama, kupa/seri ödülü, eşitlik ve host devri uç durumları düzeltildi.',
+      'Mobilde sol alt tepki menüsünün oyun kartlarıyla çakışması giderildi; eski oda içi tepki ve ses sinyallerinin otomatik temizlenmesi sağlandı.',
+      'PWA güncelleme bildirimi ve uygulama yükleme akışındaki küçük aksaklıklar giderildi.',
+    ],
+},
+{
     version: '2.0.0',
     date: '05.12.2026',
     title: 'Paylaşılabilir Maç Karnesi',

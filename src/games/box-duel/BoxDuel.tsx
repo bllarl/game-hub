@@ -16,6 +16,7 @@ interface PlayerBox {
 interface PlayerAction {
   type: ActionType;
   targetUid?: string;
+  actedAt?: number;
 }
 
 interface RoundLog {
@@ -34,6 +35,7 @@ interface BoxDuelState {
   scores: Record<string, number>;
   roundLogs: RoundLog[];
   tiedPlayerIds: string[];
+  tieFloorScore?: number;
 }
 
 const ACTION_DURATION = 20;
@@ -118,6 +120,14 @@ export function BoxDuel({
   const prevPhaseRef = useRef<string>(state.phase);
   const lastTickSecRef = useRef<number>(ACTION_DURATION);
   const autoResolveKeyRef = useRef<string>('');
+  const busyRef = useRef<boolean>(false);
+  const stateRef = useRef<BoxDuelState>(state);
+  const activePlayersRef = useRef(activePlayers);
+  const playersRef = useRef(players);
+  stateRef.current = state;
+  activePlayersRef.current = activePlayers;
+  playersRef.current = players;
+  const isMarathonActive = room.marathon?.status === 'ACTIVE';
 
   function toggleMute() {
     const next = !muted;
@@ -127,6 +137,7 @@ export function BoxDuel({
 
   useEffect(() => {
     setSwapMode(false);
+    busyRef.current = false;
   }, [state.currentRound, state.phase]);
 
   // --- ZAMANLAYICI ---
@@ -137,11 +148,11 @@ export function BoxDuel({
     }
 
     lastTickSecRef.current = ACTION_DURATION;
-    const roundKey = `round-${state.currentRound}`;
+    const roundKey = `round-${state.currentRound}-${state.phaseStartedAt}`;
 
-    const interval = setInterval(() => {
+    const tick = () => {
       const elapsed = Math.floor((Date.now() - state.phaseStartedAt) / 1000);
-      const remaining = Math.max(0, ACTION_DURATION - elapsed);
+      const remaining = Math.min(ACTION_DURATION, Math.max(0, ACTION_DURATION - elapsed));
       setTimeLeft(remaining);
 
       if (remaining !== lastTickSecRef.current) {
@@ -153,12 +164,15 @@ export function BoxDuel({
 
       if (remaining === 0 && isHost && autoResolveKeyRef.current !== roundKey) {
         autoResolveKeyRef.current = roundKey;
-        handleResolveRound();
+        void handleResolveRound();
       }
-    }, 250);
+    };
+
+    tick();
+    const interval = setInterval(tick, 250);
 
     return () => clearInterval(interval);
-  }, [state.phase, state.phaseStartedAt, state.currentRound, isHost, amIActive, state.actions]);
+  }, [state.phase, state.phaseStartedAt, state.currentRound, isHost, amIActive]);
 
   // --- SES EFEKTLERİ ---
   useEffect(() => {
@@ -215,139 +229,185 @@ export function BoxDuel({
 
     sound.select();
     setSwapMode(false);
-    await patchGameState(`actions.${uid}`, action);
+    await patchGameState(`actions.${uid}`, { ...action, actedAt: Date.now() });
   }
 
   async function handleResolveRound() {
-    if (!isHost || state.phase !== 'action') return;
+    const latestState = stateRef.current;
+    const latestActivePlayers = activePlayersRef.current;
+    const latestPlayers = playersRef.current;
+    if (!isHost || latestState.phase !== 'action' || busyRef.current) return;
+    busyRef.current = true;
+    autoResolveKeyRef.current = `round-${latestState.currentRound}-${latestState.phaseStartedAt}`;
 
-    const currentBoxes: Record<string, PlayerBox> = { ...state.boxes };
-    const nextShields: Record<string, number> = { ...state.shieldsLeft };
-    const nextScores: Record<string, number> = { ...state.scores };
-    const logs: RoundLog[] = [];
-    const touchedPlayers = new Set<string>();
-    const processedMutualPairs = new Set<string>();
+    try {
+      const currentBoxes: Record<string, PlayerBox> = { ...latestState.boxes };
+      const nextShields: Record<string, number> = { ...latestState.shieldsLeft };
+      const nextScores: Record<string, number> = { ...latestState.scores };
+      const logs: RoundLog[] = [];
+      const touchedPlayers = new Set<string>();
+      const processedMutualPairs = new Set<string>();
+      const activeIds = new Set(latestActivePlayers.map((p) => p.uid));
 
-    const getName = (id: string) => players.find((p) => p.uid === id)?.name || 'Oyuncu';
+      const getName = (id: string) => latestPlayers.find((p) => p.uid === id)?.name || 'Oyuncu';
 
-    const shieldedSet = new Set<string>();
-    activePlayers.forEach((p) => {
-      const act = state.actions?.[p.uid];
-      if (act?.type === 'shield' && (nextShields[p.uid] || 0) > 0) {
-        shieldedSet.add(p.uid);
-        nextShields[p.uid] = nextShields[p.uid] - 1;
+      const shieldedSet = new Set<string>();
+      latestActivePlayers.forEach((p) => {
+        const act = latestState.actions?.[p.uid];
+        if (act?.type === 'shield' && (nextShields[p.uid] || 0) > 0) {
+          shieldedSet.add(p.uid);
+          nextShields[p.uid] = nextShields[p.uid] - 1;
+          logs.push({
+            text: `🛡️ ${p.name} kalkanını açtı! (Kalan: ${nextShields[p.uid]})`,
+            tone: 'neutral',
+          });
+        }
+      });
+
+      // Takasları hamle zamanına göre deterministik sırala (UID bias'ını ortadan kaldırır)
+      const swapActors = [...latestActivePlayers]
+        .filter((p) => latestState.actions?.[p.uid]?.type === 'swap')
+        .sort(
+          (a, b) =>
+            (latestState.actions?.[a.uid]?.actedAt || 0) -
+              (latestState.actions?.[b.uid]?.actedAt || 0) || a.uid.localeCompare(b.uid)
+        );
+
+      swapActors.forEach((p) => {
+        const act = latestState.actions?.[p.uid];
+        if (act?.type !== 'swap' || !act.targetUid) return;
+
+        const targetId = act.targetUid;
+        if (targetId === p.uid || !activeIds.has(targetId)) return;
+        if (!currentBoxes[p.uid] || !currentBoxes[targetId]) return;
+
+        if (shieldedSet.has(targetId)) {
+          logs.push({
+            text: `🚫 ${p.name}, ${getName(targetId)}'in kutusunu çalmaya çalıştı ama KALKANA çarptı!`,
+            tone: 'bad',
+          });
+          return;
+        }
+
+        const targetAct = latestState.actions?.[targetId];
+        const isMutual = targetAct?.type === 'swap' && targetAct.targetUid === p.uid;
+        if (isMutual) {
+          const pairKey = [p.uid, targetId].sort().join('--');
+          if (processedMutualPairs.has(pairKey)) return;
+          processedMutualPairs.add(pairKey);
+        }
+
+        const temp = currentBoxes[p.uid];
+        currentBoxes[p.uid] = currentBoxes[targetId];
+        currentBoxes[targetId] = temp;
+        touchedPlayers.add(p.uid);
+        touchedPlayers.add(targetId);
+
         logs.push({
-          text: `🛡️ ${p.name} kalkanını açtı! (Kalan: ${nextShields[p.uid]})`,
+          text: isMutual
+            ? `🔄 ${p.name} ve ${getName(targetId)} aynı anda birbirine takas attı — kutular yer değiştirdi!`
+            : `🥷 ${p.name}, ${getName(targetId)} ile kutularını ZORLA değiştirdi!`,
           tone: 'neutral',
         });
-      }
-    });
-
-    activePlayers.forEach((p) => {
-      const act = state.actions?.[p.uid];
-      if (act?.type !== 'swap' || !act.targetUid) return;
-
-      const targetId = act.targetUid;
-      if (shieldedSet.has(targetId)) {
-        logs.push({
-          text: `🚫 ${p.name}, ${getName(targetId)}'in kutusunu çalmaya çalıştı ama KALKANA çarptı!`,
-          tone: 'bad',
-        });
-        return;
-      }
-
-      const targetAct = state.actions?.[targetId];
-      const isMutual = targetAct?.type === 'swap' && targetAct.targetUid === p.uid;
-      if (isMutual) {
-        const pairKey = [p.uid, targetId].sort().join('--');
-        if (processedMutualPairs.has(pairKey)) return;
-        processedMutualPairs.add(pairKey);
-      }
-
-      const temp = currentBoxes[p.uid];
-      currentBoxes[p.uid] = currentBoxes[targetId];
-      currentBoxes[targetId] = temp;
-      touchedPlayers.add(p.uid);
-      touchedPlayers.add(targetId);
-
-      logs.push({
-        text: isMutual
-          ? `🔄 ${p.name} ve ${getName(targetId)} aynı anda birbirine takas attı — kutular yer değiştirdi!`
-          : `🥷 ${p.name}, ${getName(targetId)} ile kutularını ZORLA değiştirdi!`,
-        tone: 'neutral',
       });
-    });
 
-    activePlayers.forEach((p) => {
-      const box = currentBoxes[p.uid];
-      const act = state.actions?.[p.uid] || { type: 'peace' };
-      let delta = box ? box.points : 0;
+      const inTie = (latestState.tiedPlayerIds?.length || 0) > 0;
+      const tieFloor = typeof latestState.tieFloorScore === 'number' ? latestState.tieFloorScore : 0;
 
-      if (act.type === 'peace' && !touchedPlayers.has(p.uid)) {
-        delta += 50;
-        logs.push({
-          text: `🤝 ${p.name} barışçıl kaldı ve kimse dokunmadığı için +50 cesaret bonusu aldı!`,
-          tone: 'good',
-        });
-      }
+      latestActivePlayers.forEach((p) => {
+        const box = currentBoxes[p.uid];
+        const act = latestState.actions?.[p.uid];
+        let delta = box ? box.points : 0;
 
-      nextScores[p.uid] = Math.max(0, (nextScores[p.uid] || 0) + delta);
-    });
+        // +50 cesaret bonusu yalnızca bilinçli olarak 'peace' seçenlere verilir (AFK'ya değil)
+        if (act?.type === 'peace' && !touchedPlayers.has(p.uid)) {
+          delta += 50;
+          logs.push({
+            text: `🤝 ${p.name} barışçıl kaldı ve kimse dokunmadığı için +50 cesaret bonusu aldı!`,
+            tone: 'good',
+          });
+        }
 
-    await updateGameState({
-      ...state,
-      phase: 'reveal',
-      boxes: currentBoxes,
-      shieldsLeft: nextShields,
-      scores: nextScores,
-      roundLogs: logs,
-    });
+        const computed = Math.max(0, (nextScores[p.uid] || 0) + delta);
+        // Uzatmada liderlerin puanı uzatma öncesi taban puanının altına düşmez
+        nextScores[p.uid] = inTie ? Math.max(tieFloor, computed) : computed;
+      });
+
+      await updateGameState({
+        ...latestState,
+        phase: 'reveal',
+        boxes: currentBoxes,
+        shieldsLeft: nextShields,
+        scores: nextScores,
+        roundLogs: logs,
+      });
+    } catch {
+      busyRef.current = false;
+    }
   }
 
   async function handleNextRound() {
-    if (!isHost) return;
+    if (!isHost || state.phase !== 'reveal' || busyRef.current) return;
+    busyRef.current = true;
 
-    if (state.currentRound >= state.totalRounds) {
-      const maxScore = Math.max(...activePlayers.map((p) => state.scores?.[p.uid] || 0));
-      const leaders = activePlayers.filter((p) => (state.scores?.[p.uid] || 0) === maxScore);
+    try {
+      if (state.currentRound >= state.totalRounds || players.length < 2) {
+        const maxScore =
+          activePlayers.length > 0
+            ? Math.max(...activePlayers.map((p) => state.scores?.[p.uid] || 0))
+            : 0;
+        const leaders = activePlayers.filter((p) => (state.scores?.[p.uid] || 0) === maxScore);
 
-      if (leaders.length > 1) {
-        sound.tieBreaker();
-        const leaderIds = leaders.map((l) => l.uid);
-        autoResolveKeyRef.current = '';
+        if (leaders.length > 1) {
+          sound.tieBreaker();
+          const leaderIds = leaders.map((l) => l.uid);
+          autoResolveKeyRef.current = '';
+
+          // Uzatma turunda kalkanı 0 olan liderlere +1 uzatma kalkanı ver (2 kişilik kilidi önler)
+          const nextShields = { ...state.shieldsLeft };
+          leaderIds.forEach((id) => {
+            if ((nextShields[id] || 0) <= 0) {
+              nextShields[id] = 1;
+            }
+          });
+
+          await updateGameState({
+            ...state,
+            phase: 'action',
+            currentRound: state.currentRound + 1,
+            phaseStartedAt: Date.now(),
+            boxes: dealBoxes(leaderIds),
+            actions: {},
+            shieldsLeft: nextShields,
+            roundLogs: [],
+            tiedPlayerIds: leaderIds,
+            tieFloorScore: maxScore,
+          });
+          return;
+        }
 
         await updateGameState({
           ...state,
-          phase: 'action',
-          currentRound: state.currentRound + 1,
-          phaseStartedAt: Date.now(),
-          boxes: dealBoxes(leaderIds),
-          actions: {},
-          roundLogs: [],
-          tiedPlayerIds: leaderIds,
+          phase: 'finished',
         });
         return;
       }
 
+      autoResolveKeyRef.current = '';
+
       await updateGameState({
         ...state,
-        phase: 'finished',
+        phase: 'action',
+        currentRound: state.currentRound + 1,
+        phaseStartedAt: Date.now(),
+        boxes: dealBoxes(players.map((p) => p.uid)),
+        actions: {},
+        roundLogs: [],
+        tiedPlayerIds: [],
       });
-      return;
+    } catch {
+      busyRef.current = false;
     }
-
-    autoResolveKeyRef.current = '';
-
-    await updateGameState({
-      ...state,
-      phase: 'action',
-      currentRound: state.currentRound + 1,
-      phaseStartedAt: Date.now(),
-      boxes: dealBoxes(players.map((p) => p.uid)),
-      actions: {},
-      roundLogs: [],
-      tiedPlayerIds: [],
-    });
   }
 
   const TopStatusBar = (
@@ -602,7 +662,9 @@ export function BoxDuel({
           <div className="py-8 text-center space-y-2 bg-zinc-100 dark:bg-[#27272a]/50 rounded-3xl border border-zinc-200 dark:border-zinc-800">
             <div className="text-3xl">🍿</div>
             <p className="text-sm font-bold text-zinc-700 dark:text-zinc-300">
-              Uzatma turunu izliyorsun — liderler hamlelerini seçiyor...
+              {isTieBreaker
+                ? 'Uzatma turunu izliyorsun — liderler hamlelerini seçiyor...'
+                : 'Seyirci modundasın — oyuncular gizli hamlelerini seçiyor...'}
             </p>
           </div>
         )}
@@ -740,7 +802,11 @@ export function BoxDuel({
         accent="violet"
       />
 
-      {isHost ? (
+      {isMarathonActive ? (
+        <p className="text-center text-xs font-bold text-amber-700 dark:text-amber-300 animate-pulse">
+          🏆 Maraton puanları kaydediliyor...
+        </p>
+      ) : isHost ? (
         <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 pt-2">
           <button
             onClick={() => handleStartGame(state.totalRounds)}

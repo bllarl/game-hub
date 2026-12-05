@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { GAME_REGISTRY, getGameById } from '../../games/registry';
 import { sortMarathonTotals } from '../marathon';
 import { sound } from '../sound';
@@ -37,6 +37,11 @@ export function MarathonIntermission({
   const nextIndex = marathon.currentIndex + 1;
   const nextGameId = marathon.queue[nextIndex];
   const nextGame = nextGameId ? getGameById(nextGameId) : undefined;
+
+  useEffect(() => {
+    setSwapOpen(false);
+    setConfirmFinish(false);
+  }, [nextGameId, marathon.currentIndex]);
 
   const playerCount = players.length;
   const nextGameBlocked = Boolean(nextGame && playerCount < nextGame.minPlayers);
@@ -117,14 +122,14 @@ export function MarathonIntermission({
                       </span>
 
                       <div className="min-w-0">
-                        <div className="flex items-center gap-1.5">
+                        <div className="flex items-center gap-1.5 min-w-0">
                           <span className="font-extrabold text-sm sm:text-base text-zinc-900 dark:text-white truncate">
                             {row.name}
                           </span>
                           {rankDelta > 0 && (
                             <span
                               title={`${rankDelta} sıra yükseldi`}
-                              className="text-[10px] font-black px-1.5 py-0.5 rounded-full bg-emerald-500/20 text-emerald-700 dark:text-emerald-300"
+                              className="shrink-0 text-[10px] font-black px-1.5 py-0.5 rounded-full bg-emerald-500/20 text-emerald-700 dark:text-emerald-300"
                             >
                               ▲{rankDelta}
                             </span>
@@ -132,7 +137,7 @@ export function MarathonIntermission({
                           {rankDelta < 0 && (
                             <span
                               title={`${Math.abs(rankDelta)} sıra geriledi`}
-                              className="text-[10px] font-black px-1.5 py-0.5 rounded-full bg-rose-500/15 text-rose-700 dark:text-rose-300"
+                              className="shrink-0 text-[10px] font-black px-1.5 py-0.5 rounded-full bg-rose-500/15 text-rose-700 dark:text-rose-300"
                             >
                               ▼{Math.abs(rankDelta)}
                             </span>
@@ -157,7 +162,7 @@ export function MarathonIntermission({
                       )}
                       <span className="font-mono font-black text-base sm:text-lg text-zinc-900 dark:text-white min-w-[68px] text-right">
                         {row.totalPoints}{' '}
-                        <span className="text-[10px] font-bold text-zinc-500">MP</span>
+                        <span className="text-[10px] font-bold text-zinc-500 dark:text-zinc-400">MP</span>
                       </span>
                     </div>
                   </div>
@@ -248,7 +253,9 @@ export function MarathonIntermission({
               </div>
               {isHost && (
                 <div className="font-semibold opacity-90">
-                  Oyunu aşağıdan uygun başka bir oyunla değiştirebilir veya atlayabilirsin.
+                  {swapCandidates.length > 0
+                    ? 'Oyunu aşağıdan uygun başka bir oyunla değiştirebilir veya atlayabilirsin.'
+                    : 'Yeni oyuncu katılmasını bekleyebilir veya maratonu erken bitirebilirsin.'}
                 </div>
               )}
             </div>
@@ -281,7 +288,7 @@ export function MarathonIntermission({
           {isHost ? (
             <div className="space-y-3 pt-2 border-t border-zinc-200 dark:border-zinc-800">
               <div className="flex flex-wrap items-center justify-between gap-2.5">
-                <div className="flex items-center gap-2">
+                <div className="flex flex-wrap items-center gap-2">
                   <button
                     type="button"
                     onClick={() => {
@@ -305,16 +312,28 @@ export function MarathonIntermission({
                       🏁 Erken Bitir
                     </button>
                   ) : (
-                    <button
-                      type="button"
-                      onClick={() => {
-                        sound.swoosh();
-                        onFinishEarly();
-                      }}
-                      className="px-4 py-2.5 rounded-full bg-rose-600 hover:bg-rose-500 text-white font-display font-extrabold text-xs transition cursor-pointer"
-                    >
-                      Podyuma Git (Onayla)
-                    </button>
+                    <>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          sound.select();
+                          setConfirmFinish(false);
+                        }}
+                        className="px-3.5 py-2.5 rounded-full bg-zinc-200 dark:bg-zinc-700 text-zinc-800 dark:text-zinc-100 font-display font-bold text-xs transition cursor-pointer"
+                      >
+                        Vazgeç
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          sound.swoosh();
+                          onFinishEarly();
+                        }}
+                        className="px-4 py-2.5 rounded-full bg-rose-600 hover:bg-rose-500 text-white font-display font-extrabold text-xs transition cursor-pointer"
+                      >
+                        Podyuma Git (Onayla)
+                      </button>
+                    </>
                   )}
                 </div>
 

@@ -1,5 +1,6 @@
 interface Env {
   GROQ_API_KEY: string;
+  GROQ_MODEL?: string;
 }
 
 interface GenerateRequest {
@@ -53,11 +54,11 @@ const TURKISH_STOPWORDS = new Set([
   'hangisidir', 'değildir', 'gerçek', 'yanlış', 'doğru', 'ancak',
   'fakat', 'göre', 'üzerinde', 'altında', 'arasında', 'kadar',
   'sonra', 'önce', 'yıl', 'metre', 'kişi', 'adet', 'bölüm', 'ülke',
-  'şehir', 'dünya', 'adı', 'nedir', 'kimdir', 'hangisi', 'olur',
+  'şehir', 'dünya', 'adı', 'kimdir', 'hangisi', 'olur',
 ]);
 
 const ENGLISH_UNITS = new Set([
-  'year', 'years', 'meter', 'meters', 'metre', 'metres',
+  'year', 'years', 'meter', 'meters', 'metres',
   'kilometer', 'kilometers', 'miles', 'feet', 'foot',
   'people', 'person', 'episodes', 'books', 'movies', 'days',
   'hours', 'minutes', 'seconds', 'degrees', 'percent', 'countries',
@@ -94,7 +95,7 @@ function extractValidJson(raw?: string): string | null {
 
 function looksLikeEnglishSentence(text: string): boolean {
   const words = text
-    .toLowerCase()
+    .toLocaleLowerCase('tr-TR')
     .replace(/[^a-zçğıöşü\s]/g, ' ')
     .split(/\s+/)
     .filter(Boolean);
@@ -164,6 +165,7 @@ function hasEnglishLeakage(jsonStr: string): boolean {
 
 async function callGroq(
   apiKey: string,
+  model: string,
   systemPrompt: string,
   userPrompt: string,
   useJsonObjectMode: boolean,
@@ -171,7 +173,7 @@ async function callGroq(
   reasoningEffort: 'low' | 'medium' | 'high'
 ): Promise<{ ok: boolean; status: number; data: GroqResponse }> {
   const payload: Record<string, unknown> = {
-    model: 'openai/gpt-oss-120b',
+    model,
     messages: [
       { role: 'system', content: systemPrompt },
       { role: 'user', content: userPrompt },
@@ -192,13 +194,24 @@ async function callGroq(
       Authorization: `Bearer ${apiKey}`,
     },
     body: JSON.stringify(payload),
+    signal: AbortSignal.timeout(25000),
   });
 
-  const data = (await response.json()) as GroqResponse;
+  const rawText = await response.text();
+  let data: GroqResponse = {};
+  try {
+    data = JSON.parse(rawText) as GroqResponse;
+  } catch {
+    data = { error: { message: 'Groq yanıtı geçerli JSON değil.' } };
+  }
   return { ok: response.ok, status: response.status, data };
 }
 
-async function ensureTurkishJson(apiKey: string, validJson: string): Promise<string> {
+async function ensureTurkishJson(
+  apiKey: string,
+  model: string,
+  validJson: string
+): Promise<string> {
   if (!hasEnglishLeakage(validJson)) {
     return validJson;
   }
@@ -211,7 +224,7 @@ Verilen JSON içindeki tüm İngilizce metin değerlerini (sorular, ifadeler, a�
 - String değerlerin içinde çift tırnak (") kullanma, gerekirse tek tırnak (') kullan.
 - Yanıtın SADECE geçerli bir JSON objesi olsun.`;
 
-  const translated = await callGroq(apiKey, translateSystem, validJson, true, 0.2, 'low');
+  const translated = await callGroq(apiKey, model, translateSystem, validJson, true, 0.2, 'low');
   if (translated.ok) {
     const clean = extractValidJson(translated.data.choices?.[0]?.message?.content);
     if (clean) return clean;
@@ -230,22 +243,40 @@ export const onRequestPost: PagesFunction<Env> = async (context) => {
       });
     }
 
-    const body = (await context.request.json()) as GenerateRequest;
-    const temperature = typeof body.temperature === 'number' ? body.temperature : 0.7;
-    const reasoningEffort = body.reasoningEffort ?? 'low';
+    const model = context.env.GROQ_MODEL || 'openai/gpt-oss-120b';
+    const body = (await context.request.json().catch(() => null)) as Partial<GenerateRequest> | null;
+    const rawSystem = typeof body?.systemPrompt === 'string' ? body.systemPrompt.trim() : '';
+    const rawUser = typeof body?.userPrompt === 'string' ? body.userPrompt.trim() : '';
 
-    const safeSystemPrompt = `ZORUNLU DİL KURALI: Çıktıdaki TÜM metin değerleri (soru, ifade, şık, açıklama, birim vb.) İSTİSNASIZ %100 doğal ve akıcı TÜRKÇE olmalıdır. Konu adı yabancı bir dilde olsa bile (ör. NBA, Formula 1, Star Wars, Anime) soruları, birimleri ("yıl", "metre", "kişi") ve açıklamaları KESİNLİKLE TÜRKÇE yaz; asla İngilizce cümle kurma.
+    if (!rawSystem || !rawUser) {
+      return new Response(JSON.stringify({ error: 'Geçersiz istek parametreleri.' }), {
+        status: 400,
+        headers: { 'Content-Type': 'application/json' },
+      });
+    }
 
-${body.systemPrompt}
+    const temperature =
+      typeof body?.temperature === 'number' && Number.isFinite(body.temperature)
+        ? Math.min(1.5, Math.max(0, body.temperature))
+        : 0.7;
+    const reasoningEffort: 'low' | 'medium' | 'high' =
+      body?.reasoningEffort === 'medium' || body?.reasoningEffort === 'high'
+        ? body.reasoningEffort
+        : 'low';
+
+    const safeSystemPrompt = `ZORUNLU DİL VE ÜSLUP KURALI: Çıktıdaki TÜM metin değerleri (soru, ifade, şık, açıklama, birim vb.) İSTİSNASIZ %100 doğal, samimi ve akıcı TÜRKÇE olmalıdır. Çeviri kokan, resmi veya robotik cümleler kurma; arkadaş masasında keyifle okunan doğal bir Türkçe kullan. Konu adı yabancı bir dilde olsa bile (ör. NBA, Formula 1, Star Wars, Anime) soruları, birimleri ("yıl", "metre", "kişi") ve açıklamaları KESİNLİKLE TÜRKÇE yaz; asla İngilizce cümle kurma.
+
+${rawSystem.slice(0, 8000)}
 
 ÖNEMLİ JSON KURALI: Yanıtın SADECE geçerli ve eksiksiz bir JSON objesi olmalıdır. String değerlerin içinde asla çift tırnak (") kullanma, alıntı gerekirse tek tırnak (') kullan. Markdown kod bloğu veya ekstra açıklama yazma.`;
 
-    const safeUserPrompt = `${body.userPrompt}
+    const safeUserPrompt = `${rawUser.slice(0, 8000)}
 
 [KESİN KURAL: Tüm soru, ifade, şık, birim ve açıklamaları YALNIZCA TÜRKÇE üret. Tek bir cümle bile İngilizce olmasın.]`;
 
     const first = await callGroq(
       apiKey,
+      model,
       safeSystemPrompt,
       safeUserPrompt,
       true,
@@ -256,7 +287,7 @@ ${body.systemPrompt}
     if (first.ok) {
       const valid = extractValidJson(first.data.choices?.[0]?.message?.content);
       if (valid) {
-        const turkishJson = await ensureTurkishJson(apiKey, valid);
+        const turkishJson = await ensureTurkishJson(apiKey, model, valid);
         return new Response(turkishJson, {
           status: 200,
           headers: { 'Content-Type': 'application/json' },
@@ -265,13 +296,14 @@ ${body.systemPrompt}
     }
 
     const isJsonValidationError =
+      first.ok ||
       first.data.error?.code === 'json_validate_failed' ||
       String(first.data.error?.message || '').includes('Failed to validate JSON');
 
     if (isJsonValidationError) {
       const salvaged = extractValidJson(first.data.error?.failed_generation);
       if (salvaged) {
-        const turkishJson = await ensureTurkishJson(apiKey, salvaged);
+        const turkishJson = await ensureTurkishJson(apiKey, model, salvaged);
         return new Response(turkishJson, {
           status: 200,
           headers: { 'Content-Type': 'application/json' },
@@ -280,6 +312,7 @@ ${body.systemPrompt}
 
       const fallback = await callGroq(
         apiKey,
+        model,
         safeSystemPrompt,
         safeUserPrompt,
         false,
@@ -289,7 +322,7 @@ ${body.systemPrompt}
       if (fallback.ok) {
         const validFallback = extractValidJson(fallback.data.choices?.[0]?.message?.content);
         if (validFallback) {
-          const turkishJson = await ensureTurkishJson(apiKey, validFallback);
+          const turkishJson = await ensureTurkishJson(apiKey, model, validFallback);
           return new Response(turkishJson, {
             status: 200,
             headers: { 'Content-Type': 'application/json' },
@@ -311,12 +344,12 @@ ${body.systemPrompt}
     return new Response(
       JSON.stringify({ error: first.data.error?.message || 'Groq API hatası' }),
       {
-        status: first.status,
+        status: first.status >= 400 ? first.status : 502,
         headers: { 'Content-Type': 'application/json' },
       }
     );
   } catch (err) {
-    return new Response(JSON.stringify({ error: (err as Error).message }), {
+    return new Response(JSON.stringify({ error: (err as Error).message || 'Sunucu hatası' }), {
       status: 500,
       headers: { 'Content-Type': 'application/json' },
     });

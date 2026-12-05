@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { sortMarathonTotals } from '../marathon';
 import { sound } from '../sound';
 import type { MarathonState } from '../types';
@@ -19,7 +19,14 @@ export function MarathonProgressBar({
   const [menuOpen, setMenuOpen] = useState(false);
   const [confirmAction, setConfirmAction] = useState<'skip' | 'finish' | null>(null);
 
-  const totalGames = marathon.queue.length;
+  useEffect(() => {
+    setMenuOpen(false);
+    setConfirmAction(null);
+  }, [marathon.currentIndex, marathon.id]);
+
+  const queue = Array.isArray(marathon.queue) ? marathon.queue : [];
+  const results = Array.isArray(marathon.results) ? marathon.results : [];
+  const totalGames = Math.max(1, queue.length);
   const currentNum = Math.min(marathon.currentIndex + 1, totalGames);
   const standings = sortMarathonTotals(marathon.totals || {});
   const leader = standings[0];
@@ -99,7 +106,7 @@ export function MarathonProgressBar({
               <span className="font-bold text-rose-700 dark:text-rose-300">
                 {confirmAction === 'skip'
                   ? 'Bu oyun puanlanmadan atlanacak. Emin misin?'
-                  : marathon.results.length > 0
+                  : results.length > 0
                   ? 'Maraton mevcut puanlarla podyuma giderek bitecek. Emin misin?'
                   : 'Maraton iptal edilip lobiye dönülecek. Emin misin?'}
               </span>

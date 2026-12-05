@@ -19,6 +19,7 @@ import {
   writeBatch,
 } from 'firebase/firestore';
 import {
+  syncedNow,
   syncServerClock,
   toLocalTimestamps,
   toServerTimestamps,
@@ -48,6 +49,38 @@ const CODE_CHARS = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
 const ROOM_TTL_MS = 24 * 60 * 60 * 1000; // 1 gün
 const HEARTBEAT_INTERVAL_MS = 7000; // 7 saniyede bir canlılık sinyali
 const HOST_TIMEOUT_MS = 18000; // 18 saniye sinyal yoksa otomatik host devri
+
+function buildRoomHygieneCleanup(room: Room): Record<string, unknown> {
+  const activeMemberIds = new Set<string>([
+    ...Object.keys(room.players || {}),
+    ...Object.keys(room.spectators || {}),
+  ]);
+  const activeVoiceIds = new Set<string>(
+    Object.keys(room.voicePeers || {}).filter((id) => activeMemberIds.has(id))
+  );
+  const cleanup: Record<string, unknown> = {};
+
+  Object.keys(room.reactions || {}).forEach((senderKey) => {
+    if (!activeMemberIds.has(senderKey)) {
+      cleanup[`reactions.${senderKey}`] = deleteField();
+    }
+  });
+
+  Object.keys(room.voiceSignals || {}).forEach((pairKey) => {
+    const parts = pairKey.split('_');
+    const isStalePair =
+      parts.length !== 2 ||
+      !activeMemberIds.has(parts[0]) ||
+      !activeMemberIds.has(parts[1]) ||
+      !activeVoiceIds.has(parts[0]) ||
+      !activeVoiceIds.has(parts[1]);
+    if (isStalePair) {
+      cleanup[`voiceSignals.${pairKey}`] = deleteField();
+    }
+  });
+
+  return cleanup;
+}
 
 function generateRoomCode(): string {
   let code = '';
@@ -320,7 +353,7 @@ export function useRoom() {
 
       try {
         await updateDoc(doc(db, 'rooms', roomCode), {
-          [`${bucket}.${uid}.lastSeen`]: Date.now(),
+          [`${bucket}.${uid}.lastSeen`]: syncedNow(),
         });
       } catch {
         // Ağ geçici kesilirse bir sonraki periyotta tekrar dener
@@ -367,7 +400,7 @@ export function useRoom() {
       // Sadece aktif oyuncular host olabilir
       if (!currentRoom.players?.[uid]) return;
 
-      const now = Date.now();
+      const now = syncedNow();
       const hostPlayer = currentRoom.players?.[currentRoom.hostId];
       const hostMissing = !hostPlayer;
       const hostTimedOut =
@@ -396,7 +429,7 @@ export function useRoom() {
           if (latest.hostId === uid) return;
           if (!latest.players?.[uid]) return;
 
-          const txNow = Date.now();
+          const txNow = syncedNow();
           const latestHost = latest.players?.[latest.hostId];
           const stillMissing = !latestHost;
           const stillTimedOut =
@@ -462,7 +495,7 @@ export function useRoom() {
         attempts++;
       }
 
-      const now = Date.now();
+      const now = syncedNow();
       const newRoom: Room = {
         roomCode: code,
         hostId: uid,
@@ -476,6 +509,7 @@ export function useRoom() {
             avatar,
             score: 0,
             trophies: 0,
+            winStreak: 0,
             isReady: false,
             joinedAt: now,
             lastSeen: now,
@@ -536,7 +570,7 @@ export function useRoom() {
           throw new Error('NAME_TAKEN');
         }
 
-        const now = Date.now();
+        const now = syncedNow();
         const existingPlayer = data.players?.[uid];
         const playerObj: Player = {
           uid,
@@ -544,6 +578,7 @@ export function useRoom() {
           avatar,
           score: existingPlayer?.score || 0,
           trophies: existingPlayer?.trophies || 0,
+          winStreak: existingPlayer?.winStreak || 0,
           isReady: false,
           joinedAt: existingPlayer?.joinedAt || now,
           lastSeen: now,
@@ -620,10 +655,18 @@ export function useRoom() {
         return;
       }
 
+      const signalCleanup: Record<string, unknown> = {};
+      Object.keys(room.voiceSignals || {}).forEach((pairKey) => {
+        if (pairKey.startsWith(`${uid}_`) || pairKey.endsWith(`_${uid}`)) {
+          signalCleanup[`voiceSignals.${pairKey}`] = deleteField();
+        }
+      });
+
       if (isSpectator) {
         await updateDoc(roomDocRef, {
           [`spectators.${uid}`]: deleteField(),
           [`voicePeers.${uid}`]: deleteField(),
+          ...signalCleanup,
         });
         return;
       }
@@ -631,17 +674,19 @@ export function useRoom() {
       const updates: Record<string, unknown> = {
         [`players.${uid}`]: deleteField(),
         [`voicePeers.${uid}`]: deleteField(),
+        ...signalCleanup,
       };
 
       if (room.hostId === uid) {
+        const now = syncedNow();
         if (remainingPlayerIds.length > 0) {
-          const nextHost = pickNextHostCandidate(room.players || {}, uid, Date.now());
+          const nextHost = pickNextHostCandidate(room.players || {}, uid, now);
           updates.hostId = nextHost ? nextHost.uid : remainingPlayerIds[0];
         } else if (remainingSpectatorIds.length > 0) {
           const promotedId = remainingSpectatorIds[0];
           updates[`players.${promotedId}`] = {
             ...room.spectators?.[promotedId],
-            lastSeen: Date.now(),
+            lastSeen: now,
           };
           updates[`spectators.${promotedId}`] = deleteField();
           updates.hostId = promotedId;
@@ -666,6 +711,12 @@ export function useRoom() {
     const updates: Record<string, unknown> = {
       [`voicePeers.${targetUid}`]: deleteField(),
     };
+
+    Object.keys(room.voiceSignals || {}).forEach((pairKey) => {
+      if (pairKey.startsWith(`${targetUid}_`) || pairKey.endsWith(`_${targetUid}`)) {
+        updates[`voiceSignals.${pairKey}`] = deleteField();
+      }
+    });
 
     if (room.players?.[targetUid]) {
       updates[`players.${targetUid}`] = deleteField();
@@ -698,19 +749,38 @@ export function useRoom() {
     });
   }
 
-  // 9. Oyun sonu kupa ödüllendirme
+  // 9. Oyun sonu kupa & galibiyet serisi ödüllendirme (idempotent transaction)
   async function awardGameTrophies(winnerUids: string[]) {
     if (!room || !uid || room.hostId !== uid) return;
     const roomDocRef = doc(db, 'rooms', room.roomCode);
-    const updates: Record<string, unknown> = {
-      'gameState.trophyAwarded': true,
-    };
-    winnerUids.forEach((winnerId) => {
-      if (room.players?.[winnerId]) {
-        updates[`players.${winnerId}.trophies`] = increment(1);
-      }
+
+    await runTransaction(db, async (tx) => {
+      const snap = await tx.get(roomDocRef);
+      if (!snap.exists()) return;
+
+      const latest = snap.data() as Room;
+      if (latest.hostId !== uid) return;
+      if (latest.status !== 'PLAYING') return;
+
+      const latestGs = (latest.gameState || {}) as { trophyAwarded?: boolean };
+      if (latestGs.trophyAwarded) return;
+
+      const winnerSet = new Set(winnerUids);
+      const updates: Record<string, unknown> = {
+        'gameState.trophyAwarded': true,
+      };
+
+      Object.keys(latest.players || {}).forEach((playerId) => {
+        if (winnerSet.has(playerId)) {
+          updates[`players.${playerId}.trophies`] = increment(1);
+          updates[`players.${playerId}.winStreak`] = increment(1);
+        } else {
+          updates[`players.${playerId}.winStreak`] = 0;
+        }
+      });
+
+      tx.update(roomDocRef, updates);
     });
-    await updateDoc(roomDocRef, updates);
   }
 
   // 10. Oyun seç ve bilgilendirme/hazır ekranına geç
@@ -722,13 +792,14 @@ export function useRoom() {
       status: 'PLAYING',
       gameState: {},
       expiresAt: nextRoomExpiryDate(),
+      ...buildRoomHygieneCleanup(room),
     };
 
     const specs = Object.values(room.spectators || {});
     if (specs.length > 0) {
-      const now = Date.now();
+      const synced = syncedNow();
       specs.forEach((spec) => {
-        updates[`players.${spec.uid}`] = { ...spec, lastSeen: now };
+        updates[`players.${spec.uid}`] = { ...spec, lastSeen: synced };
       });
       updates.spectators = {};
     }
@@ -766,11 +837,12 @@ export function useRoom() {
     if (status === 'LOBBY') {
       payload.gameState = {};
       payload.marathon = deleteField();
+      Object.assign(payload, buildRoomHygieneCleanup(room));
       const specs = Object.values(room.spectators || {});
       if (specs.length > 0) {
-        const now = Date.now();
+        const synced = syncedNow();
         specs.forEach((spec) => {
-          payload[`players.${spec.uid}`] = { ...spec, lastSeen: now };
+          payload[`players.${spec.uid}`] = { ...spec, lastSeen: synced };
         });
         payload.spectators = {};
       }
@@ -810,9 +882,9 @@ export function useRoom() {
 
     const specs = Object.values(room.spectators || {});
     if (specs.length > 0) {
-      const now = Date.now();
+      const synced = syncedNow();
       specs.forEach((spec) => {
-        payload[`players.${spec.uid}`] = { ...spec, lastSeen: now };
+        payload[`players.${spec.uid}`] = { ...spec, lastSeen: synced };
       });
       payload.spectators = {};
     }
@@ -875,9 +947,9 @@ export function useRoom() {
 
     const specs = Object.values(room.spectators || {});
     if (specs.length > 0) {
-      const now = Date.now();
+      const synced = syncedNow();
       specs.forEach((spec) => {
-        updates[`players.${spec.uid}`] = { ...spec, lastSeen: now };
+        updates[`players.${spec.uid}`] = { ...spec, lastSeen: synced };
       });
       updates.spectators = {};
     }
@@ -942,7 +1014,7 @@ export function useRoom() {
       const specs = Object.values(latest.spectators || {});
       if (specs.length > 0) {
         specs.forEach((spec) => {
-          updates[`players.${spec.uid}`] = { ...spec, lastSeen: now };
+          updates[`players.${spec.uid}`] = { ...spec, lastSeen: syncedNow() };
         });
         updates.spectators = {};
       }
@@ -1014,7 +1086,7 @@ export function useRoom() {
       const specs = Object.values(latest.spectators || {});
       if (specs.length > 0) {
         specs.forEach((spec) => {
-          updates[`players.${spec.uid}`] = { ...spec, lastSeen: now };
+          updates[`players.${spec.uid}`] = { ...spec, lastSeen: syncedNow() };
         });
         updates.spectators = {};
       }
@@ -1103,7 +1175,7 @@ export function useRoom() {
       const specs = Object.values(latest.spectators || {});
       if (specs.length > 0) {
         specs.forEach((spec) => {
-          updates[`players.${spec.uid}`] = { ...spec, lastSeen: now };
+          updates[`players.${spec.uid}`] = { ...spec, lastSeen: syncedNow() };
         });
         updates.spectators = {};
       }
@@ -1174,7 +1246,7 @@ export function useRoom() {
       const specs = Object.values(latest.spectators || {});
       if (specs.length > 0) {
         specs.forEach((spec) => {
-          updates[`players.${spec.uid}`] = { ...spec, lastSeen: now };
+          updates[`players.${spec.uid}`] = { ...spec, lastSeen: syncedNow() };
         });
         updates.spectators = {};
       }

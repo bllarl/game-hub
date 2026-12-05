@@ -31,46 +31,61 @@ export function useAppUpdate() {
     if (!('serviceWorker' in navigator)) return;
 
     let cancelled = false;
+    let registeredReg: ServiceWorkerRegistration | null = null;
+    const hadControllerAtMount = Boolean(navigator.serviceWorker.controller);
+
+    const handleUpdateFound = () => {
+      const newWorker = registeredReg?.installing;
+      if (!newWorker) return;
+
+      newWorker.addEventListener('statechange', () => {
+        if (
+          newWorker.state === 'installed' &&
+          navigator.serviceWorker.controller &&
+          !cancelled
+        ) {
+          setWaitingWorker(newWorker);
+          setUpdateAvailable(true);
+        }
+      });
+    };
+
+    const handleVisibility = () => {
+      if (document.visibilityState === 'visible' && registeredReg) {
+        registeredReg.update().catch(() => {});
+      }
+    };
 
     navigator.serviceWorker
-      .getRegistration()
+      .register('/sw.js')
       .then((reg) => {
-        if (!reg || cancelled) return;
+        if (cancelled) return;
+        registeredReg = reg;
 
         if (reg.waiting) {
           setWaitingWorker(reg.waiting);
           setUpdateAvailable(true);
         }
 
-        reg.addEventListener('updatefound', () => {
-          const newWorker = reg.installing;
-          if (!newWorker) return;
-
-          newWorker.addEventListener('statechange', () => {
-            if (
-              newWorker.state === 'installed' &&
-              navigator.serviceWorker.controller &&
-              !cancelled
-            ) {
-              setWaitingWorker(newWorker);
-              setUpdateAvailable(true);
-            }
-          });
-        });
+        reg.addEventListener('updatefound', handleUpdateFound);
       })
       .catch(() => {});
 
     let refreshing = false;
     const onControllerChange = () => {
-      if (refreshing) return;
+      // İlk kurulumda clients.claim() tetiklendiğinde sayfayı zorla yenileme
+      if (!hadControllerAtMount || refreshing) return;
       refreshing = true;
       window.location.reload();
     };
 
     navigator.serviceWorker.addEventListener('controllerchange', onControllerChange);
+    document.addEventListener('visibilitychange', handleVisibility);
     return () => {
       cancelled = true;
+      registeredReg?.removeEventListener('updatefound', handleUpdateFound);
       navigator.serviceWorker.removeEventListener('controllerchange', onControllerChange);
+      document.removeEventListener('visibilitychange', handleVisibility);
     };
   }, []);
 
@@ -109,6 +124,10 @@ export function useAppUpdate() {
         const reg = await navigator.serviceWorker?.getRegistration();
         if (reg && 'showNotification' in reg) {
           await reg.showNotification('🎮 Game Hub', {
+            body: 'Bildirimler etkinleştirildi! Yeni sürümlerden anında haberdar olacaksın.',
+          });
+        } else {
+          new Notification('🎮 Game Hub', {
             body: 'Bildirimler etkinleştirildi! Yeni sürümlerden anında haberdar olacaksın.',
           });
         }

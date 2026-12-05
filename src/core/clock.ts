@@ -34,16 +34,22 @@ export function syncServerClock(): Promise<number> {
       const t0 = Date.now();
       const res = await fetch('/api/time', { cache: 'no-store' });
       const t1 = Date.now();
-      if (!res.ok) return clockOffsetMs;
+      if (!res.ok) {
+        syncPromise = null;
+        return clockOffsetMs;
+      }
 
       const data = (await res.json()) as { now?: number };
       if (typeof data.now === 'number' && Number.isFinite(data.now)) {
         const estimatedServerNow = data.now + (t1 - t0) / 2;
         const measuredOffset = Math.round(estimatedServerNow - t1);
         clockOffsetMs = Math.abs(measuredOffset) < 300 ? 0 : measuredOffset;
+      } else {
+        syncPromise = null;
       }
     } catch {
-      // Offline veya lokal vite dev ortamı
+      // Offline veya geçici ağ hatasında sonraki denemeye izin ver
+      syncPromise = null;
     }
     return clockOffsetMs;
   })();

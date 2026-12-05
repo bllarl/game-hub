@@ -14,6 +14,7 @@ export type BrowserPlatform =
   | 'other';
 
 let deferredPrompt: BeforeInstallPromptEvent | null = null;
+let wasInstalledInSession = false;
 const promptListeners = new Set<() => void>();
 
 function notifyPromptListeners() {
@@ -29,6 +30,7 @@ if (typeof window !== 'undefined') {
 
   window.addEventListener('appinstalled', () => {
     deferredPrompt = null;
+    wasInstalledInSession = true;
     notifyPromptListeners();
   });
 }
@@ -37,6 +39,7 @@ function detectBrowserPlatform(): BrowserPlatform {
   if (typeof window === 'undefined') return 'other';
 
   const isStandalone =
+    wasInstalledInSession ||
     window.matchMedia('(display-mode: standalone)').matches ||
     Boolean((window.navigator as unknown as { standalone?: boolean }).standalone);
 
@@ -48,7 +51,12 @@ function detectBrowserPlatform(): BrowserPlatform {
     return 'in-app';
   }
 
-  if (/iPad|iPhone|iPod/.test(ua)) {
+  const isIpadOS =
+    /Macintosh/i.test(ua) &&
+    typeof window.navigator.maxTouchPoints === 'number' &&
+    window.navigator.maxTouchPoints > 1;
+
+  if (/iPad|iPhone|iPod/.test(ua) || isIpadOS) {
     return 'ios';
   }
 
@@ -88,17 +96,19 @@ export function usePWAInstall() {
         await deferredPrompt.prompt();
         const choice = await deferredPrompt.userChoice;
         deferredPrompt = null;
-        setCanNativePrompt(false);
         if (choice.outcome === 'accepted') {
+          wasInstalledInSession = true;
           setPlatform('standalone');
           setShowManualGuide(false);
+          notifyPromptListeners();
           return 'accepted';
         }
+        notifyPromptListeners();
         setShowManualGuide(true);
         return 'dismissed';
       } catch {
         deferredPrompt = null;
-        setCanNativePrompt(false);
+        notifyPromptListeners();
       }
     }
 

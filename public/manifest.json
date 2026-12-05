@@ -1,7 +1,7 @@
 {
   "name": "Game Hub — Çok Oyunculu Parti Oyunları",
   "short_name": "Game Hub",
-  "description": "Arkadaşlarınla anında oda kurup oynayabileceğin AI destekli çok oyunculu parti oyun platformu.",
+  "description": "Arkadaşlarınla anında oda kurup oynayabileceğin çok oyunculu parti oyun platformu.",
   "start_url": "/",
   "display": "standalone",
   "orientation": "portrait",

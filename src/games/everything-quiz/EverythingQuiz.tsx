@@ -53,10 +53,10 @@ const QUESTION_DURATION = 20;
 const OPTION_LETTERS = ['A', 'B', 'C', 'D'];
 
 const LOADING_TIPS = [
-  'Kesin doğrulanabilir sorular seçiliyor...',
-  'Çeldirici şıklar özenle karıştırılıyor...',
-  'Arka arkaya aynı şık gelmesin diye düzenleniyor...',
-  'Uzatma turları için yedek sorular paketleniyor...',
+  'Konuya göre en iyi sorular masaya diziliyor...',
+  'Kafa karıştırıcı şıklar hazırlanıyor...',
+  'Aynı şık üst üste gelmesin diye karıştırılıyor...',
+  'İş uzatmaya kalırsa diye yedek sorular kenara alınıyor...',
 ];
 
 const FACTUAL_QUIZ_RULES = `KESİN DOĞRULUK VE TEMİZ SORU KURALLARI:
@@ -212,8 +212,24 @@ export function EverythingQuiz({
 
   const prevPhaseRef = useRef<string>(state.phase);
   const lastTickSecRef = useRef<number>(QUESTION_DURATION);
-  const autoRevealedRef = useRef<number>(-1);
+  const autoRevealedRef = useRef<number>(0);
   const streakRef = useRef<number>(0);
+  const busyRef = useRef<boolean>(false);
+  const mountedRef = useRef<boolean>(true);
+  const aiAbortRef = useRef<AbortController | null>(null);
+  const stateRef = useRef<QuizState>(state);
+  const eligiblePlayersRef = useRef(eligiblePlayers);
+  stateRef.current = state;
+  eligiblePlayersRef.current = eligiblePlayers;
+  const isMarathonActive = room.marathon?.status === 'ACTIVE';
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      aiAbortRef.current?.abort();
+    };
+  }, []);
 
   function toggleMute() {
     const next = !muted;
@@ -229,7 +245,8 @@ export function EverythingQuiz({
     if (state.phase === 'setup' || state.phase === 'loading') {
       streakRef.current = 0;
     }
-  }, [state.phase]);
+    busyRef.current = false;
+  }, [state.phase, state.currentIndex, isHost]);
 
   useEffect(() => {
     if (!isHost || state.phase !== 'setup') return;
@@ -257,9 +274,9 @@ export function EverythingQuiz({
 
     lastTickSecRef.current = QUESTION_DURATION;
 
-    const interval = setInterval(() => {
+    const tick = () => {
       const elapsed = Math.floor((Date.now() - state.questionStartedAt) / 1000);
-      const remaining = Math.max(0, QUESTION_DURATION - elapsed);
+      const remaining = Math.min(QUESTION_DURATION, Math.max(0, QUESTION_DURATION - elapsed));
       setTimeLeft(remaining);
 
       if (remaining !== lastTickSecRef.current) {
@@ -269,14 +286,17 @@ export function EverythingQuiz({
         }
       }
 
-      if (remaining === 0 && isHost && autoRevealedRef.current !== state.currentIndex) {
-        autoRevealedRef.current = state.currentIndex;
-        handleReveal();
+      if (remaining === 0 && isHost && autoRevealedRef.current !== state.questionStartedAt) {
+        autoRevealedRef.current = state.questionStartedAt;
+        void handleReveal();
       }
-    }, 250);
+    };
+
+    tick();
+    const interval = setInterval(tick, 250);
 
     return () => clearInterval(interval);
-  }, [state.phase, state.questionStartedAt, state.currentIndex, isHost, state.answers]);
+  }, [state.phase, state.questionStartedAt, state.currentIndex, isHost]);
 
   useEffect(() => {
     const prev = prevPhaseRef.current;
@@ -304,10 +324,18 @@ export function EverythingQuiz({
     const cleanTopic =
       overrideTopic ?? (topicMode === 'mixed' ? MIXED_TOPIC_LABEL : localTopicInput.trim());
     const chosenDifficulty = overrideDifficulty ?? difficulty;
-    const targetCount = localCustomCount
-      ? Math.min(30, Math.max(1, Number(localCustomCount)))
-      : questionCount;
-    if (!cleanTopic || !isHost) return;
+    const trimmedCount = localCustomCount.trim();
+    const parsedCount = Math.floor(Number(trimmedCount));
+    const targetCount =
+      trimmedCount && Number.isFinite(parsedCount)
+        ? Math.min(30, Math.max(1, parsedCount))
+        : questionCount;
+    if (!cleanTopic || !isHost || busyRef.current) return;
+    busyRef.current = true;
+
+    aiAbortRef.current?.abort();
+    const controller = new AbortController();
+    aiAbortRef.current = controller;
 
     const mixed = isMixedTopic(cleanTopic);
     const totalToFetch = targetCount + 6;
@@ -347,8 +375,10 @@ Sadece şu JSON formatında yanıt ver:
       const result = await generateGameContent<{ questions: RawQuizQuestion[] }>(
         systemPrompt,
         userPrompt,
-        { temperature: 0.25, reasoningEffort: 'medium' }
+        { temperature: 0.25, reasoningEffort: 'medium', signal: controller.signal }
       );
+
+      if (!mountedRef.current || controller.signal.aborted) return;
 
       const preparedQuestions = buildShuffledQuizQuestions(result.questions || []);
 
@@ -368,7 +398,7 @@ Sadece şu JSON formatında yanıt ver:
         initialScores[p.uid] = 0;
       });
 
-      autoRevealedRef.current = -1;
+      autoRevealedRef.current = 0;
 
       await updateGameState({
         phase: 'question',
@@ -385,6 +415,7 @@ Sadece şu JSON formatında yanıt ver:
         error: '',
       });
     } catch (err) {
+      if (!mountedRef.current || controller.signal.aborted) return;
       await updateGameState({
         ...DEFAULT_STATE,
         phase: 'setup',
@@ -395,6 +426,8 @@ Sadece şu JSON formatında yanıt ver:
         mainQuestionCount: questionCount,
         error: (err as Error).message,
       });
+    } finally {
+      busyRef.current = false;
     }
   }
 
@@ -405,69 +438,87 @@ Sadece şu JSON formatında yanıt ver:
   }
 
   async function handleReveal() {
-    if (!isHost || !currentQuestion || state.phase !== 'question') return;
+    const latest = stateRef.current;
+    const latestQuestion = latest.questions?.[latest.currentIndex];
+    if (!isHost || !latestQuestion || latest.phase !== 'question' || busyRef.current) return;
+    busyRef.current = true;
+    autoRevealedRef.current = latest.questionStartedAt;
 
-    const updatedScores = { ...state.scores };
-    Object.entries(state.answers || {}).forEach(([playerUid, ansIndex]) => {
-      if (ansIndex === currentQuestion.correctIndex) {
-        updatedScores[playerUid] = (updatedScores[playerUid] || 0) + 100;
-      }
-    });
+    try {
+      const updatedScores = { ...latest.scores };
+      const eligibleIds = new Set(eligiblePlayersRef.current.map((p) => p.uid));
+      Object.entries(latest.answers || {}).forEach(([playerUid, ansIndex]) => {
+        if (eligibleIds.has(playerUid) && ansIndex === latestQuestion.correctIndex) {
+          updatedScores[playerUid] = (updatedScores[playerUid] || 0) + 100;
+        }
+      });
 
-    await updateGameState({
-      ...state,
-      phase: 'reveal',
-      scores: updatedScores,
-      error: '',
-    });
+      await updateGameState({
+        ...latest,
+        phase: 'reveal',
+        scores: updatedScores,
+        error: '',
+      });
+    } catch {
+      busyRef.current = false;
+    }
   }
 
   async function handleNext() {
-    if (!isHost) return;
+    if (!isHost || state.phase !== 'reveal' || busyRef.current) return;
+    busyRef.current = true;
 
-    const nextIndex = state.currentIndex + 1;
+    try {
+      const nextIndex = state.currentIndex + 1;
 
-    if (nextIndex >= state.roundEndIndex) {
-      const checkList = isTieBreaker
-        ? players.filter((p) => state.tiedPlayerIds.includes(p.uid))
-        : players;
+      if (nextIndex >= state.roundEndIndex || (isTieBreaker && eligiblePlayers.length <= 1)) {
+        const checkList = isTieBreaker
+          ? players.filter((p) => state.tiedPlayerIds.includes(p.uid))
+          : players;
 
-      const maxScore = Math.max(...checkList.map((p) => state.scores?.[p.uid] || 0));
-      const leaders = checkList.filter((p) => (state.scores?.[p.uid] || 0) === maxScore);
+        const maxScore =
+          checkList.length > 0
+            ? Math.max(...checkList.map((p) => state.scores?.[p.uid] || 0))
+            : 0;
+        const leaders = checkList.filter((p) => (state.scores?.[p.uid] || 0) === maxScore);
 
-      if (leaders.length > 1) {
-        const leaderIds = leaders.map((l) => l.uid);
-        sound.tieBreaker();
+        if (leaders.length > 1 && maxScore > 0) {
+          const leaderIds = leaders.map((l) => l.uid);
+          sound.tieBreaker();
 
-        if (nextIndex < state.questions.length) {
-          const nextRoundEnd = Math.min(nextIndex + 3, state.questions.length);
+          if (nextIndex < state.questions.length) {
+            const nextRoundEnd = Math.min(nextIndex + 3, state.questions.length);
+            await updateGameState({
+              ...state,
+              phase: 'question',
+              currentIndex: nextIndex,
+              roundEndIndex: nextRoundEnd,
+              tiedPlayerIds: leaderIds,
+              questionStartedAt: Date.now(),
+              answers: {},
+              error: '',
+            });
+            return;
+          }
+
+          aiAbortRef.current?.abort();
+          const controller = new AbortController();
+          aiAbortRef.current = controller;
+
           await updateGameState({
             ...state,
-            phase: 'question',
-            currentIndex: nextIndex,
-            roundEndIndex: nextRoundEnd,
+            phase: 'loading',
             tiedPlayerIds: leaderIds,
-            questionStartedAt: Date.now(),
-            answers: {},
             error: '',
           });
-          return;
-        }
 
-        await updateGameState({
-          ...state,
-          phase: 'loading',
-          tiedPlayerIds: leaderIds,
-          error: '',
-        });
-
-        try {
-          const askedQuestions = state.questions.map((q) => q.question).join(' | ');
-          const difficultyRules = getDifficultyPrompt(
-            'everything-quiz',
-            state.difficulty || 'medium'
-          );
-          const systemPrompt = `Sen son derece titiz ve bilgi doğruluğuna önem veren bir Türkçe bilgi yarışması editörüsün.
+          try {
+            const askedQuestions = state.questions.map((q) => q.question).join(' | ');
+            const difficultyRules = getDifficultyPrompt(
+              'everything-quiz',
+              state.difficulty || 'medium'
+            );
+            const systemPrompt = `Sen son derece titiz ve bilgi doğruluğuna önem veren bir Türkçe bilgi yarışması editörüsün.
 Oyunda eşitlik bozulmadı! Tam 3 adet, öncekilerden tamamen farklı, biraz daha zorlayıcı ama kesin olarak doğrulanabilir uzatma sorusu üret.
 ${difficultyRules}
 ${FACTUAL_QUIZ_RULES}
@@ -483,68 +534,74 @@ Sadece şu JSON formatında yanıt ver:
   ]
 }`;
 
-          const tieUserPrompt = isMixedTopic(state.topic)
-            ? `${buildMixedTopicInstruction(3, 'soru')}\nDaha önce sorulanlar (bunları tekrar etme): ${askedQuestions}`
-            : `Konu: ${state.topic}\nDaha önce sorulanlar (bunları tekrar etme): ${askedQuestions}`;
+            const tieUserPrompt = isMixedTopic(state.topic)
+              ? `${buildMixedTopicInstruction(3, 'soru')}\nDaha önce sorulanlar (bunları tekrar etme): ${askedQuestions}`
+              : `Konu: ${state.topic}\nDaha önce sorulanlar (bunları tekrar etme): ${askedQuestions}`;
 
-          const result = await generateGameContent<{ questions: RawQuizQuestion[] }>(
-            systemPrompt,
-            tieUserPrompt,
-            { temperature: 0.25, reasoningEffort: 'medium' }
-          );
+            const result = await generateGameContent<{ questions: RawQuizQuestion[] }>(
+              systemPrompt,
+              tieUserPrompt,
+              { temperature: 0.25, reasoningEffort: 'medium', signal: controller.signal }
+            );
 
-          const lastCorrectIdx = state.questions[state.questions.length - 1]?.correctIndex;
-          const preparedBonus = buildShuffledQuizQuestions(result.questions || [], lastCorrectIdx);
+            if (!mountedRef.current || controller.signal.aborted) return;
 
-          if (preparedBonus.length === 0) {
-            throw new Error('Uzatma soruları üretilemedi.');
+            const lastCorrectIdx = state.questions[state.questions.length - 1]?.correctIndex;
+            const preparedBonus = buildShuffledQuizQuestions(result.questions || [], lastCorrectIdx);
+
+            if (preparedBonus.length === 0) {
+              throw new Error('Uzatma soruları üretilemedi.');
+            }
+
+            saveAskedQuestions(
+              'everything-quiz',
+              state.topic,
+              preparedBonus.map((q) => q.question)
+            );
+
+            const updatedQuestions = [...state.questions, ...preparedBonus];
+
+            await updateGameState({
+              ...state,
+              phase: 'question',
+              questions: updatedQuestions,
+              currentIndex: nextIndex,
+              roundEndIndex: nextIndex + preparedBonus.length,
+              tiedPlayerIds: leaderIds,
+              questionStartedAt: Date.now(),
+              answers: {},
+              error: '',
+            });
+            return;
+          } catch (err) {
+            if (!mountedRef.current || controller.signal.aborted) return;
+            await updateGameState({
+              ...state,
+              phase: 'reveal',
+              error: `Uzatma soruları çekilemedi, tekrar dene: ${(err as Error).message}`,
+            });
+            return;
           }
-
-          saveAskedQuestions(
-            'everything-quiz',
-            state.topic,
-            preparedBonus.map((q) => q.question)
-          );
-
-          const updatedQuestions = [...state.questions, ...preparedBonus];
-
-          await updateGameState({
-            ...state,
-            phase: 'question',
-            questions: updatedQuestions,
-            currentIndex: nextIndex,
-            roundEndIndex: nextIndex + preparedBonus.length,
-            tiedPlayerIds: leaderIds,
-            questionStartedAt: Date.now(),
-            answers: {},
-            error: '',
-          });
-          return;
-        } catch (err) {
-          await updateGameState({
-            ...state,
-            phase: 'reveal',
-            error: `Uzatma soruları çekilemedi, tekrar dene: ${(err as Error).message}`,
-          });
-          return;
         }
+
+        await updateGameState({
+          ...state,
+          phase: 'finished',
+        });
+        return;
       }
 
       await updateGameState({
         ...state,
-        phase: 'finished',
+        phase: 'question',
+        currentIndex: nextIndex,
+        questionStartedAt: Date.now(),
+        answers: {},
+        error: '',
       });
-      return;
+    } finally {
+      busyRef.current = false;
     }
-
-    await updateGameState({
-      ...state,
-      phase: 'question',
-      currentIndex: nextIndex,
-      questionStartedAt: Date.now(),
-      answers: {},
-      error: '',
-    });
   }
 
   const sortedPlayers = [...players].sort(
@@ -777,22 +834,43 @@ Sadece şu JSON formatında yanıt ver:
 
   if (state.phase === 'loading') {
     return (
-      <SmartAILoading
-        icon={isTieBreaker ? '🔥' : '🎯'}
-        accent="indigo"
-        title={
-          isTieBreaker
-            ? 'Eşitlik bozulmadı! Uzatma soruları hazırlanıyor...'
-            : isMixedTopic(state.topic)
-            ? `Sürpriz soru paketi (${activeDifficultyMeta.label}) hazırlanıyor...`
-            : `"${state.topic}" (${activeDifficultyMeta.label}) soruları hazırlanıyor...`
-        }
-        tips={
-          isTieBreaker
-            ? ['Tek bir şampiyon çıkana kadar devam!', 'Daha zorlu 3 uzatma sorusu seçiliyor...']
-            : LOADING_TIPS
-        }
-      />
+      <div className="space-y-4">
+        <SmartAILoading
+          icon={isTieBreaker ? '🔥' : '🎯'}
+          accent="indigo"
+          title={
+            isTieBreaker
+              ? 'Eşitlik bozulmadı! Uzatma soruları geliyor...'
+              : isMixedTopic(state.topic)
+              ? `Ortaya karışık sorular (${activeDifficultyMeta.label}) masaya geliyor...`
+              : `"${state.topic}" (${activeDifficultyMeta.label}) soruları hazırlanıyor...`
+          }
+          tips={
+            isTieBreaker
+              ? ['Tek bir şampiyon çıkana kadar devam!', 'Daha sıkı 3 uzatma sorusu seçiliyor...']
+              : LOADING_TIPS
+          }
+        />
+        {isHost && (
+          <div className="flex justify-center">
+            <button
+              type="button"
+              onClick={() => {
+                aiAbortRef.current?.abort();
+                busyRef.current = false;
+                void updateGameState(
+                  isTieBreaker
+                    ? { ...state, phase: 'reveal', error: 'Yükleme iptal edildi, tekrar deneyebilirsin.' }
+                    : { ...DEFAULT_STATE, phase: 'setup', error: 'Yükleme iptal edildi.' }
+                );
+              }}
+              className="px-4 py-2 rounded-full bg-zinc-200 dark:bg-zinc-800 hover:bg-zinc-300 dark:hover:bg-zinc-700 text-zinc-800 dark:text-zinc-200 text-xs font-extrabold transition cursor-pointer"
+            >
+              ✕ İptal Et / Geri Dön
+            </button>
+          </div>
+        )}
+      </div>
     );
   }
 
@@ -890,7 +968,7 @@ Sadece şu JSON formatında yanıt ver:
                 badgeStyle = 'bg-rose-600 dark:bg-rose-500 text-white border-rose-600';
               } else {
                 cardStyle =
-                  'bg-zinc-100/70 dark:bg-[#27272a]/40 border-zinc-200 dark:border-zinc-800 text-zinc-500 shadow-none';
+                  'bg-zinc-100/70 dark:bg-[#27272a]/40 border-zinc-200 dark:border-zinc-800 text-zinc-500 dark:text-zinc-400 shadow-none';
                 badgeStyle =
                   'bg-zinc-200 dark:bg-zinc-900/60 text-zinc-600 dark:text-zinc-500 border-zinc-300 dark:border-zinc-800';
               }
@@ -1026,6 +1104,10 @@ Sadece şu JSON formatında yanıt ver:
     );
   }
 
+  if (state.phase !== 'finished') {
+    return null;
+  }
+
   return (
     <div className="space-y-6">
       <GamePodium
@@ -1035,7 +1117,11 @@ Sadece şu JSON formatında yanıt ver:
         accent="indigo"
       />
 
-      {isHost ? (
+      {isMarathonActive ? (
+        <p className="text-center text-xs font-bold text-amber-700 dark:text-amber-300 animate-pulse">
+          🏆 Maraton puanları kaydediliyor...
+        </p>
+      ) : isHost ? (
         <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 pt-2">
           <button
             onClick={() => handleStartQuiz(state.topic, state.difficulty)}

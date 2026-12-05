@@ -104,7 +104,7 @@ export function ShareScorecardButton({
 
       {!feedback && summaryLoading && (
         <p className="text-[11px] font-medium text-zinc-500 dark:text-zinc-400">
-          AI Hakem yorumu hazırlanıyor — hazır olunca karta otomatik eklenir.
+          Hakem yorumu hazırlanıyor — hazır olunca karta otomatik eklenir.
         </p>
       )}
     </div>

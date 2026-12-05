@@ -5,11 +5,15 @@ export type ThemeMode = 'dark' | 'light';
 export function applyTheme(mode: ThemeMode): void {
   if (typeof document === 'undefined') return;
   const root = document.documentElement;
-  if (mode === 'dark') {
-    root.classList.add('dark');
-  } else {
-    root.classList.remove('dark');
+  const isDark = mode === 'dark';
+  root.classList.toggle('dark', isDark);
+  root.style.colorScheme = isDark ? 'dark' : 'light';
+
+  const themeMeta = document.querySelector('meta[name="theme-color"]');
+  if (themeMeta) {
+    themeMeta.setAttribute('content', isDark ? '#09090b' : '#f4f4f5');
   }
+
   try {
     localStorage.setItem(STORAGE_KEY, mode);
   } catch {
