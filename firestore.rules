@@ -1,0 +1,44 @@
+rules_version = '2';
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // Game Hub — Aktif oyun odaları
+    match /rooms/{roomCode} {
+      // Yalnızca Firebase Anonymous Auth ile oturum açmış istemciler okuyabilir
+      allow read: if request.auth != null;
+
+      // Yeni oda kurulumu: 4 karakterlik kod ve kurucu kendi UID'si olmalı
+      allow create: if request.auth != null
+        && roomCode.size() == 4
+        && request.resource.data.roomCode == roomCode
+        && request.resource.data.hostId == request.auth.uid
+        && request.resource.data.players is map
+        && request.resource.data.players.keys().hasOnly([request.auth.uid]);
+
+      // Oyun içi gerçek zamanlı güncellemeler (oda kodu ve oluşturulma zamanı değiştirilemez)
+      allow update: if request.auth != null
+        && request.resource.data.roomCode == resource.data.roomCode
+        && request.resource.data.createdAt == resource.data.createdAt;
+
+      // Oda silme: Yalnızca odadaki aktif üye/seyirci veya 24 saatten eski süresi dolmuş oda
+      allow delete: if request.auth != null
+        && (
+          (resource.data.players is map && request.auth.uid in resource.data.players)
+          || (resource.data.spectators is map && request.auth.uid in resource.data.spectators)
+          || (resource.data.createdAt is int && resource.data.createdAt < request.time.toMillis() - 86400000)
+        );
+    }
+
+    // Oyun Atölyesi — Oyuncu fikir önerileri (yazmaya açık, dışarıdan okuma/silme kapalı)
+    match /game_ideas/{ideaId} {
+      allow create: if request.auth != null
+        && request.resource.data.senderUid == request.auth.uid;
+      allow read, update, delete: if false;
+    }
+
+    // Diğer tüm koleksiyonlar varsayılan olarak kapalı
+    match /{document=**} {
+      allow read, write: if false;
+    }
+  }
+}

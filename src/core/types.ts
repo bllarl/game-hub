@@ -123,13 +123,6 @@ export interface Room {
   gameState: Record<string, unknown>;
 }
 
-export interface GameViewProps {
-  room: Room;
-  uid: string;
-  isHost: boolean;
-  updateGameState: (patch: Record<string, unknown>) => Promise<void>;
-}
-
 export interface GamePlugin {
   id: string;
   name: string;

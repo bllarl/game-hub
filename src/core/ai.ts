@@ -1,3 +1,5 @@
+import { getApiAuthHeaders } from './firebase';
+
 export interface GenerateOptions {
   temperature?: number;
   reasoningEffort?: 'low' | 'medium' | 'high';
@@ -24,9 +26,10 @@ export async function generateGameContent<T>(
   }
 
   try {
+    const headers = await getApiAuthHeaders();
     const res = await fetch('/api/generate', {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
+      headers,
       body: JSON.stringify({
         systemPrompt,
         userPrompt,

@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
 import { AnimatedScoreBadge, GamePodium, SmartAILoading } from '../../core/components/GameUI';
+import { getApiAuthHeaders } from '../../core/firebase';
 import { normalizeRefereePersona } from '../../core/referee';
 import { getMuted, setMuted, sound } from '../../core/sound';
 import type { GameComponentProps, Player } from '../../core/types';
@@ -710,9 +711,10 @@ export function IsimSehir({
 
     if (toVerify.length > 0) {
       try {
+        const headers = await getApiAuthHeaders();
         const res = await fetch('/api/evaluate-isim-sehir', {
           method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
+          headers,
           body: JSON.stringify({
             letter,
             entries: toVerify,

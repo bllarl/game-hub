@@ -1,4 +1,5 @@
 import { sortMarathonTotals } from './marathon';
+import { getApiAuthHeaders } from './firebase';
 import type {
   GamePlugin,
   MarathonState,
@@ -482,9 +483,10 @@ export async function fetchMatchSummary(
   const timeoutId = setTimeout(() => controller.abort(), 11000);
 
   try {
+    const headers = await getApiAuthHeaders();
     const res = await fetch('/api/match-summary', {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
+      headers,
       body: JSON.stringify(facts),
       signal: controller.signal,
     });

@@ -8,6 +8,21 @@ export interface ReleaseNote {
 
 export const RELEASES: ReleaseNote[] = [
 {
+    version: '2.1.0',
+    date: '05.12.2026',
+    title: 'Güvenlik Kalkanı, TURN Ses Altyapısı, PWA İkonları & Optimizasyon',
+    highlights: [
+      'Tüm arka uç istekleri artık kaynak kontrolü, hız sınırı ve oturum doğrulamasıyla korunuyor.',
+      '4.5G/5G mobil veri sesli sohbeti için Cloudflare Realtime TURN desteği (/api/turn-credentials) eklendi; tanımlı değilse ücretsiz STUN sunucularına kesintisiz geçiş yapılır.',
+      'iOS ve Android "Ana Ekrana Ekle" deneyimi için 180×180, 192×192 ve 512×512 PNG + maskable uygulama ikonları üretildi.',
+      'Odalarda maksimum 12 aktif oyuncu koruması devreye alındı; 13. ve sonraki katılımcılar otomatik seyirci olarak alınır ve yer açılınca sırayla oyuna katılır.',
+    ],
+    fixes: [
+      'Soru geçmişi tek anahtarlı hafif önbelleğe alındı; tekrar soruları engellerken soru hazırlama hızı artırıldı.',
+      'Uygulama geneli hata kalkanı eklendi ve kullanılmayan eski şablon dosyaları temizlendi.',
+    ],
+},
+{
     version: '2.0.1',
     date: '05.12.2026',
     title: 'Tema, 3+ Kişi Ses Odası, Hız & Genel Kararlılık',
@@ -115,16 +130,6 @@ export const RELEASES: ReleaseNote[] = [
     fixes: [
       'İsim Şehir AI hakeminin büyük/küçük harf duyarlılığı ve Ünlü kategorisi tanıma hassasiyeti düzeltildi.',
       'Farklı mobil tarayıcılarda bildirim izni isteme ve durum gösterimi kararlı hale getirildi.',
-    ],
-},
-{
-    version: '1.8.2',
-    date: '02.12.2026',
-    title: 'İsim Şehir İtiraz Oylaması & Blöf Cevap Rozetleri',
-    highlights: [
-      'İsim Şehir tur sonuçlarına AI hakem kararlarına karşı çoğunluk oylamasıyla sonuç ve puan değiştiren canlı "İtiraz" sistemi eklendi.',
-      'İsim Şehir yapay zeka hakeminin büyük/küçük harf duyarsızlığı ve Ünlü kategorisi tanıma hassasiyeti iyileştirildi.',
-      'Gerçek mi, Blöf mü? oyununda her tur sonunda oyuncuların Gerçek veya Blöf seçimi rozetlerle görünür hale getirildi.',
     ],
 },
 {

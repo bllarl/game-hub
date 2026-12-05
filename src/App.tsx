@@ -20,7 +20,7 @@ import {
   type MatchSummaryContextValue,
 } from './core/matchSummaryContext';
 import { RefereePersonaSelector } from './core/components/RefereePersonaSelector';
-import { getRoomCodeFromUrl, useRoom } from './core/useRoom';
+import { getRoomCodeFromUrl, MAX_ROOM_PLAYERS, useRoom } from './core/useRoom';
 import { GAME_REGISTRY, getGameById } from './games/registry';
 import { useAppUpdate } from './core/useAppUpdate';
 import { WhatsNewModal } from './core/components/WhatsNewModal';
@@ -1509,7 +1509,9 @@ export default function App() {
         {isSpectator && (
           <div className="p-3.5 rounded-2xl bg-sky-100/90 dark:bg-sky-500/15 backdrop-blur-md border border-sky-300 dark:border-sky-400/40 text-sky-900 dark:text-sky-200 text-xs sm:text-sm font-bold flex items-center justify-between gap-2 animate-pop-in">
             <span>
-              {isMarathonActive
+              {players.length >= MAX_ROOM_PLAYERS
+                ? `🍿 Oda şu an dolu (${MAX_ROOM_PLAYERS}/${MAX_ROOM_PLAYERS}) — Seyirci Modundasın; yer açılınca otomatik katılacaksın! Sol alttan tepki gönderebilirsin.`
+                : isMarathonActive
                 ? '🍿 Seyirci Modundasın — Bu maraton oyunu bitince ara tabloda otomatik oyuncu olarak katılacaksın! Sol alttan tepki gönderebilirsin.'
                 : '🍿 Seyirci Modundasın — Bu oyun bitip lobiye dönüldüğünde otomatik katılacaksın! Sol alttan tepki gönderebilirsin.'}
             </span>
@@ -1742,11 +1744,18 @@ export default function App() {
           /* --- 3. EKRAN: LOBİ & OYUN VİTRİNİ --- */
           <main className="space-y-5 animate-fade-in-up">
             <section className="game-surface border border-zinc-200/90 dark:border-zinc-800/90 rounded-3xl p-5 sm:p-6 space-y-3.5">
-              <div className="flex items-center justify-between">
-                <h2 className="text-xs font-bold text-zinc-600 dark:text-zinc-400 uppercase tracking-wider">
-                  Odadaki Oyuncular ({players.length})
-                </h2>
-                <span className="inline-flex items-center gap-1.5 text-xs text-emerald-600 dark:text-emerald-400 font-semibold">
+              <div className="flex items-center justify-between gap-2">
+                <div className="flex items-center gap-2">
+                  <h2 className="text-xs font-bold text-zinc-600 dark:text-zinc-400 uppercase tracking-wider">
+                    Odadaki Oyuncular ({players.length}/{MAX_ROOM_PLAYERS})
+                  </h2>
+                  {players.length >= MAX_ROOM_PLAYERS && (
+                    <span className="text-[10px] font-extrabold px-2 py-0.5 rounded-full bg-amber-100 dark:bg-amber-500/20 text-amber-800 dark:text-amber-300 border border-amber-300 dark:border-amber-500/40">
+                      Oda dolu ({MAX_ROOM_PLAYERS}/{MAX_ROOM_PLAYERS})
+                    </span>
+                  )}
+                </div>
+                <span className="inline-flex items-center gap-1.5 text-xs text-emerald-600 dark:text-emerald-400 font-semibold shrink-0">
                   <span className="w-2 h-2 rounded-full bg-emerald-500 animate-pulse" />
                   Canlı Bağlı
                 </span>

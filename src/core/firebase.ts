@@ -29,3 +29,15 @@ export async function ensureAuth(): Promise<User> {
   }
   return pendingAuthPromise;
 }
+
+export async function getApiAuthHeaders(
+  extra: Record<string, string> = {}
+): Promise<Record<string, string>> {
+  const user = await ensureAuth();
+  const idToken = await user.getIdToken();
+  return {
+    'Content-Type': 'application/json',
+    Authorization: `Bearer ${idToken}`,
+    ...extra,
+  };
+}

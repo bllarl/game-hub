@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
 import { addDoc, collection } from 'firebase/firestore';
-import { db } from '../firebase';
+import { db, getApiAuthHeaders } from '../firebase';
 import { sound } from '../sound';
 
 interface ChatMessage {
@@ -107,9 +107,10 @@ export function GameIdeaModal({
     setErrorMsg(null);
 
     try {
+      const headers = await getApiAuthHeaders();
       const res = await fetch('/api/brainstorm-game', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers,
         body: JSON.stringify({
           messages: nextMessages,
           forceSummary,
@@ -239,9 +240,10 @@ export function GameIdeaModal({
       // 2. Resend üzerinden geliştiriciye mail gönder
       let emailSent = false;
       try {
+        const headers = await getApiAuthHeaders();
         const res = await fetch('/api/submit-game-idea', {
           method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
+          headers,
           body: JSON.stringify({
             senderName,
             senderUid,

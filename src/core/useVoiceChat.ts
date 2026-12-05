@@ -1,18 +1,45 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { deleteField, doc, updateDoc } from 'firebase/firestore';
 import { syncedNow } from './clock';
-import { db } from './firebase';
+import { db, getApiAuthHeaders } from './firebase';
 import type { Room, VoicePeerState, VoiceSignalPayload } from './types';
 
-const RTC_CONFIG: RTCConfiguration = {
+const DEFAULT_RTC_CONFIG: RTCConfiguration = {
   iceServers: [
+    { urls: 'stun:stun.cloudflare.com:3478' },
     { urls: 'stun:stun.l.google.com:19302' },
     { urls: 'stun:stun1.l.google.com:19302' },
     { urls: 'stun:stun2.l.google.com:19302' },
-    { urls: 'stun:stun3.l.google.com:19302' },
   ],
   iceCandidatePoolSize: 6,
 };
+
+async function fetchRtcConfig(): Promise<RTCConfiguration> {
+  const controller = new AbortController();
+  const timer = window.setTimeout(() => controller.abort(), 3500);
+  try {
+    const headers = await getApiAuthHeaders();
+    const res = await fetch('/api/turn-credentials', {
+      method: 'POST',
+      headers,
+      body: '{}',
+      signal: controller.signal,
+    });
+    if (!res.ok) return DEFAULT_RTC_CONFIG;
+    const data = (await res.json()) as { iceServers?: RTCIceServer[] };
+    if (Array.isArray(data.iceServers) && data.iceServers.length > 0) {
+      return {
+        iceServers: data.iceServers,
+        iceCandidatePoolSize: 6,
+      };
+    }
+    return DEFAULT_RTC_CONFIG;
+  } catch {
+    return DEFAULT_RTC_CONFIG;
+  } finally {
+    window.clearTimeout(timer);
+  }
+}
 
 const MAX_AUTO_RETRIES = 2;
 const DISCONNECTED_GRACE_MS = 5500;
@@ -74,6 +101,7 @@ export function useVoiceChat(room: Room | null, uid: string | null) {
   const wakeLockRef = useRef<ScreenWakeLockSentinel | null>(null);
   const roomCodeRef = useRef<string | null>(null);
   const myJoinedAtRef = useRef<number>(0);
+  const rtcConfigRef = useRef<RTCConfiguration>(DEFAULT_RTC_CONFIG);
 
   const ensureAudioContext = useCallback((): AudioContext | null => {
     try {
@@ -327,15 +355,19 @@ export function useVoiceChat(room: Room | null, uid: string | null) {
     ensureAudioContext();
 
     try {
-      const stream = await navigator.mediaDevices.getUserMedia({
-        audio: {
-          echoCancellation: true,
-          noiseSuppression: true,
-          autoGainControl: true,
-        },
-        video: false,
-      });
+      const [stream, resolvedRtcConfig] = await Promise.all([
+        navigator.mediaDevices.getUserMedia({
+          audio: {
+            echoCancellation: true,
+            noiseSuppression: true,
+            autoGainControl: true,
+          },
+          video: false,
+        }),
+        fetchRtcConfig(),
+      ]);
 
+      rtcConfigRef.current = resolvedRtcConfig;
       const joinedAt = Date.now();
       localStreamRef.current = stream;
       isMutedRef.current = false;
@@ -578,7 +610,7 @@ export function useVoiceChat(room: Room | null, uid: string | null) {
     ): PeerSession => {
       closeSinglePeer(remoteUid);
 
-      const pc = new RTCPeerConnection(RTC_CONFIG);
+      const pc = new RTCPeerConnection(rtcConfigRef.current);
       const audioEl = document.createElement('audio');
       audioEl.autoplay = true;
       audioEl.muted = false;

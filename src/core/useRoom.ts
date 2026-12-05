@@ -49,6 +49,30 @@ const CODE_CHARS = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
 const ROOM_TTL_MS = 24 * 60 * 60 * 1000; // 1 gün
 const HEARTBEAT_INTERVAL_MS = 7000; // 7 saniyede bir canlılık sinyali
 const HOST_TIMEOUT_MS = 18000; // 18 saniye sinyal yoksa otomatik host devri
+export const MAX_ROOM_PLAYERS = 12;
+
+function buildSpectatorPromotionUpdates(
+  playersMap: Record<string, Player> | undefined,
+  spectatorsMap: Record<string, Player> | undefined,
+  now: number,
+  excludePlayerUid?: string
+): Record<string, unknown> {
+  const specs = Object.values(spectatorsMap || {}).sort(
+    (a, b) => (a.joinedAt || 0) - (b.joinedAt || 0)
+  );
+  if (specs.length === 0) return {};
+
+  const activeCount = Object.keys(playersMap || {}).filter((id) => id !== excludePlayerUid).length;
+  const availableSlots = Math.max(0, MAX_ROOM_PLAYERS - activeCount);
+  if (availableSlots === 0) return {};
+
+  const updates: Record<string, unknown> = {};
+  specs.slice(0, availableSlots).forEach((spec) => {
+    updates[`players.${spec.uid}`] = { ...spec, lastSeen: now };
+    updates[`spectators.${spec.uid}`] = deleteField();
+  });
+  return updates;
+}
 
 function buildRoomHygieneCleanup(room: Room): Record<string, unknown> {
   const activeMemberIds = new Set<string>([
@@ -584,7 +608,9 @@ export function useRoom() {
           lastSeen: now,
         };
 
-        const joinAsSpectator = data.status === 'PLAYING' && !existingPlayer;
+        const activePlayerCount = Object.keys(data.players || {}).length;
+        const isRoomFull = activePlayerCount >= MAX_ROOM_PLAYERS && !existingPlayer;
+        const joinAsSpectator = (data.status === 'PLAYING' || isRoomFull) && !existingPlayer;
         const targetBucket = joinAsSpectator ? 'spectators' : 'players';
 
         const updates: Record<string, unknown> = {
@@ -682,6 +708,12 @@ export function useRoom() {
         if (remainingPlayerIds.length > 0) {
           const nextHost = pickNextHostCandidate(room.players || {}, uid, now);
           updates.hostId = nextHost ? nextHost.uid : remainingPlayerIds[0];
+          if (room.status === 'LOBBY' && remainingSpectatorIds.length > 0) {
+            Object.assign(
+              updates,
+              buildSpectatorPromotionUpdates(room.players, room.spectators, now, uid)
+            );
+          }
         } else if (remainingSpectatorIds.length > 0) {
           const promotedId = remainingSpectatorIds[0];
           updates[`players.${promotedId}`] = {
@@ -694,6 +726,11 @@ export function useRoom() {
           updates.gameState = {};
           updates.marathon = deleteField();
         }
+      } else if (room.status === 'LOBBY' && remainingSpectatorIds.length > 0) {
+        Object.assign(
+          updates,
+          buildSpectatorPromotionUpdates(room.players, room.spectators, syncedNow(), uid)
+        );
       }
 
       await updateDoc(roomDocRef, updates);
@@ -720,6 +757,12 @@ export function useRoom() {
 
     if (room.players?.[targetUid]) {
       updates[`players.${targetUid}`] = deleteField();
+      if (room.status === 'LOBBY') {
+        Object.assign(
+          updates,
+          buildSpectatorPromotionUpdates(room.players, room.spectators, syncedNow(), targetUid)
+        );
+      }
     }
     if (room.spectators?.[targetUid]) {
       updates[`spectators.${targetUid}`] = deleteField();
@@ -793,16 +836,8 @@ export function useRoom() {
       gameState: {},
       expiresAt: nextRoomExpiryDate(),
       ...buildRoomHygieneCleanup(room),
+      ...buildSpectatorPromotionUpdates(room.players, room.spectators, syncedNow()),
     };
-
-    const specs = Object.values(room.spectators || {});
-    if (specs.length > 0) {
-      const synced = syncedNow();
-      specs.forEach((spec) => {
-        updates[`players.${spec.uid}`] = { ...spec, lastSeen: synced };
-      });
-      updates.spectators = {};
-    }
 
     await updateDoc(roomDocRef, updates);
   }
@@ -838,14 +873,10 @@ export function useRoom() {
       payload.gameState = {};
       payload.marathon = deleteField();
       Object.assign(payload, buildRoomHygieneCleanup(room));
-      const specs = Object.values(room.spectators || {});
-      if (specs.length > 0) {
-        const synced = syncedNow();
-        specs.forEach((spec) => {
-          payload[`players.${spec.uid}`] = { ...spec, lastSeen: synced };
-        });
-        payload.spectators = {};
-      }
+      Object.assign(
+        payload,
+        buildSpectatorPromotionUpdates(room.players, room.spectators, syncedNow())
+      );
     }
 
     await updateDoc(roomDocRef, payload);
@@ -855,8 +886,10 @@ export function useRoom() {
   async function openMarathonSetup(length: MarathonLength = 3) {
     if (!room || !uid || room.hostId !== uid) return;
     const roomDocRef = doc(db, 'rooms', room.roomCode);
-    const totalPlayerCount =
-      Object.keys(room.players || {}).length + Object.keys(room.spectators || {}).length;
+    const totalPlayerCount = Math.min(
+      MAX_ROOM_PLAYERS,
+      Object.keys(room.players || {}).length + Object.keys(room.spectators || {}).length
+    );
     const queue = pickRandomMarathonQueue(length, totalPlayerCount);
 
     const draft: MarathonState = {
@@ -878,16 +911,8 @@ export function useRoom() {
       gameState: {},
       marathon: draft,
       expiresAt: nextRoomExpiryDate(),
+      ...buildSpectatorPromotionUpdates(room.players, room.spectators, syncedNow()),
     };
-
-    const specs = Object.values(room.spectators || {});
-    if (specs.length > 0) {
-      const synced = syncedNow();
-      specs.forEach((spec) => {
-        payload[`players.${spec.uid}`] = { ...spec, lastSeen: synced };
-      });
-      payload.spectators = {};
-    }
 
     await updateDoc(roomDocRef, payload);
   }
@@ -943,16 +968,8 @@ export function useRoom() {
       gameState: {},
       marathon: nextMarathon,
       expiresAt: nextRoomExpiryDate(),
+      ...buildSpectatorPromotionUpdates(room.players, room.spectators, syncedNow()),
     };
-
-    const specs = Object.values(room.spectators || {});
-    if (specs.length > 0) {
-      const synced = syncedNow();
-      specs.forEach((spec) => {
-        updates[`players.${spec.uid}`] = { ...spec, lastSeen: synced };
-      });
-      updates.spectators = {};
-    }
 
     await updateDoc(roomDocRef, updates);
   }
@@ -1010,14 +1027,11 @@ export function useRoom() {
         expiresAt: nextRoomExpiryDate(),
       };
 
-      // Bekleyen seyircileri bir sonraki oyun / podyum için aktif oyunculara terfi ettir
-      const specs = Object.values(latest.spectators || {});
-      if (specs.length > 0) {
-        specs.forEach((spec) => {
-          updates[`players.${spec.uid}`] = { ...spec, lastSeen: syncedNow() };
-        });
-        updates.spectators = {};
-      }
+      // Bekleyen seyircileri yer varsa (maks. 12) bir sonraki oyun / podyum için aktif oyunculara terfi ettir
+      Object.assign(
+        updates,
+        buildSpectatorPromotionUpdates(latest.players, latest.spectators, syncedNow())
+      );
 
       if (isFinalLeg) {
         const champions = getMarathonChampions(nextTotals);
@@ -1083,13 +1097,10 @@ export function useRoom() {
         expiresAt: nextRoomExpiryDate(),
       };
 
-      const specs = Object.values(latest.spectators || {});
-      if (specs.length > 0) {
-        specs.forEach((spec) => {
-          updates[`players.${spec.uid}`] = { ...spec, lastSeen: syncedNow() };
-        });
-        updates.spectators = {};
-      }
+      Object.assign(
+        updates,
+        buildSpectatorPromotionUpdates(latest.players, latest.spectators, syncedNow())
+      );
 
       if (nextIndex >= (m.queue || []).length) {
         const champions = getMarathonChampions(m.totals || {});
@@ -1172,13 +1183,10 @@ export function useRoom() {
         expiresAt: nextRoomExpiryDate(),
       };
 
-      const specs = Object.values(latest.spectators || {});
-      if (specs.length > 0) {
-        specs.forEach((spec) => {
-          updates[`players.${spec.uid}`] = { ...spec, lastSeen: syncedNow() };
-        });
-        updates.spectators = {};
-      }
+      Object.assign(
+        updates,
+        buildSpectatorPromotionUpdates(latest.players, latest.spectators, syncedNow())
+      );
 
       if (!hasAnyNext) {
         if (existingResults.length > 0) {
@@ -1243,13 +1251,10 @@ export function useRoom() {
         expiresAt: nextRoomExpiryDate(),
       };
 
-      const specs = Object.values(latest.spectators || {});
-      if (specs.length > 0) {
-        specs.forEach((spec) => {
-          updates[`players.${spec.uid}`] = { ...spec, lastSeen: syncedNow() };
-        });
-        updates.spectators = {};
-      }
+      Object.assign(
+        updates,
+        buildSpectatorPromotionUpdates(latest.players, latest.spectators, syncedNow())
+      );
 
       if (existingResults.length > 0) {
         const champions = getMarathonChampions(m.totals || {});
