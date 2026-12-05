@@ -8,6 +8,20 @@ export interface ReleaseNote {
 
 export const RELEASES: ReleaseNote[] = [
 {
+    version: '2.3.1',
+    date: '06.12.2026',
+    title: '🏁 Bayrak Bilmece Akış & Görsel Yükleme Düzeltmeleri',
+    highlights: [
+      'Bayrak Bilmece artık Konu Sende ile aynı rahat akışta çalışır: Süre dolana veya oda kurucusu cevabı açıklayana kadar seçtiğin şıkkı özgürce değiştirebilirsin.',
+      'Herkes seçimini yaptığında tur aniden kapanmaz; oda kurucusunun ekranında belirgin "✨ Cevabı Açıkla" butonu açılır ve sonraki bayrağa da kurucu kontrolüyle geçilir.',
+      'Maçtaki tüm bayraklar arka planda önceden önbelleğe yüklenir; görsel gelirken boş çerçeve yerine temaya uyumlu yükleme iskeleti görünür ve bağlantı koparsa otomatik SVG/yedek karta düşer.',
+    ],
+    fixes: [
+      'Bayrak Bilmece cevap zamanı (answeredAt) sunucu saatine senkronize edildi; şık değiştirildiğinde hız bonusu güncel seçime göre hatasız hesaplanır.',
+      'Otomatik tur geçişi yalnızca 20 saniyelik süre bittiğinde tetiklenecek şekilde düzenlendi.',
+    ],
+},
+{
     version: '2.3.0',
     date: '05.12.2026',
     title: 'Yeni Oyun: 🏁 Bayrak Bilmece & Mobil Kategori Düzeltmesi',

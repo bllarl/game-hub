@@ -5,6 +5,7 @@ const TIMESTAMP_KEYS = new Set([
   'roundEndsAt',
   'spinStartedAt',
   'submittedAt',
+  'answeredAt',
   'startedAt',
   'endsAt',
 ]);
