@@ -12,6 +12,7 @@ interface MatchPlayerFact {
   rank: number;
   trophies: number;
   winStreak: number;
+  isWinner?: boolean;
   extra?: string;
 }
 
@@ -21,6 +22,9 @@ interface MatchSummaryRequest {
   gameName?: string;
   persona?: RefereePersona;
   unitLabel?: string;
+  outcomeType?: 'ranked' | 'faction' | 'coop';
+  winnerUids?: string[];
+  outcomeLabel?: string;
   players?: MatchPlayerFact[];
   highlights?: string[];
 }
@@ -117,10 +121,19 @@ export const onRequestPost: PagesFunction<Env> = async (context) => {
         rank: Number.isFinite(Number(p.rank)) ? Number(p.rank) : 1,
         trophies: Number.isFinite(Number(p.trophies)) ? Number(p.trophies) : 0,
         winStreak: Number.isFinite(Number(p.winStreak)) ? Number(p.winStreak) : 0,
+        ...(typeof p.isWinner === 'boolean' ? { isWinner: p.isWinner } : {}),
         ...(typeof p.extra === 'string' && p.extra.trim()
           ? { extra: p.extra.trim().slice(0, 80) }
           : {}),
       }));
+    const outcomeType =
+      body.outcomeType === 'faction' || body.outcomeType === 'coop'
+        ? body.outcomeType
+        : 'ranked';
+    const outcomeLabel =
+      typeof body.outcomeLabel === 'string' && body.outcomeLabel.trim()
+        ? body.outcomeLabel.trim().slice(0, 120)
+        : '';
     const highlights = (Array.isArray(body.highlights) ? body.highlights : [])
       .filter((h): h is string => typeof h === 'string' && h.trim().length > 0)
       .slice(0, 8)
@@ -162,8 +175,16 @@ KESİN KURALLAR:
 5. String değerlerin içinde çift tırnak (") kullanma, gerekirse tek tırnak (') kullan.
 6. Yanıtın SADECE geçerli ve eksiksiz bir JSON objesi olsun.`;
 
+    const outcomeModeDesc =
+      outcomeType === 'coop'
+        ? 'İş Birliği (Co-op — ekipçe kazanılır veya kaybedilir)'
+        : outcomeType === 'faction'
+        ? 'Taraf Mücadelesi (Faction — kazanan taraf birden fazla oyuncudan oluşabilir)'
+        : 'Sıralamalı Rekabet (Ranked — puana göre 1., 2., 3. sıralanır)';
+
     const userPrompt = `Maç Türü: ${matchType === 'marathon' ? 'Parti Maratonu Finali' : 'Tekli Oyun'}
 Oyun: ${gameName}
+Sonuç Modeli: ${outcomeModeDesc}${outcomeLabel ? `\nSonuç Özeti: ${outcomeLabel}` : ''}
 Puan Birimi: ${unitLabel}
 Öne Çıkan Gerçekler:
 ${highlights.length > 0 ? highlights.map((h) => `- ${h}`).join('\n') : '- Standart maç tamamlandı.'}

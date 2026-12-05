@@ -1,7 +1,9 @@
 import { sortMarathonTotals } from './marathon';
 import { getApiAuthHeaders } from './firebase';
 import type {
+  GameOutcome,
   GamePlugin,
+  GameResultMode,
   MarathonState,
   MatchSummaryState,
   Player,
@@ -90,6 +92,7 @@ export interface MatchPlayerFact {
   rank: number;
   trophies: number;
   winStreak: number;
+  isWinner?: boolean;
   extra?: string;
 }
 
@@ -99,6 +102,9 @@ export interface MatchSummaryFacts {
   gameName: string;
   persona: RefereePersona;
   unitLabel: string;
+  outcomeType?: GameResultMode;
+  winnerUids?: string[];
+  outcomeLabel?: string;
   players: MatchPlayerFact[];
   highlights: string[];
 }
@@ -125,15 +131,61 @@ export function buildSingleGameMatchFacts(params: {
   persona: RefereePersona;
 }): MatchSummaryFacts {
   const { game, players, gameState, persona } = params;
-  const scoresMap = (gameState.scores as Record<string, number> | undefined) || {};
+  const rawOutcome = gameState.outcome as GameOutcome | undefined;
+  const outcomeType: GameResultMode =
+    rawOutcome?.outcomeType || game.resultMode || 'ranked';
+  const scoresMap =
+    rawOutcome?.scores ||
+    (gameState.scores as Record<string, number> | undefined) ||
+    {};
   const highlights: string[] = [];
 
-  const sortedPlayers = [...players].sort(
-    (a, b) => Number(scoresMap[b.uid] || 0) - Number(scoresMap[a.uid] || 0)
+  const isTeamOutcome = outcomeType === 'faction' || outcomeType === 'coop';
+  const explicitWinnerSet = new Set(
+    Array.isArray(rawOutcome?.winnerUids) ? rawOutcome.winnerUids : []
   );
-  const rankMap = assignCompetitionRanks(
-    sortedPlayers.map((p) => ({ uid: p.uid, score: Number(scoresMap[p.uid] || 0) }))
-  );
+
+  const sortedPlayers = [...players].sort((a, b) => {
+    if (isTeamOutcome) {
+      const aWin = explicitWinnerSet.has(a.uid) ? 1 : 0;
+      const bWin = explicitWinnerSet.has(b.uid) ? 1 : 0;
+      if (aWin !== bWin) return bWin - aWin;
+    }
+    return Number(scoresMap[b.uid] || 0) - Number(scoresMap[a.uid] || 0);
+  });
+
+  const rankMap = isTeamOutcome
+    ? new Map(
+        sortedPlayers.map((p) => [
+          p.uid,
+          explicitWinnerSet.has(p.uid) ? 1 : 2,
+        ])
+      )
+    : assignCompetitionRanks(
+        sortedPlayers.map((p) => ({ uid: p.uid, score: Number(scoresMap[p.uid] || 0) }))
+      );
+
+  const outcomeLabel =
+    typeof rawOutcome?.summaryLabel === 'string' && rawOutcome.summaryLabel.trim()
+      ? rawOutcome.summaryLabel.trim()
+      : undefined;
+  if (outcomeLabel) {
+    highlights.push(outcomeLabel);
+  }
+  if (outcomeType === 'coop') {
+    highlights.push(
+      explicitWinnerSet.size > 0
+        ? 'Ekip iş birliğiyle görevi başarıyla tamamladı!'
+        : 'Ekip bu sefer görevde başarısız oldu.'
+    );
+  } else if (outcomeType === 'faction' && explicitWinnerSet.size > 0) {
+    const winnerNames = sortedPlayers
+      .filter((p) => explicitWinnerSet.has(p.uid))
+      .map((p) => p.name);
+    if (winnerNames.length > 0) {
+      highlights.push(`Kazanan taraf: ${winnerNames.join(', ')}`);
+    }
+  }
 
   // Oyuna özgü doğrulanmış veriler (halüsinasyonu engellemek için sadece gerçek state alanları)
   const topic = typeof gameState.topic === 'string' ? gameState.topic.trim() : '';
@@ -188,8 +240,8 @@ export function buildSingleGameMatchFacts(params: {
     }
   }
 
-  // Skor farkı ve puan dağılımı özeti
-  if (sortedPlayers.length >= 2) {
+  // Skor farkı ve puan dağılımı özeti (yalnızca sıralamalı oyunlarda)
+  if (!isTeamOutcome && sortedPlayers.length >= 2) {
     const topScore = Number(scoresMap[sortedPlayers[0].uid] || 0);
     const secondScore = Number(scoresMap[sortedPlayers[1].uid] || 0);
     const lastScore = Number(
@@ -223,6 +275,14 @@ export function buildSingleGameMatchFacts(params: {
       extras.push(`bulduğu çift: ${pairsFound[p.uid]}`);
     }
 
+    if (isTeamOutcome) {
+      if (explicitWinnerSet.has(p.uid)) {
+        extras.push(outcomeType === 'coop' ? 'görevi başaran ekipte' : 'kazanan tarafta');
+      } else {
+        extras.push(outcomeType === 'coop' ? 'görevde takıldı' : 'kaybeden tarafta');
+      }
+    }
+
     const fact: MatchPlayerFact = {
       uid: p.uid,
       name: p.name,
@@ -230,6 +290,7 @@ export function buildSingleGameMatchFacts(params: {
       rank: rankMap.get(p.uid) || 1,
       trophies: Number(p.trophies || 0),
       winStreak: Number(p.winStreak || 0),
+      ...(isTeamOutcome ? { isWinner: explicitWinnerSet.has(p.uid) } : {}),
     };
     if (extras.length > 0) {
       fact.extra = extras.join(', ');
@@ -237,12 +298,26 @@ export function buildSingleGameMatchFacts(params: {
     return fact;
   });
 
+  const resolvedWinnerUids = isTeamOutcome
+    ? Array.from(explicitWinnerSet)
+    : (() => {
+        const topScore =
+          sortedPlayers.length > 0 ? Number(scoresMap[sortedPlayers[0].uid] || 0) : 0;
+        if (topScore <= 0) return [];
+        return sortedPlayers
+          .filter((p) => Number(scoresMap[p.uid] || 0) === topScore)
+          .map((p) => p.uid);
+      })();
+
   return {
     matchType: 'single',
     gameId: game.id,
     gameName: game.name,
     persona,
     unitLabel: 'puan',
+    outcomeType,
+    winnerUids: resolvedWinnerUids,
+    ...(outcomeLabel ? { outcomeLabel } : {}),
     players: playerFacts,
     highlights: highlights.slice(0, 6),
   };
@@ -314,10 +389,40 @@ export function buildFallbackMatchSummary(
   const second = players[1];
   const last = players[players.length - 1];
   const gap = top && second ? top.score - second.score : 0;
+  const outcomeType = facts.outcomeType || 'ranked';
+  const winnerSet = new Set(facts.winnerUids || []);
+  const winners = players.filter((p) => winnerSet.has(p.uid));
 
   let commentary: string;
   if (!top) {
-    commentary = 'Oyun sona erdi ve skorlar masaya döküldü. Bir sonraki turda rekabet daha da kızışacak!';
+    commentary = 'Oyun sona erdi ve sonuçlar masaya döküldü. Bir sonraki turda heyecan daha da artacak!';
+  } else if (outcomeType === 'coop') {
+    const teamWon = winners.length > 0;
+    const labelPrefix = facts.outcomeLabel ? `${facts.outcomeLabel} ` : '';
+    if (facts.persona === 'savage') {
+      commentary = teamWon
+        ? `${labelPrefix}Mucize eseri kimse panikleyip düğmeye yanlış basmadı ve ekip görevi sağ salim bitirdi. Bu uyumun bir sonraki turda da sürmesini bekliyorum.`
+        : `${labelPrefix}Ekip çalışması diye çıktığınız yolda masayı hep birlikte havaya uçurdunuz. Bir sonraki denemede birbirinizi biraz daha iyi dinleseniz fena olmaz.`;
+    } else if (facts.persona === 'absurd') {
+      commentary = teamWon
+        ? `${labelPrefix}Ekip tek bir beyin hücresini kusursuz paylaşarak galaksiyi kurtardı! Paralel evren komitesi bu uyuma ayakta alkış gönderiyor.`
+        : `${labelPrefix}Görev biraz ters gitti ama uzay-zaman sürekliliğinde şahane bir havai fişek gösterisi izledik. Bir sonraki denemede kabloları tersten bağlayalım!`;
+    } else {
+      commentary = teamWon
+        ? `${labelPrefix}Harika bir takım uyumuyla herkes omuz omuza verip görevi tamamladı! Ekip ruhu bu masada gerçekten işe yarıyor.`
+        : `${labelPrefix}Bu turda görev kıl payı kaçtı ama ekipçe iyi direndiniz. Hemen bir rövanşla hesabı kapatma zamanı!`;
+    }
+  } else if (outcomeType === 'faction') {
+    const winnerNames =
+      winners.length > 0 ? winners.map((w) => w.name).join(', ') : top.name;
+    const labelPrefix = facts.outcomeLabel ? `${facts.outcomeLabel} ` : '';
+    if (facts.persona === 'savage') {
+      commentary = `${labelPrefix}${winnerNames} tarafı masayı avucunun içinde oynatıp galibiyeti söke söke aldı. Karşı taraf ise son ana kadar ne olduğunu anlamadan izlemekle yetindi.`;
+    } else if (facts.persona === 'absurd') {
+      commentary = `${labelPrefix}${winnerNames} ekibi üç boyutlu satranç oynayıp masadaki tüm şüpheleri buharlaştırdı. Kaybeden cephe hâlâ güvenlik kameralarını geri sarıyor!`;
+    } else {
+      commentary = `${labelPrefix}${winnerNames} ekibi harika bir stratejiyle maçın kazanan tarafı oldu! Masada gerilim ve kahkaha bir an bile düşmedi.`;
+    }
   } else if (facts.persona === 'savage') {
     if (top.score === 0) {
       commentary = `${facts.gameName} bitti ama kimse tek bir puan bile toplayamadı; açıkçası masa komple ısınma turunda kalmış. Bir sonraki elde biraz olsun uyanmanızı bekliyorum.`;
@@ -373,6 +478,42 @@ export function buildFallbackMatchSummary(
   };
 
   const titles: PlayerMiniTitle[] = players.map((p, idx) => {
+    if (outcomeType === 'coop' || outcomeType === 'faction') {
+      const won = winnerSet.has(p.uid);
+      if (won) {
+        const winPool =
+          outcomeType === 'coop'
+            ? [
+                { emoji: '🤝', title: 'Görev Kahramanı', reason: 'Ekip uyumunu son saniyeye kadar taşıdı.' },
+                { emoji: '⚡', title: 'Soğukkanlı Uzman', reason: 'Kritik anda doğru hamleyi yapıp ekibi kurtardı.' },
+                { emoji: '🛡️', title: 'Takım Direği', reason: 'Baskı altında bile paniği masadan uzak tuttu.' },
+                { emoji: '🌟', title: 'Uyum Ustası', reason: 'Ekiple aynı frekansta buluşup görevi bitirdi.' },
+              ]
+            : [
+                { emoji: '👑', title: 'Zaferin Mimarı', reason: 'Kazanan tarafta soğukkanlı oyunuyla fark yarattı.' },
+                { emoji: '🎭', title: 'Ters Köşe Ustası', reason: 'Rakipleri yanlış izlere sürüp galibiyeti getirdi.' },
+                { emoji: '🔍', title: 'Keskin Göz', reason: 'Doğru anda doğru hamleyle tarafını öne taşıdı.' },
+                { emoji: '🏆', title: 'Masa Stratejisti', reason: 'Ekibiyle uyumlu oynayıp zafere ulaştı.' },
+              ];
+        const picked = winPool[idx % winPool.length];
+        return { uid: p.uid, ...picked };
+      }
+      const losePool =
+        outcomeType === 'coop'
+          ? [
+              { emoji: '💥', title: 'Kablo Karıştıran', reason: 'Bir sonraki denemede kesin daha sağlam dönecek.' },
+              { emoji: '😅', title: 'Son Saniye Paniği', reason: 'Az kalsın oluyordu, rövanşta telafi garantili.' },
+              { emoji: '🔧', title: 'Acil Yedek Plan', reason: 'Ekibi kurtarmak için elinden geleni yaptı.' },
+            ]
+          : [
+              { emoji: '🕵️', title: 'Şüphe Mıknatısı', reason: 'Bütün gözler üzerindeydi ama yine de iyi direndi.' },
+              { emoji: '🔥', title: 'Rövanş Bekleyen', reason: 'Bir sonraki elde masayı tersine çevirmeye hazır.' },
+              { emoji: '🎲', title: 'Cesur Riskçi', reason: 'Büyük oynadı ama bu tur şans karşı taraftaydı.' },
+            ];
+      const picked = losePool[idx % losePool.length];
+      return { uid: p.uid, ...picked };
+    }
+
     const isTop = p.rank === 1 && p.score > 0;
     const isRunnerUp = idx === 1 && players.length > 2 && p.score > 0;
     const isLast = idx === players.length - 1 && players.length > 1;

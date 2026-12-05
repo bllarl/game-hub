@@ -1,6 +1,17 @@
 import type { ComponentType } from 'react';
 
 export type RoomStatus = 'LOBBY' | 'PLAYING' | 'SCORING' | 'FINISHED';
+export type PlayerPresenceStatus = 'ready' | 'tea' | 'phone';
+export type GameCategory = 'party' | 'deduction' | 'duel' | 'coop';
+export type GamePace = 'quick' | 'scenario';
+export type GameResultMode = 'ranked' | 'faction' | 'coop';
+
+export interface GameOutcome {
+  outcomeType: GameResultMode;
+  winnerUids: string[];
+  scores?: Record<string, number>;
+  summaryLabel?: string;
+}
 
 export interface Player {
   uid: string;
@@ -10,6 +21,7 @@ export interface Player {
   trophies?: number;
   winStreak?: number;
   isReady: boolean;
+  presenceStatus?: PlayerPresenceStatus;
   joinedAt?: number;
   lastSeen?: number;
 }
@@ -128,6 +140,10 @@ export interface GamePlugin {
   name: string;
   description: string;
   howToPlay?: string[];
+  category: GameCategory;
+  pace?: GamePace;
+  marathonEligible?: boolean;
+  resultMode?: GameResultMode;
   minPlayers: number;
   maxPlayers: number;
   component: ComponentType<GameComponentProps>;
@@ -140,4 +156,8 @@ export interface GameComponentProps {
   updateGameState: (newState: Record<string, unknown>) => Promise<void>;
   patchGameState: (path: string, value: unknown) => Promise<void>;
   updateRoomStatus: (status: RoomStatus) => Promise<void>;
+  writePlayerSecrets?: (
+    secretsByUid: Record<string, Record<string, unknown>>
+  ) => Promise<void>;
+  clearPlayerSecrets?: (targetUids?: string[]) => Promise<void>;
 }

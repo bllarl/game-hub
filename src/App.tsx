@@ -3,9 +3,12 @@ import { syncedNow } from './core/clock';
 import { sound } from './core/sound';
 import { applyTheme, getInitialTheme, type ThemeMode } from './core/theme';
 import type {
+  GameCategory,
+  GameOutcome,
   GamePlugin,
   MatchSummaryState,
   Player,
+  PlayerPresenceStatus,
   ReactionEvent,
   RoomStatus,
 } from './core/types';
@@ -21,7 +24,7 @@ import {
 } from './core/matchSummaryContext';
 import { RefereePersonaSelector } from './core/components/RefereePersonaSelector';
 import { getRoomCodeFromUrl, MAX_ROOM_PLAYERS, useRoom } from './core/useRoom';
-import { GAME_REGISTRY, getGameById } from './games/registry';
+import { GAME_CATEGORIES, GAME_REGISTRY, getGameById } from './games/registry';
 import { useAppUpdate } from './core/useAppUpdate';
 import { WhatsNewModal } from './core/components/WhatsNewModal';
 import { useVoiceChat } from './core/useVoiceChat';
@@ -49,6 +52,58 @@ const CONFETTI_COLORS = [
 const STORAGE_NAME_KEY = 'gamehub_player_name';
 const STORAGE_AVATAR_KEY = 'gamehub_player_avatar';
 const PLAYER_STALE_MS = 16000;
+
+interface PresenceMeta {
+  id: PlayerPresenceStatus;
+  icon: string;
+  label: string;
+  badgeClass: string;
+  activeBtnClass: string;
+}
+
+const PRESENCE_OPTIONS: PresenceMeta[] = [
+  {
+    id: 'ready',
+    icon: '⚡',
+    label: 'Hazır',
+    badgeClass:
+      'bg-emerald-100 dark:bg-emerald-500/20 text-emerald-800 dark:text-emerald-200 border-emerald-300 dark:border-emerald-500/40',
+    activeBtnClass:
+      'bg-emerald-500 text-zinc-950 border-emerald-500 shadow-sm',
+  },
+  {
+    id: 'tea',
+    icon: '☕',
+    label: 'Çayda',
+    badgeClass:
+      'bg-amber-100 dark:bg-amber-500/20 text-amber-900 dark:text-amber-200 border-amber-300 dark:border-amber-500/45',
+    activeBtnClass:
+      'bg-amber-500 text-zinc-950 border-amber-500 shadow-sm',
+  },
+  {
+    id: 'phone',
+    icon: '📞',
+    label: 'Telefonda',
+    badgeClass:
+      'bg-sky-100 dark:bg-sky-500/20 text-sky-800 dark:text-sky-200 border-sky-300 dark:border-sky-500/45',
+    activeBtnClass:
+      'bg-sky-500 text-zinc-950 border-sky-500 shadow-sm',
+  },
+];
+
+function getPresenceMeta(status?: PlayerPresenceStatus): PresenceMeta {
+  return (
+    PRESENCE_OPTIONS.find((item) => item.id === status) || PRESENCE_OPTIONS[0]
+  );
+}
+
+function getDisplayGameTitle(name: string): string {
+  const parts = name.trim().split(/\s+/);
+  if (parts.length > 1 && parts[0].length <= 4 && /[^\wçğıöşüÇĞİÖŞÜ]/.test(parts[0])) {
+    return parts.slice(1).join(' ');
+  }
+  return name.trim();
+}
 
 function getPlayerPrestige(player: Player): {
   tier: 'champion' | 'streak' | 'none';
@@ -517,6 +572,9 @@ export default function App() {
     leaveRoom,
     kickPlayer,
     sendReaction,
+    setPresenceStatus,
+    writePlayerSecrets,
+    clearPlayerSecrets,
     awardGameTrophies,
     startGame,
     updateGameState,
@@ -588,6 +646,8 @@ export default function App() {
   const [showConfetti, setShowConfetti] = useState(false);
   const [lobbyNowMs, setLobbyNowMs] = useState(() => syncedNow());
   const [marathonRetryTick, setMarathonRetryTick] = useState(0);
+  const [selectedCategory, setSelectedCategory] = useState<'all' | GameCategory>('all');
+  const [groupFitOnly, setGroupFitOnly] = useState(false);
 
   const seenReactionIdsRef = useRef<Set<string>>(new Set());
   const reactionInitializedRef = useRef<boolean>(false);
@@ -702,6 +762,7 @@ export default function App() {
     briefingPassed?: boolean;
     readyPlayers?: Record<string, boolean>;
     scores?: Record<string, number>;
+    outcome?: GameOutcome;
     tiedPlayerIds?: string[];
     trophyAwarded?: boolean;
     matchSummary?: MatchSummaryState;
@@ -750,7 +811,41 @@ export default function App() {
     }
   }, [isFinished, isMarathonActive, room?.roomCode]);
 
-  // Tekli oyun sonunda kupa + galibiyet serisi ödüllendirme (host devrine dayanıklı)
+  const resolvedSingleOutcome = useMemo<GameOutcome | null>(() => {
+    if (!room || !isFinished || isMarathonActive) return null;
+    if (
+      gs.outcome &&
+      (gs.outcome.outcomeType === 'ranked' ||
+        gs.outcome.outcomeType === 'faction' ||
+        gs.outcome.outcomeType === 'coop') &&
+      Array.isArray(gs.outcome.winnerUids)
+    ) {
+      return gs.outcome;
+    }
+    if (!gs.scores) return null;
+    const activeIds = Object.keys(room.players || {});
+    const scored = activeIds.map((id) => ({
+      id,
+      pts: Number(gs.scores?.[id] || 0),
+    }));
+    const maxPts = Math.max(0, ...scored.map((s) => s.pts));
+    const winnerUids =
+      maxPts > 0 ? scored.filter((s) => s.pts === maxPts).map((s) => s.id) : [];
+    return {
+      outcomeType: activeGame?.resultMode || 'ranked',
+      winnerUids,
+      scores: gs.scores,
+    };
+  }, [
+    room?.players,
+    isFinished,
+    isMarathonActive,
+    gs.outcome,
+    gs.scores,
+    activeGame?.resultMode,
+  ]);
+
+  // Tekli oyun sonunda kupa + galibiyet serisi ödüllendirme (host devrine ve faction/coop çoklu kazanana dayanıklı)
   useEffect(() => {
     if (
       !room ||
@@ -759,26 +854,30 @@ export default function App() {
       isMarathonActive ||
       room.hostId !== uid ||
       gs.trophyAwarded ||
-      !gs.scores
+      !resolvedSingleOutcome
     ) {
       return;
     }
 
-    const matchKey = `${room.roomCode}-${room.gameId}-${JSON.stringify(gs.scores)}`;
+    const matchKey = `${room.roomCode}-${room.gameId}-${resolvedSingleOutcome.outcomeType}-${[
+      ...resolvedSingleOutcome.winnerUids,
+    ]
+      .sort()
+      .join(',')}-${JSON.stringify(resolvedSingleOutcome.scores || {})}`;
     if (trophyAwardedRef.current === matchKey) return;
     trophyAwardedRef.current = matchKey;
 
-    const activeIds = Object.keys(room.players || {});
-    const scored = activeIds.map((id) => ({
-      id,
-      pts: Number(gs.scores?.[id] || 0),
-    }));
-    const maxPts = Math.max(0, ...scored.map((s) => s.pts));
-    if (maxPts > 0) {
-      const winners = scored.filter((s) => s.pts === maxPts).map((s) => s.id);
-      awardGameTrophies(winners).catch(() => {
-        trophyAwardedRef.current = '';
-      });
+    const shouldAward =
+      resolvedSingleOutcome.outcomeType === 'coop' ||
+      resolvedSingleOutcome.outcomeType === 'faction' ||
+      resolvedSingleOutcome.winnerUids.length > 0;
+
+    if (shouldAward) {
+      awardGameTrophies(resolvedSingleOutcome.winnerUids, resolvedSingleOutcome).catch(
+        () => {
+          trophyAwardedRef.current = '';
+        }
+      );
     }
   }, [
     isFinished,
@@ -786,10 +885,9 @@ export default function App() {
     room?.roomCode,
     room?.gameId,
     room?.hostId,
-    room?.players,
     uid,
     gs.trophyAwarded,
-    gs.scores,
+    resolvedSingleOutcome,
   ]);
 
   // --- PARTİ MARATONU: OYUN BİTİŞİNİ DIŞ KATMAN SEVİYESİNDE YAKALA & ARA TABLOYA/PODYUMA GEÇİR ---
@@ -855,15 +953,30 @@ export default function App() {
     }
   }, [isMarathonFinished]);
 
-  // --- AI HAKEM MAÇ ÖZETİ & MİNİ ÜNVANLAR (TEKLİ OYUN + MARATON FİNALİ) ---
+  // --- HAKEM MAÇ ÖZETİ & MİNİ ÜNVANLAR (TEKLİ OYUN + MARATON FİNALİ) ---
   const singleMatchKey = useMemo(() => {
     if (!room || !isFinished || isMarathonActive || !activeGame) return '';
+    const scoreSource = resolvedSingleOutcome?.scores || gs.scores || {};
     const scoreEntries = Object.keys(room.players || {})
       .sort()
-      .map((id) => `${id}:${Number(gs.scores?.[id] || 0)}`)
+      .map((id) => `${id}:${Number(scoreSource[id] || 0)}`)
       .join(',');
-    return `single:${room.roomCode}:${room.gameId}:${scoreEntries}`;
-  }, [room?.roomCode, room?.gameId, room?.players, isFinished, isMarathonActive, activeGame?.id, gs.scores]);
+    const outcomePart = resolvedSingleOutcome
+      ? `${resolvedSingleOutcome.outcomeType}:${[...resolvedSingleOutcome.winnerUids]
+          .sort()
+          .join(',')}:${resolvedSingleOutcome.summaryLabel || ''}`
+      : '';
+    return `single:${room.roomCode}:${room.gameId}:${outcomePart}:${scoreEntries}`;
+  }, [
+    room?.roomCode,
+    room?.gameId,
+    room?.players,
+    isFinished,
+    isMarathonActive,
+    activeGame?.id,
+    gs.scores,
+    resolvedSingleOutcome,
+  ]);
 
   const marathonMatchKey = useMemo(() => {
     if (!room || !isMarathonFinished || !marathon) return '';
@@ -1278,6 +1391,7 @@ export default function App() {
       isMarathonFinished && marathon
         ? (marathon.results || []).map((r) => r.gameName).filter(Boolean)
         : undefined,
+    outcome: isMarathonFinished ? null : resolvedSingleOutcome,
   };
 
   return (
@@ -1734,6 +1848,8 @@ export default function App() {
                       updateGameState={updateGameState}
                       patchGameState={patchGameState}
                       updateRoomStatus={handleGameUpdateRoomStatus}
+                      writePlayerSecrets={writePlayerSecrets}
+                      clearPlayerSecrets={clearPlayerSecrets}
                     />
                   </Suspense>
                 </GameErrorBoundary>
@@ -1767,6 +1883,7 @@ export default function App() {
                   const trophies = p.trophies || 0;
                   const winStreak = p.winStreak || 0;
                   const prestige = getPlayerPrestige(p);
+                  const presence = getPresenceMeta(p.presenceStatus);
                   const peerVoice = voicePeersMap[p.uid];
                   const isTalking = Boolean(peerVoice && !peerVoice.muted && speakingUids[p.uid]);
                   const isStale =
@@ -1795,7 +1912,9 @@ export default function App() {
                       key={p.uid}
                       title={prestige.title || undefined}
                       style={{ animationDelay: `${idx * 35}ms` }}
-                      className={`animate-pop-in pl-1.5 pr-3 py-1.5 rounded-full border text-sm font-semibold flex flex-wrap items-center gap-1.5 sm:gap-2 max-w-full transition ${pillStyle}`}
+                      className={`animate-pop-in pl-1.5 pr-2.5 sm:pr-3 py-1.5 ${
+                        isMe ? 'rounded-2xl sm:rounded-full' : 'rounded-full'
+                      } border text-sm font-semibold flex flex-wrap items-center gap-1.5 sm:gap-2 max-w-full transition ${pillStyle}`}
                     >
                       <span
                         className={`relative w-7 h-7 rounded-full border flex items-center justify-center text-base leading-none shadow-sm transition-all shrink-0 ${avatarRingStyle}`}
@@ -1826,6 +1945,15 @@ export default function App() {
                         </span>
                       )}
 
+                      {!isMe && (
+                        <span
+                          title={`Durum: ${presence.label}`}
+                          className={`text-[10px] sm:text-[11px] font-bold px-2 py-0.5 rounded-full border ${presence.badgeClass}`}
+                        >
+                          {presence.icon} {presence.label}
+                        </span>
+                      )}
+
                       {winStreak >= 2 && (
                         <span
                           title={`${winStreak} maç üst üste galibiyet serisi!`}
@@ -1848,6 +1976,36 @@ export default function App() {
                         <span className="text-[11px] font-bold bg-indigo-500/15 dark:bg-indigo-500/20 text-indigo-800 dark:text-indigo-300 border border-indigo-500/30 px-2 py-0.5 rounded-full">
                           👑 Host
                         </span>
+                      )}
+
+                      {isMe && (
+                        <div
+                          role="group"
+                          aria-label="Lobi durumun"
+                          className="inline-flex items-center gap-0.5 p-0.5 rounded-full bg-white/80 dark:bg-zinc-900/80 border border-zinc-200/90 dark:border-zinc-700/80"
+                        >
+                          {PRESENCE_OPTIONS.map((opt) => {
+                            const active = presence.id === opt.id;
+                            return (
+                              <button
+                                key={opt.id}
+                                type="button"
+                                onClick={() => {
+                                  if (active) return;
+                                  sound.select();
+                                  void setPresenceStatus(opt.id);
+                                }}
+                                className={`px-2 py-0.5 rounded-full text-[10px] sm:text-[11px] font-extrabold border transition cursor-pointer whitespace-nowrap ${
+                                  active
+                                    ? opt.activeBtnClass
+                                    : 'border-transparent text-zinc-600 dark:text-zinc-300 hover:bg-zinc-200/70 dark:hover:bg-zinc-800'
+                                }`}
+                              >
+                                {opt.icon} {opt.label}
+                              </button>
+                            );
+                          })}
+                        </div>
                       )}
 
                       {isHost && p.uid !== uid && (
@@ -1969,68 +2127,228 @@ export default function App() {
                 )}
               </div>
 
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-                {GAME_REGISTRY.map((game, index) => {
-                  const meta = getGameMeta(game, index);
-                  const canStart = players.length >= game.minPlayers;
+              {/* KATEGORİ SEKMELERİ + GRUBA UYGUN FİLTRESİ */}
+              <div className="flex items-center gap-2 min-w-0">
+                <div className="flex-1 min-w-0 flex items-center gap-1.5 overflow-x-auto no-scrollbar py-0.5">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      sound.select();
+                      setSelectedCategory('all');
+                    }}
+                    className={`shrink-0 inline-flex items-center gap-1 px-3 py-1.5 rounded-full text-xs font-extrabold border transition cursor-pointer whitespace-nowrap bento-press ${
+                      selectedCategory === 'all'
+                        ? 'bg-indigo-600 dark:bg-indigo-500 text-white border-indigo-600 dark:border-indigo-500 shadow-sm'
+                        : 'bg-zinc-100/90 dark:bg-[#27272a]/90 text-zinc-700 dark:text-zinc-300 border-zinc-200 dark:border-zinc-700 hover:border-indigo-400/60'
+                    }`}
+                  >
+                    <span>🎯</span>
+                    <span>Tümü</span>
+                  </button>
 
-                  return (
-                    <div
-                      key={game.id}
-                      style={{ animationDelay: `${index * 45}ms` }}
-                      className={`group relative overflow-hidden rounded-3xl bg-white/85 dark:bg-[#222227]/85 border border-zinc-200/90 dark:border-zinc-700/75 ${meta.glow} flex flex-col justify-between transition duration-200 animate-fade-in-up`}
-                    >
-                      {/* Üst parlak tema şeridi */}
-                      <div className={`h-1.5 w-full bg-gradient-to-r ${meta.accentBar}`} />
-
-                      {/* Sağ alt dev filigran ikonu */}
-                      <span
-                        aria-hidden="true"
-                        className="pointer-events-none select-none absolute -bottom-3 -right-2 text-7xl opacity-[0.07] dark:opacity-[0.09] group-hover:scale-110 group-hover:-rotate-6 transition-transform duration-300"
+                  {GAME_CATEGORIES.map((cat) => {
+                    const active = selectedCategory === cat.id;
+                    return (
+                      <button
+                        key={cat.id}
+                        type="button"
+                        onClick={() => {
+                          sound.select();
+                          setSelectedCategory(cat.id);
+                        }}
+                        className={`shrink-0 inline-flex items-center gap-1 px-3 py-1.5 rounded-full text-xs font-extrabold border transition cursor-pointer whitespace-nowrap bento-press ${
+                          active
+                            ? 'bg-indigo-600 dark:bg-indigo-500 text-white border-indigo-600 dark:border-indigo-500 shadow-sm'
+                            : 'bg-zinc-100/90 dark:bg-[#27272a]/90 text-zinc-700 dark:text-zinc-300 border-zinc-200 dark:border-zinc-700 hover:border-indigo-400/60'
+                        }`}
                       >
-                        {meta.icon}
-                      </span>
+                        <span>{cat.icon}</span>
+                        <span>{cat.label}</span>
+                      </button>
+                    );
+                  })}
+                </div>
 
-                      <div className="relative z-10 p-5 flex-1 flex flex-col justify-between gap-4">
-                        <div className="space-y-2.5">
-                          <div className="flex flex-wrap items-center justify-between gap-1.5">
-                            <span
-                              className={`text-[11px] font-extrabold px-2.5 py-0.5 rounded-full border ${meta.badge}`}
-                            >
-                              {meta.tag}
-                            </span>
-                            <div className="flex items-center gap-1.5 text-[11px] font-bold text-zinc-500 dark:text-zinc-400">
-                              <span>⏱ {meta.duration}</span>
-                              <span>•</span>
-                              <span>👥 {game.minPlayers}+</span>
-                            </div>
-                          </div>
+                <button
+                  type="button"
+                  onClick={() => {
+                    sound.select();
+                    setGroupFitOnly((prev) => !prev);
+                  }}
+                  title={`${players.length} kişilik gruba uygun oyunları filtrele`}
+                  className={`shrink-0 inline-flex items-center gap-1 px-2.5 sm:px-3 py-1.5 rounded-full text-[11px] sm:text-xs font-extrabold border transition cursor-pointer whitespace-nowrap bento-press ${
+                    groupFitOnly
+                      ? 'bg-emerald-500 text-zinc-950 border-emerald-500 shadow-sm'
+                      : 'bg-white/90 dark:bg-[#222227]/90 text-zinc-700 dark:text-zinc-200 border-zinc-300 dark:border-zinc-700 hover:border-emerald-400'
+                  }`}
+                >
+                  <span>👥</span>
+                  <span>Gruba Uygun</span>
+                </button>
+              </div>
 
-                          <h3 className="text-xl font-black text-zinc-900 dark:text-white tracking-tight">
-                            {game.name}
-                          </h3>
-                          <p className="text-xs text-zinc-700 dark:text-zinc-300/90 leading-relaxed">
-                            {game.description}
-                          </p>
-                        </div>
+              {(() => {
+                const categoryGames =
+                  selectedCategory === 'all'
+                    ? GAME_REGISTRY
+                    : GAME_REGISTRY.filter((g) => g.category === selectedCategory);
+                const filteredGames = groupFitOnly
+                  ? categoryGames.filter(
+                      (g) =>
+                        players.length >= g.minPlayers &&
+                        players.length <= g.maxPlayers
+                    )
+                  : categoryGames;
 
-                        {isHost && (
+                if (selectedCategory === 'coop' && categoryGames.length === 0) {
+                  return (
+                    <div className="relative overflow-hidden rounded-3xl border border-teal-400/50 dark:border-teal-500/40 bg-gradient-to-br from-teal-500/12 via-emerald-500/8 to-indigo-500/12 p-6 sm:p-8 text-center space-y-3 animate-fade-in-up">
+                      <div className="inline-flex w-14 h-14 rounded-2xl bg-teal-500/20 border border-teal-400/50 items-center justify-center text-3xl mx-auto">
+                        🤝
+                      </div>
+                      <h3 className="text-lg sm:text-xl font-black text-zinc-900 dark:text-white">
+                        Yakında: Ekipçe çözülen gizem ve iş birliği görevleri geliyor!
+                      </h3>
+                      <p className="text-xs sm:text-sm text-zinc-600 dark:text-zinc-300 max-w-md mx-auto leading-relaxed">
+                        Herkesin farklı ipucu gördüğü ortak operasyonlar ve birlikte çözülen vakalar çok yakında bu rafa eklenecek.
+                      </p>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          sound.select();
+                          setSelectedCategory('all');
+                        }}
+                        className="inline-flex items-center gap-1.5 px-4 py-2 rounded-full bg-teal-600 hover:bg-teal-500 text-white font-display font-extrabold text-xs shadow-[0_3px_0_#115e59] bento-press transition cursor-pointer"
+                      >
+                        🎯 Tüm Oyunlara Dön
+                      </button>
+                    </div>
+                  );
+                }
+
+                if (filteredGames.length === 0) {
+                  return (
+                    <div className="rounded-3xl border border-zinc-200 dark:border-zinc-800 bg-zinc-100/80 dark:bg-[#222227]/75 p-6 text-center space-y-3 animate-fade-in-up">
+                      <div className="text-3xl">👥</div>
+                      <p className="text-sm font-extrabold text-zinc-900 dark:text-white">
+                        Şu anki {players.length} kişilik gruba uyan oyun bu sekmede yok.
+                      </p>
+                      <p className="text-xs text-zinc-600 dark:text-zinc-400">
+                        Arkadaşlarını davet edebilir veya filtreyi kapatıp tüm oyunlara göz atabilirsin.
+                      </p>
+                      <div className="flex flex-wrap justify-center gap-2 pt-1">
+                        {groupFitOnly && (
                           <button
+                            type="button"
                             onClick={() => {
-                              sound.swoosh();
-                              startGame(game.id);
+                              sound.select();
+                              setGroupFitOnly(false);
                             }}
-                            disabled={!canStart}
-                            className={`w-full py-2.5 px-4 rounded-full font-display font-extrabold text-xs tracking-wide transition bento-press cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed disabled:shadow-none ${meta.btn}`}
+                            className="px-4 py-2 rounded-full bg-indigo-600 hover:bg-indigo-500 text-white font-display font-extrabold text-xs transition cursor-pointer"
                           >
-                            {!canStart ? `En az ${game.minPlayers} kişi gerekli` : 'Oyunu Seç →'}
+                            Gruba Uygun Filtresini Kapat
+                          </button>
+                        )}
+                        {selectedCategory !== 'all' && (
+                          <button
+                            type="button"
+                            onClick={() => {
+                              sound.select();
+                              setSelectedCategory('all');
+                            }}
+                            className="px-4 py-2 rounded-full bg-zinc-200 dark:bg-zinc-800 hover:bg-zinc-300 dark:hover:bg-zinc-700 text-zinc-900 dark:text-white font-display font-extrabold text-xs transition cursor-pointer"
+                          >
+                            🎯 Tümünü Göster
                           </button>
                         )}
                       </div>
                     </div>
                   );
-                })}
-              </div>
+                }
+
+                return (
+                  <div className="grid grid-cols-2 gap-2.5 sm:gap-4">
+                    {filteredGames.map((game, index) => {
+                      const meta = getGameMeta(game, index);
+                      const canStart =
+                        players.length >= game.minPlayers &&
+                        players.length <= game.maxPlayers;
+                      const displayTitle = getDisplayGameTitle(game.name);
+
+                      return (
+                        <div
+                          key={game.id}
+                          style={{ animationDelay: `${index * 35}ms` }}
+                          className={`group relative overflow-hidden rounded-2xl sm:rounded-3xl bg-white/85 dark:bg-[#222227]/85 border border-zinc-200/90 dark:border-zinc-700/75 ${meta.glow} flex flex-col justify-between transition duration-200 animate-fade-in-up min-w-0`}
+                        >
+                          {/* Üst parlak tema şeridi */}
+                          <div className={`h-1.5 w-full bg-gradient-to-r ${meta.accentBar}`} />
+
+                          {/* Sağ alt dev filigran ikonu */}
+                          <span
+                            aria-hidden="true"
+                            className="pointer-events-none select-none absolute -bottom-3 -right-2 text-6xl sm:text-7xl opacity-[0.07] dark:opacity-[0.09] group-hover:scale-110 group-hover:-rotate-6 transition-transform duration-300"
+                          >
+                            {meta.icon}
+                          </span>
+
+                          <div className="relative z-10 p-3 sm:p-5 flex-1 flex flex-col justify-between gap-2.5 sm:gap-4 min-w-0">
+                            <div className="space-y-1.5 sm:space-y-2.5 min-w-0">
+                              <div className="flex items-center justify-between gap-1.5 min-w-0">
+                                <span className="w-8 h-8 sm:w-9 sm:h-9 rounded-xl bg-zinc-100/95 dark:bg-zinc-800/90 border border-zinc-200/80 dark:border-zinc-700/80 flex items-center justify-center text-lg sm:text-xl shrink-0">
+                                  {meta.icon}
+                                </span>
+                                <div className="flex flex-wrap items-center justify-end gap-1 text-[10px] sm:text-[11px] font-bold text-zinc-500 dark:text-zinc-400 min-w-0">
+                                  <span
+                                    className={`hidden sm:inline-flex font-extrabold px-2 py-0.5 rounded-full border ${meta.badge}`}
+                                  >
+                                    {meta.tag}
+                                  </span>
+                                  <span className="px-1.5 py-0.5 rounded-full bg-zinc-100 dark:bg-zinc-800/90 border border-zinc-200/80 dark:border-zinc-700/70 whitespace-nowrap">
+                                    👥 {game.minPlayers}+ • {meta.duration}
+                                  </span>
+                                </div>
+                              </div>
+
+                              <h3 className="text-sm sm:text-xl font-black text-zinc-900 dark:text-white tracking-tight leading-snug truncate">
+                                {displayTitle}
+                              </h3>
+                              <p className="text-[11px] sm:text-xs text-zinc-600 dark:text-zinc-300/90 leading-snug sm:leading-relaxed line-clamp-1 sm:line-clamp-2">
+                                {game.description}
+                              </p>
+                            </div>
+
+                            {isHost && (
+                              <button
+                                onClick={() => {
+                                  sound.swoosh();
+                                  startGame(game.id);
+                                }}
+                                disabled={!canStart}
+                                className={`w-full py-2 sm:py-2.5 px-2.5 sm:px-4 rounded-full font-display font-extrabold text-[11px] sm:text-xs tracking-wide transition bento-press cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed disabled:shadow-none ${meta.btn}`}
+                              >
+                                {!canStart ? (
+                                  <>
+                                    <span className="sm:hidden">Min {game.minPlayers} kişi</span>
+                                    <span className="hidden sm:inline">
+                                      En az {game.minPlayers} kişi gerekli
+                                    </span>
+                                  </>
+                                ) : (
+                                  <>
+                                    <span className="sm:hidden">Seç →</span>
+                                    <span className="hidden sm:inline">Oyunu Seç →</span>
+                                  </>
+                                )}
+                              </button>
+                            )}
+                          </div>
+                        </div>
+                      );
+                    })}
+                  </div>
+                );
+              })()}
               {/* OYUN ÖNERİSİ & AI TASARIM ATÖLYESİ KARTI */}
               <div className="pt-2">
                 <button

@@ -1,5 +1,5 @@
 import { createContext } from 'react';
-import type { MatchSummaryState, Player, RefereePersona } from './types';
+import type { GameOutcome, MatchSummaryState, Player, RefereePersona } from './types';
 
 export interface MatchSummaryContextValue {
   enabled: boolean;
@@ -12,6 +12,7 @@ export interface MatchSummaryContextValue {
   matchTitle?: string;
   playersByUid?: Record<string, Player>;
   marathonGames?: string[];
+  outcome?: GameOutcome | null;
 }
 
 export const MatchSummaryContext = createContext<MatchSummaryContextValue>({

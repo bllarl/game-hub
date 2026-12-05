@@ -8,6 +8,20 @@ export interface ReleaseNote {
 
 export const RELEASES: ReleaseNote[] = [
 {
+    version: '2.2.0',
+    date: '05.12.2026',
+    title: 'Kategori Vitrini, Lobi Durum Rozetleri & Gizli Kasa Altyapısı',
+    highlights: [
+      'Oyun Vitrini yenilendi: Yatay kaydırılabilir kategori sekmeleri (Parti & Bilgi, Sosyal Çıkarım, Zekâ & Düello, İş Birliği & Senaryo), tek dokunuşlu "👥 Gruba Uygun" filtresi ve mobilde 2 sütunlu kompakt kartlar eklendi.',
+      'Lobide kendi kartının yanından tek dokunuşla durumunu seçebilir (⚡ Hazır, ☕ Çayda, 📞 Telefonda), arkadaşlarının canlı durumunu anında görebilirsin; oyun başlayınca herkes otomatik Hazır durumuna geçer.',
+      'Yakında gelecek gizli rollü sosyal çıkarım ve iş birliği oyunları için oyuncuya özel gizli kasa altyapısı ve takım/taraf zaferi destekli ortak sonuç sistemi devreye alındı.',
+    ],
+    fixes: [
+      'Parti Maratonu kurulumu ve ara tablo oyun değiştirme listesi yalnızca maratona uygun oyunları gösterecek şekilde güncellendi.',
+      'Maç özeti ve paylaşılabilir skor kartı artık çoklu kazananlı taraf ve ekip zaferlerini de destekliyor.',
+    ],
+},
+{
     version: '2.1.0',
     date: '05.12.2026',
     title: 'Güvenlik Kalkanı, TURN Ses Altyapısı, PWA İkonları & Optimizasyon',

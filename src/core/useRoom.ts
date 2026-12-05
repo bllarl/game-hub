@@ -33,11 +33,13 @@ import {
   pickRandomMarathonQueue,
 } from './marathon';
 import type {
+  GameOutcome,
   MarathonLegResult,
   MarathonLength,
   MarathonState,
   MatchSummaryState,
   Player,
+  PlayerPresenceStatus,
   ReactionEvent,
   RefereePersona,
   Room,
@@ -51,11 +53,40 @@ const HEARTBEAT_INTERVAL_MS = 7000; // 7 saniyede bir canlılık sinyali
 const HOST_TIMEOUT_MS = 18000; // 18 saniye sinyal yoksa otomatik host devri
 export const MAX_ROOM_PLAYERS = 12;
 
+function stripUndefinedDeep<T>(value: T): T {
+  if (Array.isArray(value)) {
+    return value
+      .filter((item) => item !== undefined)
+      .map((item) => stripUndefinedDeep(item)) as unknown as T;
+  }
+  if (value !== null && typeof value === 'object') {
+    const clean: Record<string, unknown> = {};
+    Object.entries(value as Record<string, unknown>).forEach(([k, v]) => {
+      if (v !== undefined) {
+        clean[k] = stripUndefinedDeep(v);
+      }
+    });
+    return clean as T;
+  }
+  return value;
+}
+
+function buildPresenceResetUpdates(
+  playersMap: Record<string, Player> | undefined
+): Record<string, unknown> {
+  const updates: Record<string, unknown> = {};
+  Object.keys(playersMap || {}).forEach((playerId) => {
+    updates[`players.${playerId}.presenceStatus`] = 'ready';
+  });
+  return updates;
+}
+
 function buildSpectatorPromotionUpdates(
   playersMap: Record<string, Player> | undefined,
   spectatorsMap: Record<string, Player> | undefined,
   now: number,
-  excludePlayerUid?: string
+  excludePlayerUid?: string,
+  resetPresence = false
 ): Record<string, unknown> {
   const specs = Object.values(spectatorsMap || {}).sort(
     (a, b) => (a.joinedAt || 0) - (b.joinedAt || 0)
@@ -68,7 +99,11 @@ function buildSpectatorPromotionUpdates(
 
   const updates: Record<string, unknown> = {};
   specs.slice(0, availableSlots).forEach((spec) => {
-    updates[`players.${spec.uid}`] = { ...spec, lastSeen: now };
+    updates[`players.${spec.uid}`] = {
+      ...spec,
+      presenceStatus: resetPresence ? 'ready' : spec.presenceStatus || 'ready',
+      lastSeen: now,
+    };
     updates[`spectators.${spec.uid}`] = deleteField();
   });
   return updates;
@@ -535,6 +570,7 @@ export function useRoom() {
             trophies: 0,
             winStreak: 0,
             isReady: false,
+            presenceStatus: 'ready',
             joinedAt: now,
             lastSeen: now,
           },
@@ -596,6 +632,7 @@ export function useRoom() {
 
         const now = syncedNow();
         const existingPlayer = data.players?.[uid];
+        const existingSpectator = data.spectators?.[uid];
         const playerObj: Player = {
           uid,
           name: trimmedName,
@@ -604,7 +641,8 @@ export function useRoom() {
           trophies: existingPlayer?.trophies || 0,
           winStreak: existingPlayer?.winStreak || 0,
           isReady: false,
-          joinedAt: existingPlayer?.joinedAt || now,
+          presenceStatus: existingPlayer?.presenceStatus || existingSpectator?.presenceStatus || 'ready',
+          joinedAt: existingPlayer?.joinedAt || existingSpectator?.joinedAt || now,
           lastSeen: now,
         };
 
@@ -617,6 +655,10 @@ export function useRoom() {
           [`${targetBucket}.${uid}`]: playerObj,
           expiresAt: nextRoomExpiryDate(),
         };
+
+        if (!joinAsSpectator && existingSpectator) {
+          updates[`spectators.${uid}`] = deleteField();
+        }
 
         // Eğer odadaki mevcut host zaten uzun süredir kopuksa yeni katılan aktif oyuncu host olsun
         const currentHost = data.players?.[data.hostId];
@@ -792,8 +834,79 @@ export function useRoom() {
     });
   }
 
-  // 9. Oyun sonu kupa & galibiyet serisi ödüllendirme (idempotent transaction)
-  async function awardGameTrophies(winnerUids: string[]) {
+  // 8B. Lobi durum rozeti (Hazır / Çayda / Telefonda)
+  async function setPresenceStatus(status: PlayerPresenceStatus) {
+    if (!room || !uid) return;
+    const bucket = room.players?.[uid]
+      ? 'players'
+      : room.spectators?.[uid]
+      ? 'spectators'
+      : null;
+    if (!bucket) return;
+
+    const roomDocRef = doc(db, 'rooms', room.roomCode);
+    await updateDoc(roomDocRef, {
+      [`${bucket}.${uid}.presenceStatus`]: status,
+      [`${bucket}.${uid}.lastSeen`]: syncedNow(),
+    });
+  }
+
+  // 8C. Gizli Oyuncu Kasası (`rooms/{roomCode}/secrets/{uid}`) — Yalnızca Host yazar/temizler
+  async function writePlayerSecrets(
+    secretsByUid: Record<string, Record<string, unknown>>
+  ) {
+    if (!room || !uid || room.hostId !== uid) return;
+    const entries = Object.entries(secretsByUid);
+    if (entries.length === 0) return;
+
+    const now = syncedNow();
+    const batch = writeBatch(db);
+    entries.forEach(([targetUid, payload]) => {
+      if (!targetUid) return;
+      const secretRef = doc(db, 'rooms', room.roomCode, 'secrets', targetUid);
+      batch.set(secretRef, {
+        ...stripUndefinedDeep(payload),
+        updatedAt: now,
+      });
+    });
+    await batch.commit();
+  }
+
+  async function writePlayerSecret(
+    targetUid: string,
+    payload: Record<string, unknown>
+  ) {
+    if (!room || !uid || room.hostId !== uid || !targetUid) return;
+    const secretRef = doc(db, 'rooms', room.roomCode, 'secrets', targetUid);
+    await setDoc(secretRef, {
+      ...stripUndefinedDeep(payload),
+      updatedAt: syncedNow(),
+    });
+  }
+
+  async function clearPlayerSecrets(targetUids?: string[]) {
+    if (!room || !uid || room.hostId !== uid) return;
+    const knownUids = new Set<string>([
+      ...(targetUids || []),
+      ...Object.keys(room.players || {}),
+      ...Object.keys(room.spectators || {}),
+    ]);
+    if (knownUids.size === 0) return;
+
+    try {
+      const batch = writeBatch(db);
+      knownUids.forEach((memberUid) => {
+        if (!memberUid) return;
+        batch.delete(doc(db, 'rooms', room.roomCode, 'secrets', memberUid));
+      });
+      await batch.commit();
+    } catch (err) {
+      console.warn('clearPlayerSecrets skipped:', err);
+    }
+  }
+
+  // 9. Oyun sonu kupa & galibiyet serisi ödüllendirme (idempotent transaction; ranked / faction / coop uyumlu)
+  async function awardGameTrophies(winnerUids: string[], outcome?: GameOutcome) {
     if (!room || !uid || room.hostId !== uid) return;
     const roomDocRef = doc(db, 'rooms', room.roomCode);
 
@@ -808,12 +921,19 @@ export function useRoom() {
       const latestGs = (latest.gameState || {}) as { trophyAwarded?: boolean };
       if (latestGs.trophyAwarded) return;
 
-      const winnerSet = new Set(winnerUids);
+      const resolvedWinners = Array.isArray(outcome?.winnerUids)
+        ? outcome.winnerUids
+        : winnerUids;
+      const activePlayersMap = latest.players || {};
+      const winnerSet = new Set(
+        resolvedWinners.filter((id) => Boolean(activePlayersMap[id]))
+      );
+
       const updates: Record<string, unknown> = {
         'gameState.trophyAwarded': true,
       };
 
-      Object.keys(latest.players || {}).forEach((playerId) => {
+      Object.keys(activePlayersMap).forEach((playerId) => {
         if (winnerSet.has(playerId)) {
           updates[`players.${playerId}.trophies`] = increment(1);
           updates[`players.${playerId}.winStreak`] = increment(1);
@@ -836,10 +956,14 @@ export function useRoom() {
       gameState: {},
       expiresAt: nextRoomExpiryDate(),
       ...buildRoomHygieneCleanup(room),
-      ...buildSpectatorPromotionUpdates(room.players, room.spectators, syncedNow()),
+      ...buildPresenceResetUpdates(room.players),
+      ...buildSpectatorPromotionUpdates(room.players, room.spectators, syncedNow(), undefined, true),
     };
 
     await updateDoc(roomDocRef, updates);
+    if (uid && room.hostId === uid) {
+      await clearPlayerSecrets();
+    }
   }
 
   // 11. Tüm gameState nesnesini güncelle
@@ -880,6 +1004,9 @@ export function useRoom() {
     }
 
     await updateDoc(roomDocRef, payload);
+    if (status === 'LOBBY' && uid && room.hostId === uid) {
+      await clearPlayerSecrets();
+    }
   }
 
   // 14. Parti Maratonu: Lobide canlı kurulum panelini aç (3 veya 5 oyunluk benzersiz seri)
@@ -968,10 +1095,12 @@ export function useRoom() {
       gameState: {},
       marathon: nextMarathon,
       expiresAt: nextRoomExpiryDate(),
-      ...buildSpectatorPromotionUpdates(room.players, room.spectators, syncedNow()),
+      ...buildPresenceResetUpdates(room.players),
+      ...buildSpectatorPromotionUpdates(room.players, room.spectators, syncedNow(), undefined, true),
     };
 
     await updateDoc(roomDocRef, updates);
+    await clearPlayerSecrets();
   }
 
   // 18. Parti Maratonu: Oyun sonu skorunu atomik Firestore transaction ile kaydet
@@ -1330,6 +1459,10 @@ export function useRoom() {
     leaveRoom,
     kickPlayer,
     sendReaction,
+    setPresenceStatus,
+    writePlayerSecrets,
+    writePlayerSecret,
+    clearPlayerSecrets,
     awardGameTrophies,
     startGame,
     updateGameState,

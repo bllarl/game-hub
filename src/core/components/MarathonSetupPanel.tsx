@@ -1,4 +1,4 @@
-import { GAME_REGISTRY, getGameById } from '../../games/registry';
+import { getGameById, getMarathonEligibleGames } from '../../games/registry';
 import { pickRandomMarathonQueue } from '../marathon';
 import { sound } from '../sound';
 import type { MarathonLength, MarathonState, RefereePersona } from '../types';
@@ -28,9 +28,11 @@ export function MarathonSetupPanel({
   const targetLength = marathon.length;
   const queue = Array.isArray(marathon.queue) ? marathon.queue : [];
 
+  const marathonGames = getMarathonEligibleGames();
+
   const ineligibleSelected = queue.filter((id) => {
     const g = getGameById(id);
-    return !g || playerCount < g.minPlayers;
+    return !g || g.marathonEligible === false || playerCount < g.minPlayers || playerCount > g.maxPlayers;
   });
 
   const canStart =
@@ -48,8 +50,8 @@ export function MarathonSetupPanel({
     }
     // 3'ten 5'e çıkarken kalan slotları uygun oyunlarla otomatik doldur
     const needed = nextLength - queue.length;
-    const candidates = GAME_REGISTRY.filter(
-      (g) => !queue.includes(g.id) && playerCount >= g.minPlayers
+    const candidates = marathonGames.filter(
+      (g) => !queue.includes(g.id) && playerCount >= g.minPlayers && playerCount <= g.maxPlayers
     ).map((g) => g.id);
     const nextQueue = [...queue, ...candidates.slice(0, needed)];
     onUpdateDraft(nextLength, nextQueue);
@@ -288,7 +290,7 @@ export function MarathonSetupPanel({
             Oyun Havuzu
           </label>
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
-            {GAME_REGISTRY.map((game) => {
+            {marathonGames.map((game) => {
               const selectedIdx = queue.indexOf(game.id);
               const isSelected = selectedIdx !== -1;
               const tooFewPlayers = playerCount < game.minPlayers;

@@ -1,6 +1,7 @@
 import { CURRENT_VERSION } from './changelog';
 import { getRefereePersonaMeta } from './referee';
 import type {
+  GameOutcome,
   MatchSummaryState,
   PlayerMiniTitle,
   RefereePersona,
@@ -25,6 +26,7 @@ export interface ShareCardInput {
   subtitle?: string;
   unitLabel?: string;
   players: ShareCardPlayer[];
+  outcome?: GameOutcome | null;
   summary?: MatchSummaryState | null;
   persona?: RefereePersona;
   marathonGames?: string[];
@@ -283,10 +285,21 @@ function formatDateTr(date: Date): string {
 }
 
 function resolveHeroSubtitle(input: ShareCardInput, playerCount: number): string {
+  const outcomeSummary = input.outcome?.summaryLabel?.trim();
+  if (outcomeSummary) {
+    return outcomeSummary;
+  }
+
   const rawSub = (input.subtitle || '').trim();
   const rawTitle = (input.matchTitle || '').trim();
 
   if (!rawSub) {
+    if (input.outcome?.outcomeType === 'coop') {
+      return `${playerCount} Kişilik İş Birliği Görevi`;
+    }
+    if (input.outcome?.outcomeType === 'faction') {
+      return `${playerCount} Kişilik Taraf Mücadelesi`;
+    }
     return input.matchType === 'marathon'
       ? `${playerCount} Oyunculu Turnuva Finali`
       : `${playerCount} Oyunculu Parti Maçı`;
@@ -504,9 +517,14 @@ function drawMatchHero(
   const centerX = SHARE_CARD_WIDTH / 2;
 
   // Üst altın kategori rozeti
+  const outcomeType = input.outcome?.outcomeType;
   const eyebrow =
     input.matchType === 'marathon'
       ? '🏆 PARTİ MARATONU FİNALİ'
+      : outcomeType === 'coop'
+      ? '🤝 EKİP GÖREVİ SONUCU'
+      : outcomeType === 'faction'
+      ? '🕵️ TARAF MÜCADELESİ SONUCU'
       : '✨ ŞAMPİYONLUK PODYUMU';
 
   ctx.save();
@@ -888,6 +906,185 @@ function drawPodiumSection(
   return podiumBottomY + 26;
 }
 
+function drawTeamOutcomeSection(
+  ctx: CanvasRenderingContext2D,
+  players: ShareCardPlayer[],
+  outcome: GameOutcome,
+  unitLabel: string
+): number {
+  const cardX = 76;
+  const cardW = SHARE_CARD_WIDTH - 152;
+  const startY = 336;
+  const winnerSet = new Set(outcome.winnerUids || []);
+  const winners = players.filter((p) => winnerSet.has(p.uid));
+  const others = players.filter((p) => !winnerSet.has(p.uid));
+  const isCoop = outcome.outcomeType === 'coop';
+  const isVictory = winners.length > 0;
+
+  const headline =
+    outcome.summaryLabel?.trim() ||
+    (isCoop
+      ? isVictory
+        ? 'Ekip Görevi Başarıyla Tamamladı!'
+        : 'Ekip Bu Turda Görevi Kaçırdı'
+      : isVictory
+      ? 'Kazanan Taraf Zafere Ulaştı!'
+      : 'Maç Sonuçlandı');
+
+  const showcased = isVictory ? winners : players;
+  const visible = showcased.slice(0, 6);
+  const hiddenCount = Math.max(0, showcased.length - visible.length);
+  const cols = visible.length <= 2 ? Math.max(1, visible.length) : 3;
+  const rows = Math.max(1, Math.ceil(visible.length / cols));
+  const tileH = rows === 1 ? 156 : 124;
+  const headerH = 114;
+  const gridGap = 16;
+  const contentH = headerH + rows * tileH + (rows - 1) * gridGap + 30;
+  const cardH = Math.min(400, Math.max(296, contentH));
+
+  ctx.save();
+  drawRoundedRectPath(ctx, cardX, startY, cardW, cardH, 32);
+  const panelGrad = ctx.createLinearGradient(cardX, startY, cardX + cardW, startY + cardH);
+  if (isVictory) {
+    panelGrad.addColorStop(0, 'rgba(245, 158, 11, 0.18)');
+    panelGrad.addColorStop(0.5, 'rgba(24, 24, 38, 0.92)');
+    panelGrad.addColorStop(1, 'rgba(16, 185, 129, 0.16)');
+  } else {
+    panelGrad.addColorStop(0, 'rgba(244, 63, 94, 0.18)');
+    panelGrad.addColorStop(0.5, 'rgba(24, 24, 38, 0.92)');
+    panelGrad.addColorStop(1, 'rgba(99, 102, 241, 0.14)');
+  }
+  ctx.fillStyle = panelGrad;
+  ctx.fill();
+  ctx.strokeStyle = isVictory
+    ? 'rgba(251, 191, 36, 0.5)'
+    : 'rgba(251, 113, 133, 0.45)';
+  ctx.lineWidth = 2;
+  ctx.stroke();
+
+  // Üst başlık
+  const centerX = SHARE_CARD_WIDTH / 2;
+  ctx.font = `40px ${EMOJI_FONT}`;
+  ctx.textAlign = 'center';
+  ctx.textBaseline = 'middle';
+  ctx.fillText(isVictory ? (isCoop ? '🤝' : '👑') : '💥', centerX, startY + 42);
+
+  ctx.font = `900 30px ${DISPLAY_FONT}`;
+  ctx.fillStyle = isVictory ? '#fde68a' : '#fecdd3';
+  ctx.textBaseline = 'alphabetic';
+  ctx.fillText(fitText(ctx, headline, cardW - 72), centerX, startY + 96);
+
+  // Kazanan / ekip kartları
+  const gridPadX = 28;
+  const gridW = cardW - gridPadX * 2;
+  const tileW = (gridW - gridGap * (cols - 1)) / cols;
+  const gridTopY = startY + headerH;
+
+  visible.forEach((player, idx) => {
+    const col = idx % cols;
+    const row = Math.floor(idx / cols);
+    const itemsInRow =
+      row === rows - 1 && visible.length % cols !== 0 ? visible.length % cols : cols;
+    const rowTotalW = itemsInRow * tileW + (itemsInRow - 1) * gridGap;
+    const rowStartX = cardX + (cardW - rowTotalW) / 2;
+    const x = rowStartX + col * (tileW + gridGap);
+    const y = gridTopY + row * (tileH + gridGap);
+
+    drawRoundedRectPath(ctx, x, y, tileW, tileH, 22);
+    ctx.fillStyle = isVictory
+      ? 'rgba(251, 191, 36, 0.11)'
+      : 'rgba(255, 255, 255, 0.06)';
+    ctx.fill();
+    ctx.strokeStyle = isVictory
+      ? 'rgba(251, 191, 36, 0.42)'
+      : 'rgba(255, 255, 255, 0.14)';
+    ctx.lineWidth = 1.5;
+    ctx.stroke();
+
+    const cx = x + tileW / 2;
+    const avRadius = rows === 1 ? 30 : 24;
+    const avY = y + (rows === 1 ? 46 : 36);
+
+    ctx.beginPath();
+    ctx.arc(cx, avY, avRadius, 0, Math.PI * 2);
+    ctx.fillStyle = isVictory ? '#272013' : '#1e1e2c';
+    ctx.fill();
+    ctx.strokeStyle = isVictory ? '#fbbf24' : '#a1a1aa';
+    ctx.lineWidth = 2.5;
+    ctx.stroke();
+
+    const avatarChar =
+      player.avatar?.trim() || (player.name?.trim()?.[0] || '🎮').toUpperCase();
+    ctx.font = `${rows === 1 ? 30 : 24}px ${EMOJI_FONT}`;
+    ctx.fillStyle = '#ffffff';
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    ctx.fillText(avatarChar, cx, avY + 2);
+
+    ctx.font = `800 ${rows === 1 ? 22 : 19}px ${DISPLAY_FONT}`;
+    ctx.fillStyle = '#ffffff';
+    ctx.textBaseline = 'alphabetic';
+    ctx.fillText(
+      fitText(ctx, player.name || 'Oyuncu', tileW - 24),
+      cx,
+      y + (rows === 1 ? 108 : 88)
+    );
+
+    const hasScore = Number(player.score || 0) > 0;
+    const metaLine = hasScore
+      ? `${player.score} ${unitLabel}`
+      : isVictory
+      ? `🏆 ${Math.max(1, Number(player.trophies || 0))} Kupa`
+      : 'Takım Üyesi';
+    ctx.font = `700 15px ${BODY_FONT}`;
+    ctx.fillStyle = isVictory ? '#fde68a' : '#a1a1aa';
+    ctx.fillText(fitText(ctx, metaLine, tileW - 24), cx, y + tileH - 18);
+  });
+
+  ctx.restore();
+
+  let cursorY = startY + cardH + 18;
+
+  // Diğer oyuncular veya taşan kazananlar şeridi
+  const stripItems: string[] = [];
+  if (hiddenCount > 0) {
+    stripItems.push(`+${hiddenCount} kazanan daha`);
+  }
+  if (isVictory && others.length > 0) {
+    const shownOthers = others.slice(0, 4).map((p) => `${p.avatar || '🎮'} ${p.name}`);
+    const restOthers = others.length - shownOthers.length;
+    stripItems.push(
+      `Karşı Taraf: ${shownOthers.join(', ')}${restOthers > 0 ? ` +${restOthers}` : ''}`
+    );
+  }
+
+  if (stripItems.length > 0) {
+    const stripW = 924;
+    const stripX = (SHARE_CARD_WIDTH - stripW) / 2;
+    ctx.save();
+    drawRoundedRectPath(ctx, stripX, cursorY, stripW, 42, 21);
+    ctx.fillStyle = 'rgba(255, 255, 255, 0.05)';
+    ctx.fill();
+    ctx.strokeStyle = 'rgba(255, 255, 255, 0.1)';
+    ctx.lineWidth = 1;
+    ctx.stroke();
+
+    ctx.font = `600 17px ${BODY_FONT}`;
+    ctx.fillStyle = '#d4d4d8';
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    ctx.fillText(
+      fitText(ctx, stripItems.join('   •   '), stripW - 40),
+      SHARE_CARD_WIDTH / 2,
+      cursorY + 22
+    );
+    ctx.restore();
+    cursorY += 58;
+  }
+
+  return cursorY + 8;
+}
+
 function drawCommentarySection(
   ctx: CanvasRenderingContext2D,
   startY: number,
@@ -1157,7 +1354,9 @@ function drawFallbackHighlightsSection(
     ctx.textBaseline = 'alphabetic';
     ctx.fillText('✨  MAÇIN ÖZETİ', SHARE_CARD_WIDTH / 2, y + 48);
 
-    const headline = leader
+    const headline = input.outcome?.summaryLabel?.trim()
+      ? input.outcome.summaryLabel.trim()
+      : leader
       ? `${leader.avatar || '👑'} ${leader.name}, ${leader.score} ${unitLabel} ile podyumun zirvesine çıktı!`
       : 'Harika bir parti maçı tamamlandı!';
     ctx.font = `700 24px ${DISPLAY_FONT}`;
@@ -1229,7 +1428,11 @@ export async function generateMatchShareCard(
   drawHeader(ctx, input, dateLabel);
   drawMatchHero(ctx, input, sortedPlayers.length);
 
-  let cursorY = drawPodiumSection(ctx, sortedPlayers, unitLabel);
+  let cursorY =
+    input.outcome &&
+    (input.outcome.outcomeType === 'faction' || input.outcome.outcomeType === 'coop')
+      ? drawTeamOutcomeSection(ctx, sortedPlayers, input.outcome, unitLabel)
+      : drawPodiumSection(ctx, sortedPlayers, unitLabel);
 
   const hasReadySummary = Boolean(
     input.summary &&
@@ -1322,9 +1525,28 @@ export async function shareOrDownloadMatchCard(
 
   const leader = [...input.players].sort((a, b) => b.score - a.score)[0];
   const unitLabel = input.unitLabel || (input.matchType === 'marathon' ? 'MP' : 'puan');
-  const shareText = leader
-    ? `🏆 Game Hub — ${input.matchTitle} sonucu! Şampiyon: ${leader.avatar || '👑'} ${leader.name} (${leader.score} ${unitLabel})`
-    : `🏆 Game Hub — ${input.matchTitle} maç karnesi!`;
+  const shareText = (() => {
+    if (
+      input.outcome &&
+      (input.outcome.outcomeType === 'faction' || input.outcome.outcomeType === 'coop')
+    ) {
+      const winnerSet = new Set(input.outcome.winnerUids || []);
+      const winners = input.players.filter((p) => winnerSet.has(p.uid));
+      const summary = input.outcome.summaryLabel?.trim();
+      if (summary) {
+        return `🏆 Game Hub — ${input.matchTitle}: ${summary}`;
+      }
+      if (winners.length > 0) {
+        return `🏆 Game Hub — ${input.matchTitle} sonucu! Kazananlar: ${winners
+          .map((w) => `${w.avatar || '👑'} ${w.name}`)
+          .join(', ')}`;
+      }
+      return `🏆 Game Hub — ${input.matchTitle} maç karnesi!`;
+    }
+    return leader
+      ? `🏆 Game Hub — ${input.matchTitle} sonucu! Şampiyon: ${leader.avatar || '👑'} ${leader.name} (${leader.score} ${unitLabel})`
+      : `🏆 Game Hub — ${input.matchTitle} maç karnesi!`;
+  })();
 
   const canUseMobileNativeShare =
     isMobileShareEnvironment() &&

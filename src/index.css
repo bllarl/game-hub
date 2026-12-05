@@ -233,6 +233,15 @@
   .bento-press:active:not(:disabled) {
     transform: translateY(3px);
   }
+
+  .no-scrollbar {
+    -ms-overflow-style: none;
+    scrollbar-width: none;
+  }
+
+  .no-scrollbar::-webkit-scrollbar {
+    display: none;
+  }
 }
 
 @keyframes floatScoreUp {

@@ -1,6 +1,7 @@
 import { useContext, useEffect, useRef, useState } from 'react';
 import { MatchSummaryContext } from '../matchSummaryContext';
 import type { ShareCardInput } from '../shareCard';
+import type { GameOutcome } from '../types';
 import { MatchSummaryCard } from './MatchSummaryCard';
 import { ShareScorecardButton } from './ShareScorecardButton';
 
@@ -202,6 +203,7 @@ export function GamePodium({
   subtitle,
   players,
   scores,
+  outcome,
   accent = 'indigo',
   unitLabel = 'puan',
   hideMatchSummary = false,
@@ -211,21 +213,35 @@ export function GamePodium({
   subtitle: string;
   players: PodiumPlayer[];
   scores: Record<string, number>;
+  outcome?: GameOutcome | null;
   accent?: AccentTheme;
   unitLabel?: string;
   hideMatchSummary?: boolean;
   hideShareButton?: boolean;
 }) {
   const matchSummaryCtx = useContext(MatchSummaryContext);
-  const sorted = [...players].sort(
-    (a, b) => (scores?.[b.uid] || 0) - (scores?.[a.uid] || 0)
+  const resolvedOutcome = outcome ?? matchSummaryCtx.outcome ?? null;
+  const isTeamOutcome = Boolean(
+    resolvedOutcome &&
+      (resolvedOutcome.outcomeType === 'faction' ||
+        resolvedOutcome.outcomeType === 'coop')
   );
+  const winnerSet = new Set(resolvedOutcome?.winnerUids || []);
+
+  const sorted = [...players].sort((a, b) => {
+    if (isTeamOutcome) {
+      const aWin = winnerSet.has(a.uid) ? 1 : 0;
+      const bWin = winnerSet.has(b.uid) ? 1 : 0;
+      if (aWin !== bWin) return bWin - aWin;
+    }
+    return (scores?.[b.uid] || 0) - (scores?.[a.uid] || 0);
+  });
 
   const shareCardInput: ShareCardInput = {
     roomCode: matchSummaryCtx.roomCode || 'HUB',
     matchType: matchSummaryCtx.matchType || 'single',
     matchTitle: matchSummaryCtx.matchTitle || subtitle || title,
-    subtitle,
+    subtitle: resolvedOutcome?.summaryLabel || subtitle,
     unitLabel,
     players: sorted.map((p) => {
       const livePlayer = matchSummaryCtx.playersByUid?.[p.uid];
@@ -233,11 +249,12 @@ export function GamePodium({
         uid: p.uid,
         name: p.name,
         avatar: p.avatar || livePlayer?.avatar,
-        score: Number(scores?.[p.uid] || 0),
+        score: Number(resolvedOutcome?.scores?.[p.uid] ?? scores?.[p.uid] ?? 0),
         trophies: livePlayer?.trophies ?? p.trophies ?? 0,
         winStreak: livePlayer?.winStreak ?? p.winStreak ?? 0,
       };
     }),
+    outcome: resolvedOutcome,
     summary: hideMatchSummary ? null : matchSummaryCtx.summary,
     persona: matchSummaryCtx.persona,
     marathonGames: matchSummaryCtx.marathonGames,
@@ -297,85 +314,146 @@ export function GamePodium({
     barStyle: string;
   }>;
 
+  const teamWinners = isTeamOutcome ? sorted.filter((p) => winnerSet.has(p.uid)) : [];
+  const teamOthers = isTeamOutcome ? sorted.filter((p) => !winnerSet.has(p.uid)) : [];
+
   return (
     <div className="space-y-6 text-center animate-pop-in">
       <div className="space-y-1">
         <span className="text-[11px] font-extrabold uppercase tracking-widest text-amber-600 dark:text-amber-400">
-          Şampiyonluk Podyumu
+          {resolvedOutcome?.outcomeType === 'coop'
+            ? 'Ekip Görevi Sonucu'
+            : resolvedOutcome?.outcomeType === 'faction'
+            ? 'Taraf Mücadelesi Sonucu'
+            : 'Şampiyonluk Podyumu'}
         </span>
         <h2 className="text-3xl font-black text-zinc-900 dark:text-white">{title}</h2>
-        <p className="text-zinc-600 dark:text-zinc-400 text-sm font-medium">{subtitle}</p>
+        <p className="text-zinc-600 dark:text-zinc-400 text-sm font-medium">
+          {resolvedOutcome?.summaryLabel || subtitle}
+        </p>
       </div>
 
-      {/* 3 BASAMAKLI PODYUM */}
-      {slots.length > 0 && (
-        <div className="flex items-end justify-center gap-2.5 sm:gap-4 pt-6 px-2">
-          {slots.map((slot) => {
-            const isWinner = slot.rank === 1;
-            const pts = scores?.[slot.player.uid] || 0;
-            const avatarDisplay =
-              slot.player.avatar || (slot.player.name?.trim()?.[0] || '?').toUpperCase();
-
-            return (
-              <div
-                key={slot.player.uid}
-                className={`flex flex-col items-center ${
-                  isWinner ? 'w-32 sm:w-36 z-10' : 'w-24 sm:w-28'
-                }`}
-              >
-                <div className="relative flex flex-col items-center mb-2">
-                  {isWinner && (
-                    <span className="text-2xl -mb-1 animate-crown-float select-none">👑</span>
+      {/* TAKIM / CO-OP ZAFER ALANI veya 3 BASAMAKLI PODYUM */}
+      {isTeamOutcome ? (
+        <div className="space-y-3 text-left">
+          <div
+            className={`p-4 sm:p-5 rounded-3xl border space-y-3 ${
+              teamWinners.length > 0
+                ? 'bg-gradient-to-br from-amber-500/15 via-yellow-500/10 to-emerald-500/12 border-amber-400/60'
+                : 'bg-gradient-to-br from-rose-500/12 via-zinc-500/5 to-indigo-500/10 border-rose-400/50'
+            }`}
+          >
+            <div className="text-center text-xs font-extrabold uppercase tracking-wider text-amber-800 dark:text-amber-300">
+              {teamWinners.length > 0
+                ? resolvedOutcome?.outcomeType === 'coop'
+                  ? '🤝 Görevi Tamamlayan Ekip (+1 🏆)'
+                  : '👑 Kazanan Taraf (+1 🏆)'
+                : '💥 Bu Turda Görev Tamamlanamadı'}
+            </div>
+            <div className="flex flex-wrap justify-center gap-2">
+              {(teamWinners.length > 0 ? teamWinners : sorted).map((p) => (
+                <span
+                  key={p.uid}
+                  className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full bg-white/90 dark:bg-zinc-900/90 border border-amber-400/50 text-xs sm:text-sm font-extrabold text-zinc-900 dark:text-white shadow-sm"
+                >
+                  <span>{p.avatar || '🎮'}</span>
+                  <span>{p.name}</span>
+                  {(scores?.[p.uid] || 0) > 0 && (
+                    <span className="font-mono text-[11px] text-amber-700 dark:text-amber-300">
+                      ({scores[p.uid]})
+                    </span>
                   )}
+                </span>
+              ))}
+            </div>
+          </div>
+
+          {teamWinners.length > 0 && teamOthers.length > 0 && (
+            <div className="px-4 py-3 rounded-2xl bg-zinc-100/90 dark:bg-[#27272a]/85 border border-zinc-200 dark:border-zinc-700/80 flex flex-wrap items-center justify-center gap-2 text-xs text-zinc-600 dark:text-zinc-400">
+              <span className="font-bold">Diğer Oyuncular:</span>
+              {teamOthers.map((p) => (
+                <span
+                  key={p.uid}
+                  className="px-2.5 py-0.5 rounded-full bg-white dark:bg-zinc-900 border border-zinc-200 dark:border-zinc-700 font-semibold text-zinc-800 dark:text-zinc-200"
+                >
+                  {p.avatar || '🎮'} {p.name}
+                </span>
+              ))}
+            </div>
+          )}
+        </div>
+      ) : (
+        <>
+          {slots.length > 0 && (
+            <div className="flex items-end justify-center gap-2.5 sm:gap-4 pt-6 px-2">
+              {slots.map((slot) => {
+                const isWinner = slot.rank === 1;
+                const pts = scores?.[slot.player.uid] || 0;
+                const avatarDisplay =
+                  slot.player.avatar || (slot.player.name?.trim()?.[0] || '?').toUpperCase();
+
+                return (
                   <div
-                    className={`rounded-full flex items-center justify-center border-2 shadow-md ${
-                      isWinner
-                        ? 'w-14 h-14 text-3xl bg-amber-100 dark:bg-amber-500/20 border-amber-400'
-                        : 'w-11 h-11 text-xl bg-zinc-100 dark:bg-[#27272a] border-zinc-300 dark:border-zinc-600'
+                    key={slot.player.uid}
+                    className={`flex flex-col items-center ${
+                      isWinner ? 'w-32 sm:w-36 z-10' : 'w-24 sm:w-28'
                     }`}
                   >
-                    {avatarDisplay}
+                    <div className="relative flex flex-col items-center mb-2">
+                      {isWinner && (
+                        <span className="text-2xl -mb-1 animate-crown-float select-none">👑</span>
+                      )}
+                      <div
+                        className={`rounded-full flex items-center justify-center border-2 shadow-md ${
+                          isWinner
+                            ? 'w-14 h-14 text-3xl bg-amber-100 dark:bg-amber-500/20 border-amber-400'
+                            : 'w-11 h-11 text-xl bg-zinc-100 dark:bg-[#27272a] border-zinc-300 dark:border-zinc-600'
+                        }`}
+                      >
+                        {avatarDisplay}
+                      </div>
+                      <span className="mt-1.5 text-xs sm:text-sm font-extrabold text-zinc-900 dark:text-white truncate max-w-[96px] sm:max-w-[128px]">
+                        {slot.player.name}
+                      </span>
+                    </div>
+
+                    <div
+                      style={{ animationDelay: slot.delay }}
+                      className={`w-full ${slot.heightClass} rounded-t-2xl border-t-2 border-x-2 flex flex-col items-center justify-center px-2 animate-podium-rise ${slot.barStyle}`}
+                    >
+                      <span className="text-xl sm:text-2xl leading-none">{slot.medal}</span>
+                      <span className="mt-1 font-mono font-black text-base sm:text-lg leading-tight">
+                        {pts}
+                      </span>
+                      <span className="text-[10px] font-bold uppercase opacity-80">{unitLabel}</span>
+                    </div>
                   </div>
-                  <span className="mt-1.5 text-xs sm:text-sm font-extrabold text-zinc-900 dark:text-white truncate max-w-[96px] sm:max-w-[128px]">
-                    {slot.player.name}
-                  </span>
-                </div>
-
-                <div
-                  style={{ animationDelay: slot.delay }}
-                  className={`w-full ${slot.heightClass} rounded-t-2xl border-t-2 border-x-2 flex flex-col items-center justify-center px-2 animate-podium-rise ${slot.barStyle}`}
-                >
-                  <span className="text-xl sm:text-2xl leading-none">{slot.medal}</span>
-                  <span className="mt-1 font-mono font-black text-base sm:text-lg leading-tight">
-                    {pts}
-                  </span>
-                  <span className="text-[10px] font-bold uppercase opacity-80">{unitLabel}</span>
-                </div>
-              </div>
-            );
-          })}
-        </div>
-      )}
-
-      {/* 4. VE SONRASI */}
-      {rest.length > 0 && (
-        <div className="space-y-2 text-left pt-2">
-          {rest.map((p, i) => (
-            <div
-              key={p.uid}
-              className="flex justify-between items-center px-4 py-3 rounded-2xl bg-zinc-100 dark:bg-[#27272a] border border-zinc-200 dark:border-zinc-700/80 text-sm"
-            >
-              <span className="font-bold text-zinc-900 dark:text-white flex items-center gap-2">
-                <span className="text-xs font-mono text-zinc-500 w-5">{i + 4}.</span>
-                <span>{p.avatar || '🎮'}</span>
-                <span>{p.name}</span>
-              </span>
-              <span className={`font-mono font-extrabold ${SCORE_TEXT_STYLES[accent]}`}>
-                {scores?.[p.uid] || 0} {unitLabel}
-              </span>
+                );
+              })}
             </div>
-          ))}
-        </div>
+          )}
+
+          {/* 4. VE SONRASI */}
+          {rest.length > 0 && (
+            <div className="space-y-2 text-left pt-2">
+              {rest.map((p, i) => (
+                <div
+                  key={p.uid}
+                  className="flex justify-between items-center px-4 py-3 rounded-2xl bg-zinc-100 dark:bg-[#27272a] border border-zinc-200 dark:border-zinc-700/80 text-sm"
+                >
+                  <span className="font-bold text-zinc-900 dark:text-white flex items-center gap-2">
+                    <span className="text-xs font-mono text-zinc-500 w-5">{i + 4}.</span>
+                    <span>{p.avatar || '🎮'}</span>
+                    <span>{p.name}</span>
+                  </span>
+                  <span className={`font-mono font-extrabold ${SCORE_TEXT_STYLES[accent]}`}>
+                    {scores?.[p.uid] || 0} {unitLabel}
+                  </span>
+                </div>
+              ))}
+            </div>
+          )}
+        </>
       )}
       {/* AI HAKEM MAÇ ÖZETİ & MİNİ ÜNVANLAR */}
       {!hideMatchSummary && matchSummaryCtx.enabled && (

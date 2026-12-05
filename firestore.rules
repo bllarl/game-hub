@@ -1,42 +1,246 @@
 rules_version = '2';
 
+// ===============================================================
+// Assumed Data Model / Varsayılan Veri Modeli (Game Hub v2.2.0)
+// ===============================================================
+//
+// Auth: Firebase Anonymous Auth (PII saklanmaz; yalnızca takma ad ve avatar).
+//
+// 1. Collection: rooms/{roomCode}
+//    Document ID: 4 karakterlik büyük harf/rakam oda kodu
+//    Fields:
+//      - roomCode: string (required, size == 4, immutable, == document ID)
+//      - hostId: string (required, 1..128 chars) - aktif oda kurucusu UID
+//      - status: string (required, enum: 'LOBBY' | 'PLAYING' | 'SCORING' | 'FINISHED')
+//      - gameId: string (optional, 0..64 chars)
+//      - createdAt: int (required, > 0, immutable, epoch ms)
+//      - expiresAt: string (optional, ISO-8601, <= 40 chars)
+//      - refereePersona: string (optional, enum: 'standard' | 'savage' | 'absurd')
+//      - players: map (required, size <= 20) - uid -> Player (optional presenceStatus: 'ready' | 'tea' | 'phone')
+//      - spectators: map (optional, size <= 30) - uid -> Player (optional presenceStatus: 'ready' | 'tea' | 'phone')
+//      - reactions: map (optional) - uid -> ReactionEvent
+//      - voicePeers: map (optional) - uid -> VoicePeerState
+//      - voiceSignals: map (optional) - pairKey -> VoiceSignalPayload
+//      - marathon: map (optional) - MarathonState
+//      - gameState: map (required) - aktif oyunun açık masa durumu
+//
+// 2. Subcollection: rooms/{roomCode}/secrets/{uid}
+//    Document ID: oyuncunun Firebase Auth UID'si
+//    Access: Yalnızca ilgili oyuncu kendi dokümanını okuyabilir (`get`);
+//            listeleme (`list`) herkes için (host dahil) kapalıdır;
+//            yalnızca üst oda mevcutsa ve çağıran kişi oda kurucusuysa (`hostId`)
+//            oluşturulabilir, güncellenebilir veya silinebilir.
+//    Fields:
+//      - Dinamik gizli oyun yükü (rol, gizli kod, ipucu vb.; 1..40 alan)
+//      - updatedAt: int (optional, > 0, epoch ms)
+//
+// 3. Collection: game_ideas/{ideaId}
+//    Document ID: otomatik Firestore ID
+//    Access: Yalnızca oturum açmış kullanıcı kendi UID'siyle oluşturabilir;
+//            okuma, güncelleme ve silme kapalıdır.
+//    Fields:
+//      - senderName: string (<= 80 chars)
+//      - senderUid: string (== request.auth.uid)
+//      - roomCode: string (<= 16 chars)
+//      - summary: map
+//      - transcript: list (<= 100 items)
+//      - status: string ('new')
+//      - createdAt: int (> 0)
+//      - createdAtIso: string (<= 40 chars)
+//
+// ===============================================================
+
 service cloud.firestore {
   match /databases/{database}/documents {
-    // Game Hub — Aktif oyun odaları
-    match /rooms/{roomCode} {
-      // Yalnızca Firebase Anonymous Auth ile oturum açmış istemciler okuyabilir
-      allow read: if request.auth != null;
 
-      // Yeni oda kurulumu: 4 karakterlik kod ve kurucu kendi UID'si olmalı
-      allow create: if request.auth != null
-        && roomCode.size() == 4
-        && request.resource.data.roomCode == roomCode
-        && request.resource.data.hostId == request.auth.uid
-        && request.resource.data.players is map
-        && request.resource.data.players.keys().hasOnly([request.auth.uid]);
+    // ===============================================================
+    // Yardımcı Fonksiyonlar / Helper Functions
+    // ===============================================================
 
-      // Oyun içi gerçek zamanlı güncellemeler (oda kodu ve oluşturulma zamanı değiştirilemez)
-      allow update: if request.auth != null
-        && request.resource.data.roomCode == resource.data.roomCode
-        && request.resource.data.createdAt == resource.data.createdAt;
-
-      // Oda silme: Yalnızca odadaki aktif üye/seyirci veya 24 saatten eski süresi dolmuş oda
-      allow delete: if request.auth != null
-        && (
-          (resource.data.players is map && request.auth.uid in resource.data.players)
-          || (resource.data.spectators is map && request.auth.uid in resource.data.spectators)
-          || (resource.data.createdAt is int && resource.data.createdAt < request.time.toMillis() - 86400000)
-        );
+    function isAuthenticated() {
+      return request.auth != null;
     }
 
-    // Oyun Atölyesi — Oyuncu fikir önerileri (yazmaya açık, dışarıdan okuma/silme kapalı)
+    function isOwner(userId) {
+      return isAuthenticated() && request.auth.uid == userId;
+    }
+
+    function hasOnlyAllowedFields(data, allowedFields) {
+      return data.keys().hasOnly(allowedFields);
+    }
+
+    function areImmutableFieldsUnchanged(fields) {
+      return !request.resource.data.diff(resource.data).affectedKeys().hasAny(fields);
+    }
+
+    function isValidPresenceStatus(status) {
+      return status in ['ready', 'tea', 'phone'];
+    }
+
+    function isValidPlayerEntryPresence(playerEntry) {
+      return playerEntry is map
+        && (!('presenceStatus' in playerEntry) || isValidPresenceStatus(playerEntry.presenceStatus));
+    }
+
+    // Çağıran kullanıcının kendi players/spectators girdisindeki presenceStatus alanını doğrular
+    function isValidCallerPresence(data) {
+      return (
+        !('players' in data && data.players is map && request.auth.uid in data.players)
+        || isValidPlayerEntryPresence(data.players[request.auth.uid])
+      ) && (
+        !('spectators' in data && data.spectators is map && request.auth.uid in data.spectators)
+        || isValidPlayerEntryPresence(data.spectators[request.auth.uid])
+      );
+    }
+
+    // Üst oda belgesi mevcutsa ve çağıran kişi aktif oda kurucusuysa true döner
+    function isRoomHost(roomCode) {
+      return isAuthenticated()
+        && exists(/databases/$(database)/documents/rooms/$(roomCode))
+        && get(/databases/$(database)/documents/rooms/$(roomCode)).data.hostId == request.auth.uid;
+    }
+
+    // ===============================================================
+    // Alan Doğrulayıcılar / Domain Validators (create + update ortak)
+    // ===============================================================
+
+    function isValidRoom(data, roomCode) {
+      return hasOnlyAllowedFields(data, [
+          'roomCode',
+          'hostId',
+          'gameId',
+          'status',
+          'createdAt',
+          'expiresAt',
+          'refereePersona',
+          'players',
+          'spectators',
+          'reactions',
+          'voicePeers',
+          'voiceSignals',
+          'marathon',
+          'gameState'
+        ])
+        && data.keys().hasAll(['roomCode', 'hostId', 'status', 'createdAt', 'players', 'gameState'])
+        && roomCode.size() == 4
+        && data.roomCode is string
+        && data.roomCode == roomCode
+        && data.hostId is string
+        && data.hostId.size() >= 1
+        && data.hostId.size() <= 128
+        && data.status in ['LOBBY', 'PLAYING', 'SCORING', 'FINISHED']
+        && data.createdAt is int
+        && data.createdAt > 0
+        && data.players is map
+        && data.players.size() <= 20
+        && data.gameState is map
+        && (!('gameId' in data) || (data.gameId is string && data.gameId.size() <= 64))
+        && (!('expiresAt' in data) || (data.expiresAt is string && data.expiresAt.size() <= 40))
+        && (!('refereePersona' in data) || data.refereePersona in ['standard', 'savage', 'absurd'])
+        && (!('spectators' in data) || (data.spectators is map && data.spectators.size() <= 30))
+        && (!('reactions' in data) || data.reactions is map)
+        && (!('voicePeers' in data) || data.voicePeers is map)
+        && (!('voiceSignals' in data) || data.voiceSignals is map)
+        && (!('marathon' in data) || data.marathon is map)
+        && isValidCallerPresence(data);
+    }
+
+    function isValidSecretPayload(data) {
+      return data is map
+        && data.size() >= 1
+        && data.size() <= 40
+        && (!('updatedAt' in data) || (data.updatedAt is int && data.updatedAt > 0));
+    }
+
+    function isValidGameIdea(data) {
+      return hasOnlyAllowedFields(data, [
+          'senderName',
+          'senderUid',
+          'roomCode',
+          'summary',
+          'transcript',
+          'status',
+          'createdAt',
+          'createdAtIso'
+        ])
+        && 'senderUid' in data
+        && data.senderUid is string
+        && data.senderUid == request.auth.uid
+        && (!('senderName' in data) || (data.senderName is string && data.senderName.size() <= 80))
+        && (!('roomCode' in data) || (data.roomCode is string && data.roomCode.size() <= 16))
+        && (!('summary' in data) || data.summary is map)
+        && (!('transcript' in data) || (data.transcript is list && data.transcript.size() <= 100))
+        && (!('status' in data) || data.status == 'new')
+        && (!('createdAt' in data) || (data.createdAt is int && data.createdAt > 0))
+        && (!('createdAtIso' in data) || (data.createdAtIso is string && data.createdAtIso.size() <= 40));
+    }
+
+    // ===============================================================
+    // Game Hub — Aktif Oyun Odaları (`rooms/{roomCode}`)
+    // ===============================================================
+    match /rooms/{roomCode} {
+      // Yalnızca Firebase Anonymous Auth ile oturum açmış istemciler okuyabilir
+      // (oda bağlantısı + süresi dolmuş oda temizleme sorgularıyla uyumlu)
+      allow read: if isAuthenticated();
+
+      // Yeni oda kurulumu: 4 karakterlik kod, kurucu kendi UID'si olmalı,
+      // players haritasında yalnızca kurucunun kendisi bulunmalı ve presenceStatus geçerli olmalı
+      allow create: if isAuthenticated()
+        && isValidRoom(request.resource.data, roomCode)
+        && request.resource.data.hostId == request.auth.uid
+        && request.resource.data.status == 'LOBBY'
+        && request.auth.uid in request.resource.data.players
+        && request.resource.data.players.keys().hasOnly([request.auth.uid])
+        && (!('spectators' in request.resource.data) || request.resource.data.spectators.size() == 0);
+
+      // Oyun içi gerçek zamanlı güncellemeler:
+      // - roomCode ve createdAt değiştirilemez
+      // - joinRoom, heartbeat, presenceStatus, gameState, voicePeers/voiceSignals,
+      //   otomatik host devri ve host maraton/puanlama/sıfırlama akışlarıyla uyumlu
+      allow update: if isAuthenticated()
+        && isValidRoom(request.resource.data, roomCode)
+        && areImmutableFieldsUnchanged(['roomCode', 'createdAt']);
+
+      // Oda silme: Yalnızca odadaki aktif üye/seyirci veya 24 saatten eski süresi dolmuş oda
+      allow delete: if isAuthenticated()
+        && (
+          ('players' in resource.data && resource.data.players is map && request.auth.uid in resource.data.players)
+          || ('spectators' in resource.data && resource.data.spectators is map && request.auth.uid in resource.data.spectators)
+          || ('createdAt' in resource.data && resource.data.createdAt is int && resource.data.createdAt < request.time.toMillis() - 86400000)
+        );
+
+      // ===============================================================
+      // Gizli Oyuncu Kasası (`rooms/{roomCode}/secrets/{uid}`)
+      // ===============================================================
+      // Her oyuncu yalnızca kendi gizli dokümanını okuyabilir (`get`).
+      // Host dahil hiç kimse başka oyuncunun sırrını okuyamaz veya koleksiyonu listeleyemez (`list: false`).
+      // Yalnızca üst oda mevcutsa ve aktif oda kurucusu (`hostId`) ise yazabilir/silebilir.
+      match /secrets/{uid} {
+        allow get: if isOwner(uid);
+        allow list: if false;
+
+        allow create, update: if isRoomHost(roomCode)
+          && uid.size() >= 1
+          && uid.size() <= 128
+          && isValidSecretPayload(request.resource.data);
+
+        allow delete: if isRoomHost(roomCode);
+      }
+    }
+
+    // ===============================================================
+    // Oyun Atölyesi — Oyuncu Fikir Önerileri (`game_ideas/{ideaId}`)
+    // ===============================================================
+    // Yazmaya (create) açık, dışarıdan okuma/güncelleme/silme tamamen kapalı
     match /game_ideas/{ideaId} {
-      allow create: if request.auth != null
-        && request.resource.data.senderUid == request.auth.uid;
+      allow create: if isAuthenticated()
+        && isValidGameIdea(request.resource.data);
       allow read, update, delete: if false;
     }
 
-    // Diğer tüm koleksiyonlar varsayılan olarak kapalı
+    // ===============================================================
+    // Varsayılan Reddet / Default Deny
+    // ===============================================================
     match /{document=**} {
       allow read, write: if false;
     }

@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react';
-import { GAME_REGISTRY, getGameById } from '../../games/registry';
+import { getGameById, getMarathonEligibleGames } from '../../games/registry';
 import { sortMarathonTotals } from '../marathon';
 import { sound } from '../sound';
 import type { MarathonState, Player } from '../types';
@@ -46,9 +46,9 @@ export function MarathonIntermission({
   const playerCount = players.length;
   const nextGameBlocked = Boolean(nextGame && playerCount < nextGame.minPlayers);
 
-  // Değiştirilebilecek alternatif oyunlar (henüz maraton kuyruğunda olmayan ve oyuncu sayısı uyan)
-  const swapCandidates = GAME_REGISTRY.filter(
-    (g) => !marathon.queue.includes(g.id) && playerCount >= g.minPlayers
+  // Değiştirilebilecek alternatif oyunlar (maratona uygun, henüz kuyrukta olmayan ve oyuncu sayısı uyan)
+  const swapCandidates = getMarathonEligibleGames().filter(
+    (g) => !marathon.queue.includes(g.id) && playerCount >= g.minPlayers && playerCount <= g.maxPlayers
   );
 
   return (

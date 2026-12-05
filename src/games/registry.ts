@@ -1,5 +1,18 @@
 import { lazy } from 'react';
-import type { GamePlugin } from '../core/types';
+import type { GameCategory, GamePlugin } from '../core/types';
+
+export interface GameCategoryMeta {
+  id: GameCategory;
+  label: string;
+  icon: string;
+}
+
+export const GAME_CATEGORIES: GameCategoryMeta[] = [
+  { id: 'party', label: 'Parti & Bilgi', icon: '🎉' },
+  { id: 'deduction', label: 'Sosyal Çıkarım', icon: '🕵️' },
+  { id: 'duel', label: 'Zekâ & Düello', icon: '🧠' },
+  { id: 'coop', label: 'İş Birliği & Senaryo', icon: '🤝' },
+];
 
 const EverythingQuiz = lazy(() =>
   import('./everything-quiz/EverythingQuiz').then((m) => ({ default: m.EverythingQuiz }))
@@ -33,6 +46,10 @@ export const GAME_REGISTRY: GamePlugin[] = [
       'Her soru için 20 saniyen var; süre bitmeden şıkkını değiştirebilirsin.',
       'Doğru cevap +100 puan getirir; zirvede eşitlik olursa uzatma turları açılır.',
     ],
+    category: 'party',
+    pace: 'quick',
+    marathonEligible: true,
+    resultMode: 'ranked',
     minPlayers: 2,
     maxPlayers: 12,
     component: EverythingQuiz,
@@ -46,6 +63,10 @@ export const GAME_REGISTRY: GamePlugin[] = [
       'Doğru cevaba en yakın tahmini yapan puanı kapar; aynı farkta daha hızlı gönderen öne geçer.',
       'Sayıyı birebir tutturan oyuncu ekstra tam isabet bonusu alır.',
     ],
+    category: 'party',
+    pace: 'quick',
+    marathonEligible: true,
+    resultMode: 'ranked',
     minPlayers: 2,
     maxPlayers: 12,
     component: ClosestGuess,
@@ -59,6 +80,10 @@ export const GAME_REGISTRY: GamePlugin[] = [
       '15 saniye içinde bunun gerçek bir bilgi mi yoksa inandırıcı bir blöf mü olduğuna karar ver.',
       'Doğru sezgi +100 puan kazandırır.',
     ],
+    category: 'party',
+    pace: 'quick',
+    marathonEligible: true,
+    resultMode: 'ranked',
     minPlayers: 2,
     maxPlayers: 12,
     component: TrueOrBluff,
@@ -72,6 +97,10 @@ export const GAME_REGISTRY: GamePlugin[] = [
       'Her hamle için 12 saniyen var; mayına basan veya süresi dolan patlar, hayatta kalan diğer herkes +100 puan alır.',
       'Oyun boyu 1 kez 🔄 Yön Değiştir ve 1 kez ⏭️ Pas Geç kartıyla sırayı rakiplerine itebilirsin.',
     ],
+    category: 'duel',
+    pace: 'quick',
+    marathonEligible: true,
+    resultMode: 'ranked',
     minPlayers: 2,
     maxPlayers: 12,
     component: HotCold,
@@ -85,6 +114,10 @@ export const GAME_REGISTRY: GamePlugin[] = [
       'Aynı anda 3 hamleden birini seçersin: 🛡️ Kalkan, 🥷 Zorla Takas veya 🤝 Barışçıl Kal (+50 bonus).',
       'Oyun boyu sadece 2 Kalkan hakkın var; kalkanı bitmiş rakipleri takip et!',
     ],
+    category: 'deduction',
+    pace: 'quick',
+    marathonEligible: true,
+    resultMode: 'ranked',
     minPlayers: 3,
     maxPlayers: 12,
     component: BoxDuel,
@@ -98,6 +131,10 @@ export const GAME_REGISTRY: GamePlugin[] = [
       'Eşleşen çifti bulursan puanı kapar ve bir hamle hakkı daha kazanırsın; üst üste bulmak 🔥 seri bonusu verir.',
       'Masa bittiğinde 1. sırada eşitlik varsa liderler arasında 3×4 uzatma masası açılır.',
     ],
+    category: 'duel',
+    pace: 'quick',
+    marathonEligible: true,
+    resultMode: 'ranked',
     minPlayers: 2,
     maxPlayers: 12,
     component: MemoryMatch,
@@ -111,11 +148,19 @@ export const GAME_REGISTRY: GamePlugin[] = [
       '6 alanı doğru harfle ilk bitiren kalan süreyi 10 saniyeye çeker; süre dolunca hakem cevapları kontrol eder.',
       'Benzersiz doğru cevap +10, başka biriyle aynı cevap +5 puan kazandırır; karara katılmazsan oylama açabilirsin.',
     ],
+    category: 'party',
+    pace: 'quick',
+    marathonEligible: true,
+    resultMode: 'ranked',
     minPlayers: 2,
     maxPlayers: 12,
     component: IsimSehir,
   },
 ];
+
+export function getMarathonEligibleGames(): GamePlugin[] {
+  return GAME_REGISTRY.filter((g) => g.marathonEligible !== false);
+}
 
 export function getGameById(id: string): GamePlugin | undefined {
   return GAME_REGISTRY.find((g) => g.id === id);

@@ -1,4 +1,4 @@
-import { GAME_REGISTRY } from '../games/registry';
+import { getMarathonEligibleGames } from '../games/registry';
 import type {
   MarathonLegPlayerScore,
   MarathonLegResult,
@@ -208,8 +208,11 @@ export function pickRandomMarathonQueue(
   playerCount: number
 ): string[] {
   const effectiveCount = Math.max(playerCount, 2);
-  const eligible = GAME_REGISTRY.filter((g) => effectiveCount >= g.minPlayers);
-  const pool = eligible.length >= length ? [...eligible] : [...GAME_REGISTRY];
+  const marathonGames = getMarathonEligibleGames();
+  const eligible = marathonGames.filter(
+    (g) => effectiveCount >= g.minPlayers && effectiveCount <= g.maxPlayers
+  );
+  const pool = eligible.length >= length ? [...eligible] : [...marathonGames];
 
   for (let i = pool.length - 1; i > 0; i--) {
     const j = Math.floor(Math.random() * (i + 1));
