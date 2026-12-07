@@ -169,6 +169,15 @@ function getProgressLabel(gameId: string, gs: Record<string, unknown>): string |
       return `Ortak Kasa (${Number(gs.codeLength || 4)} hane)`;
     }
   }
+  if (gameId === 'operation-zero') {
+    const mods = Array.isArray(gs.moduleStates)
+      ? (gs.moduleStates as Array<{ solved?: boolean }>)
+      : [];
+    if (mods.length > 0 && gs.phase && gs.phase !== 'setup') {
+      const solvedCount = mods.filter((m) => Boolean(m?.solved)).length;
+      return `${solvedCount} / ${mods.length} Modül`;
+    }
+  }
   return null;
 }
 
@@ -229,6 +238,13 @@ function hasPlayerActedInCurrentTurn(
       return { applicable: true, acted: false, label: 'Sıra Onda' };
     }
     return { applicable: true, acted: true, label: 'Sıra Bekliyor' };
+  }
+
+  if (gameId === 'operation-zero' && (phase === 'playing' || phase === 'finished')) {
+    if (gs.technicianUid === uid) {
+      return { applicable: true, acted: true, label: '🔧 Teknisyen' };
+    }
+    return { applicable: true, acted: true, label: '📘 Uzman' };
   }
 
   return { applicable: false, acted: false, label: '' };
@@ -1166,6 +1182,184 @@ export function RoomInspectorDrawer({
                   </div>
                 );
               })}
+            </div>
+          )}
+        </div>
+      );
+    }
+
+    // 10. OPERATION-ZERO (Asimetrik Co-op Cihaz Çözme)
+    if (gameId === 'operation-zero') {
+      const techUid = String(gs.technicianUid || '');
+      const manualRevision = String(gs.manualRevision || '');
+      const assignmentsMap = asRecord(gs.expertAssignments);
+      const techSecret = asRecord(detail.secrets[techUid]);
+      const device = asRecord(techSecret.device);
+      const indicator = asRecord(device.indicator);
+      const secretModules = Array.isArray(techSecret.modules)
+        ? (techSecret.modules as Array<{
+            id: string;
+            type: string;
+            title: string;
+            icon: string;
+            solutionText: string;
+          }>)
+        : [];
+      const finalModules = Array.isArray(gs.finalModules)
+        ? (gs.finalModules as Array<{
+            id: string;
+            type: string;
+            title: string;
+            icon: string;
+            solved: boolean;
+            solutionText: string;
+          }>)
+        : [];
+      const moduleStates = Array.isArray(gs.moduleStates)
+        ? (gs.moduleStates as Array<{
+            id: string;
+            type: string;
+            title: string;
+            icon: string;
+            solved: boolean;
+            strikes?: number;
+          }>)
+        : [];
+
+      const secretById = new Map(secretModules.map((m) => [m.id, m]));
+      const finalById = new Map(finalModules.map((m) => [m.id, m]));
+      const strikes = Number(gs.strikes || 0);
+      const maxStrikes = Number(gs.maxStrikes || 3);
+      const experts = players.filter((p) => p.uid !== techUid);
+      const modShortName: Record<string, string> = {
+        wires: '🔌 Kablo',
+        keypad: '🔣 Sembol',
+        button: '🔴 Buton',
+        cipher: '🔐 Şifre',
+        signal: '📡 Sinyal',
+      };
+
+      return (
+        <div className="space-y-3">
+          {/* Rol Dağılımı, Dinamik Kılavuz Revizyonu, Hata ve Cihaz Bilgileri */}
+          <div className="p-4 rounded-2xl bg-rose-500/10 border border-rose-400/40 space-y-2.5">
+            <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
+              <div className="flex flex-wrap items-center gap-2">
+                <span className="font-black text-rose-900 dark:text-rose-200">
+                  🔧 Teknisyen: {techUid ? playerNameByUid(techUid) : '—'}
+                </span>
+                {manualRevision && (
+                  <span className="px-2 py-0.5 rounded-md bg-amber-500/20 border border-amber-400/50 font-mono text-[10px] font-black text-amber-900 dark:text-amber-200">
+                    Kılavuz Rev. {manualRevision}
+                  </span>
+                )}
+              </div>
+              <span className="px-2.5 py-0.5 rounded-full bg-rose-500/20 border border-rose-400/45 font-mono font-black text-rose-800 dark:text-rose-200">
+                ❌ Hata: {strikes} / {maxStrikes}
+              </span>
+            </div>
+
+            {experts.length > 0 && (
+              <div className="flex flex-wrap items-center gap-1.5 text-[11px]">
+                <span className="font-bold text-zinc-500 dark:text-zinc-400">
+                  📘 İzole Uzman Kılavuzları:
+                </span>
+                {experts.map((ex) => {
+                  const exSecret = asRecord(detail.secrets[ex.uid]);
+                  const fromSecret = Array.isArray(exSecret.assignedModuleTypes)
+                    ? (exSecret.assignedModuleTypes as string[])
+                    : [];
+                  const fromState = Array.isArray(assignmentsMap[ex.uid])
+                    ? (assignmentsMap[ex.uid] as string[])
+                    : [];
+                  const assigned = fromSecret.length > 0 ? fromSecret : fromState;
+                  return (
+                    <span
+                      key={ex.uid}
+                      className="px-2.5 py-0.5 rounded-full bg-white dark:bg-zinc-900 border border-zinc-200 dark:border-zinc-700 font-bold text-zinc-800 dark:text-zinc-200"
+                    >
+                      {ex.avatar || '📘'} {ex.name}
+                      {assigned.length > 0
+                        ? ` → ${assigned.map((t) => modShortName[t] || t).join(', ')}`
+                        : ' (atanmadı)'}
+                    </span>
+                  );
+                })}
+              </div>
+            )}
+
+            {typeof device.serial === 'string' && (
+              <div className="flex flex-wrap items-center gap-2 pt-1 text-[11px] font-mono font-bold text-zinc-800 dark:text-zinc-200">
+                <span className="px-2 py-0.5 rounded-lg bg-white/80 dark:bg-zinc-950 border border-zinc-200 dark:border-zinc-800">
+                  Seri: {device.serial} ({device.serialLastDigitOdd ? 'Tek' : 'Çift'})
+                </span>
+                <span className="px-2 py-0.5 rounded-lg bg-white/80 dark:bg-zinc-950 border border-zinc-200 dark:border-zinc-800">
+                  🔋 {Number(device.batteries || 0)} Pil
+                </span>
+                {typeof indicator.label === 'string' && (
+                  <span className="px-2 py-0.5 rounded-lg bg-white/80 dark:bg-zinc-950 border border-zinc-200 dark:border-zinc-800">
+                    {indicator.lit ? '🟡' : '⚫'} {indicator.label}
+                  </span>
+                )}
+              </div>
+            )}
+          </div>
+
+          {/* Modül Durumları + Admin İçin Dinamik Gerçek Çözümler */}
+          <div className="space-y-2">
+            <div className="text-[11px] font-extrabold uppercase tracking-wider text-zinc-500 dark:text-zinc-400">
+              🧩 Dinamik Modüller & Gerçek Çözümler (Yalnızca Admin Görür)
+            </div>
+            {moduleStates.length === 0 ? (
+              <FallbackGameView gs={gs} />
+            ) : (
+              moduleStates.map((mod) => {
+                const solutionText =
+                  secretById.get(mod.id)?.solutionText ||
+                  finalById.get(mod.id)?.solutionText ||
+                  'Gizli çözüm verisi bekleniyor.';
+                return (
+                  <div
+                    key={mod.id}
+                    className={`p-3 rounded-xl border space-y-1 text-xs ${
+                      mod.solved
+                        ? 'bg-emerald-500/10 border-emerald-500/40'
+                        : 'bg-white dark:bg-zinc-900/80 border-zinc-200 dark:border-zinc-800'
+                    }`}
+                  >
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="font-black text-zinc-900 dark:text-white">
+                        {mod.icon} {mod.title}
+                      </span>
+                      <div className="flex items-center gap-1.5 shrink-0">
+                        {Number(mod.strikes || 0) > 0 && (
+                          <span className="px-2 py-0.5 rounded-full bg-rose-500/15 text-rose-700 dark:text-rose-300 font-mono text-[10px] font-black">
+                            {mod.strikes} hata
+                          </span>
+                        )}
+                        <span
+                          className={`px-2 py-0.5 rounded-full text-[10px] font-extrabold ${
+                            mod.solved
+                              ? 'bg-emerald-500/20 text-emerald-700 dark:text-emerald-300'
+                              : 'bg-amber-500/15 text-amber-800 dark:text-amber-300'
+                          }`}
+                        >
+                          {mod.solved ? '✓ Çözüldü' : '⏳ Bekliyor'}
+                        </span>
+                      </div>
+                    </div>
+                    <div className="text-[11px] font-semibold text-indigo-700 dark:text-indigo-300">
+                      🔑 {solutionText}
+                    </div>
+                  </div>
+                );
+              })
+            )}
+          </div>
+
+          {detail.secretsError && (
+            <div className="p-2.5 rounded-xl bg-amber-500/10 border border-amber-400/40 text-[11px] font-semibold text-amber-800 dark:text-amber-200">
+              ⚠️ {detail.secretsError}
             </div>
           )}
         </div>

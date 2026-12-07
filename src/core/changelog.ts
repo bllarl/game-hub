@@ -8,6 +8,21 @@ export interface ReleaseNote {
 
 export const RELEASES: ReleaseNote[] = [
 {
+    version: '2.6.0',
+    date: '08.12.2026',
+    title: 'Yeni İş Birliği Oyunu: 💣 Operasyon: Sıfır & Yenilenen Üst Menü',
+    highlights: [
+      'Yeni 2–6 kişilik asimetrik İş Birliği oyunu 💣 Operasyon: Sıfır yayında! Bir kişi cihazın başında Teknisyen olur, diğerleri yalnızca kendilerine atanan Teknik Çözüm Kılavuzu sayfalarından konuşup yönlendirir.',
+      'Her maçta ezberlenemeyen yepyeni bir Kılavuz Revizyonu (#XXXX) üretilir: 🔌 Kablo Devresi, 🔣 Sembol Tuş Takımı, 🔴 Güvenlik Butonu, 🔐 Şifre Çarkı ve 📡 Sinyal Frekansı kuralları her elde sıfırdan yenilenir.',
+      'Çoklu uzmanlarda tüm aktif kılavuz başlıkları ekranda görünür: sende olanlar "Sende" rozetiyle açılır, diğer uzmanların sekmeleri ise 🔒 kilitli rozetle sorumlu arkadaşının adıyla gösterilir.',
+      'Üst menü sadeleştirilip tek satırda taşmayan modern bir Araçlar Menüsü (☰) ile yenilendi; bildirim ayarları penceresi tüm ekranlarda tam ortada açılacak şekilde güncellendi.',
+    ],
+    fixes: [
+      'Teknisyen bağlantısı koparsa tek tıkla "🔧 Cihazı Devral", bir Uzman ayrılırsa sahipsiz kalan kılavuzların kalan uzmanlara otomatik/tek tıkla aktarılması eklendi.',
+      'Görev sonunda tüm modüllerin gerçek çözümleri döküm kartında gösterilir; ekip zaferi ve skor kartı paylaşımı iş birliği sonuçlarına göre düzenlendi.',
+    ],
+},
+{
     version: '2.5.0',
     date: '07.12.2026',
     title: 'Oyun İçi Dengeleme, Kural Senkronizasyonu & Vitrin İyileştirmeleri',

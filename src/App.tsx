@@ -31,7 +31,11 @@ import {
   syncPushSubscriptionMeta,
   usePushNotifications,
 } from './core/pushNotifications';
-import { PushNotificationControl } from './core/components/PushNotificationControl';
+import {
+  PushNotificationControl,
+  PushNotificationModal,
+} from './core/components/PushNotificationControl';
+import { HeaderToolsMenu } from './core/components/HeaderToolsMenu';
 import { WhatsNewModal } from './core/components/WhatsNewModal';
 import { useVoiceChat } from './core/useVoiceChat';
 import { useWakeLock } from './core/useWakeLock';
@@ -310,6 +314,20 @@ function getGameMeta(
     });
   }
 
+  if (key.includes('operation-zero') || key.includes('operasyon')) {
+    return applyOverrides({
+      tag: 'Asimetrik Co-op',
+      duration: '~4 dk',
+      icon: '💣',
+      accentBar: 'from-rose-600 via-amber-500 to-emerald-500',
+      badge: 'bg-rose-500/15 text-rose-700 dark:text-rose-200 border-rose-400/45',
+      glow: 'hover:border-rose-400/80 hover:shadow-[0_14px_34px_-16px_rgba(244,63,94,0.45)]',
+      btn: 'bg-rose-600 hover:bg-rose-500 text-white shadow-[0_4px_0_#881337]',
+      ambientTop: 'bg-rose-500/20 dark:bg-rose-600/22',
+      ambientBottom: 'bg-amber-400/20 dark:bg-emerald-500/18',
+    });
+  }
+
   if (key.includes('mayın') || key.includes('mine') || key.includes('💣')) {
     return applyOverrides({
       tag: 'Sabotaj',
@@ -512,9 +530,13 @@ function PoweredByBadge({
 function ThemeToggleButton({
   theme,
   onToggle,
+  iconOnly = false,
+  className = '',
 }: {
   theme: ThemeMode;
   onToggle: () => void;
+  iconOnly?: boolean;
+  className?: string;
 }) {
   const isDark = theme === 'dark';
 
@@ -524,12 +546,14 @@ function ThemeToggleButton({
       onClick={onToggle}
       aria-label={isDark ? 'Aydınlık temaya geç' : 'Karanlık temaya geç'}
       title={isDark ? 'Aydınlık Tema' : 'Karanlık Tema'}
-      className="group relative inline-flex items-center gap-2 px-3.5 py-1.5 rounded-full bg-zinc-100/90 dark:bg-[#27272a]/90 hover:bg-zinc-200 dark:hover:bg-zinc-700 border border-zinc-300/90 dark:border-zinc-700/80 text-zinc-800 dark:text-zinc-100 text-xs font-bold shadow-sm bento-press cursor-pointer"
+      className={`group relative inline-flex items-center justify-center gap-2 rounded-full bg-zinc-100/90 dark:bg-[#27272a]/90 hover:bg-zinc-200 dark:hover:bg-zinc-700 border border-zinc-300/90 dark:border-zinc-700/80 text-zinc-800 dark:text-zinc-100 text-xs font-bold shadow-sm bento-press cursor-pointer shrink-0 ${
+        iconOnly ? 'w-8 h-8 sm:w-9 sm:h-9' : 'px-3.5 py-1.5'
+      } ${className}`}
     >
       <span key={theme} className="text-sm leading-none animate-theme-icon select-none">
         {isDark ? '☀️' : '🌙'}
       </span>
-      <span className="hidden sm:inline">{isDark ? 'Aydınlık' : 'Karanlık'}</span>
+      {!iconOnly && <span className="hidden sm:inline">{isDark ? 'Aydınlık' : 'Karanlık'}</span>}
     </button>
   );
 }
@@ -761,6 +785,7 @@ export default function App({
   const [joinCode, setJoinCode] = useState<string>(() => getRoomCodeFromUrl() || '');
   const [copied, setCopied] = useState(false);
   const [ideaModalOpen, setIdeaModalOpen] = useState(false);
+  const [notifModalOpen, setNotifModalOpen] = useState(false);
   const [reactionCooldown, setReactionCooldown] = useState(false);
   const [bubbles, setBubbles] = useState<FloatingBubble[]>([]);
   const [showConfetti, setShowConfetti] = useState(false);
@@ -940,8 +965,11 @@ export default function App({
 
     if (isFinished && !prevFinishedRef.current) {
       prevFinishedRef.current = true;
+      const isCoopDefeat =
+        gs.outcome?.outcomeType === 'coop' &&
+        (gs.outcome.winnerUids?.length || 0) === 0;
 
-      if (!isMarathonActive) {
+      if (!isMarathonActive && !isCoopDefeat) {
         setShowConfetti(true);
         sound.confetti();
         const timer = setTimeout(() => setShowConfetti(false), 3500);
@@ -1329,6 +1357,16 @@ export default function App({
           }}
         />
       )}
+
+      <PushNotificationModal
+        open={notifModalOpen}
+        onClose={() => setNotifModalOpen(false)}
+        status={push.status}
+        busy={push.busy}
+        errorMessage={push.errorMessage}
+        onSubscribe={push.subscribe}
+        onUnsubscribe={push.unsubscribe}
+      />
     </>
   );
 
@@ -1350,34 +1388,34 @@ export default function App({
             onDismiss={setDismissedAnnouncementKey}
           />
         <div className="w-full game-surface border border-zinc-200/90 dark:border-zinc-800/90 rounded-3xl p-7 space-y-5">
-          <div className="flex items-center justify-between gap-2">
-            <span className="inline-flex items-center gap-1.5 text-[11px] font-extrabold uppercase tracking-wider px-2.5 py-1 rounded-full bg-indigo-500/10 dark:bg-indigo-500/15 text-indigo-700 dark:text-indigo-300 border border-indigo-400/30">
+          <div className="flex items-center justify-between gap-2 min-w-0">
+            <span className="inline-flex items-center gap-1.5 text-[11px] font-extrabold uppercase tracking-wider px-2.5 py-1 rounded-full bg-indigo-500/10 dark:bg-indigo-500/15 text-indigo-700 dark:text-indigo-300 border border-indigo-400/30 truncate">
               ● Parti Platformu
             </span>
-            <div className="flex items-center gap-1.5">
-              {adminAuth.isAdmin && onOpenAdminPanel && (
-                <button
-                  type="button"
-                  onClick={() => {
-                    sound.select();
-                    onOpenAdminPanel();
-                  }}
-                  className="inline-flex items-center gap-1 px-3 py-1.5 rounded-full bg-indigo-600/15 hover:bg-indigo-600/25 border border-indigo-500/40 text-indigo-700 dark:text-indigo-200 text-xs font-extrabold transition cursor-pointer"
-                >
-                  <span>🛡️</span>
-                  <span>Panel</span>
-                </button>
-              )}
+            <div className="flex items-center gap-1.5 shrink-0">
               <PushNotificationControl
                 status={push.status}
-                busy={push.busy}
-                errorMessage={push.errorMessage}
-                onSubscribe={push.subscribe}
-                onUnsubscribe={push.unsubscribe}
-                onClearError={push.clearError}
-                compact
+                onOpen={() => {
+                  push.clearError();
+                  setNotifModalOpen(true);
+                }}
+                iconOnly
               />
-              <ThemeToggleButton theme={theme} onToggle={handleToggleTheme} />
+              <ThemeToggleButton theme={theme} onToggle={handleToggleTheme} iconOnly />
+              <HeaderToolsMenu
+                theme={theme}
+                onToggleTheme={handleToggleTheme}
+                pushStatus={push.status}
+                onOpenNotifications={() => {
+                  push.clearError();
+                  setNotifModalOpen(true);
+                }}
+                version={currentVersion}
+                updateAvailable={updateAvailable}
+                onOpenWhatsNew={openWhatsNew}
+                isAdmin={adminAuth.isAdmin}
+                onOpenAdminPanel={onOpenAdminPanel}
+              />
             </div>
           </div>
 
@@ -1613,147 +1651,39 @@ export default function App({
       )}
 
       <div className="relative z-10 w-full max-w-3xl space-y-5">
-        {/* ÜST MENÜ */}
-        <header className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2 p-2.5 sm:px-4 sm:py-3 rounded-2xl sm:rounded-full bg-white/85 dark:bg-zinc-900/85 border border-zinc-200/80 dark:border-zinc-800/90 backdrop-blur-md shadow-sm">
-          {/* 1. SATIR: Sol = Oda Kodu & Davet | Sağ (Mobil) = Lobi & Çık */}
-          <div className="flex items-center justify-between gap-2 min-w-0">
-            <div className="flex items-center gap-1.5 min-w-0">
-              <button
-                type="button"
-                onClick={() => handleCopyInvite(room.roomCode)}
-                title="Davet bağlantısını kopyala"
-                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full bg-indigo-500/15 hover:bg-indigo-500/25 border border-indigo-400/35 text-indigo-700 dark:text-indigo-200 font-mono font-black text-xs sm:text-sm tracking-wider transition cursor-pointer"
-              >
-                <span>{room.roomCode}</span>
-                <span className="text-xs">{copied ? '✓' : '🔗'}</span>
-              </button>
+        {/* ÜST MENÜ — Tek satır, taşmasız, kompakt ve temiz araç menülü */}
+        <header className="flex items-center justify-between gap-2 px-2.5 sm:px-3.5 py-2 rounded-full bg-white/85 dark:bg-zinc-900/85 border border-zinc-200/80 dark:border-zinc-800/90 backdrop-blur-md shadow-sm min-w-0">
+          {/* SOL: Oda Kodu + Paylaş + (geniş ekranda aktif oyun adı) */}
+          <div className="flex items-center gap-1.5 min-w-0">
+            <button
+              type="button"
+              onClick={() => handleCopyInvite(room.roomCode)}
+              title="Davet bağlantısını kopyala"
+              className="inline-flex items-center gap-1.5 px-2.5 sm:px-3 py-1.5 rounded-full bg-indigo-500/15 hover:bg-indigo-500/25 border border-indigo-400/35 text-indigo-700 dark:text-indigo-200 font-mono font-black text-xs sm:text-sm tracking-wider transition cursor-pointer shrink-0"
+            >
+              <span>{room.roomCode}</span>
+              <span className="text-xs">{copied ? '✓' : '🔗'}</span>
+            </button>
 
-              <button
-                type="button"
-                onClick={() => void handleShareInvite(room.roomCode)}
-                title="Davet linkini paylaş"
-                className="w-8 h-8 rounded-full bg-emerald-500/15 hover:bg-emerald-500/25 border border-emerald-400/35 text-emerald-700 dark:text-emerald-300 flex items-center justify-center text-sm transition cursor-pointer shrink-0"
-              >
-                📤
-              </button>
-            </div>
+            <button
+              type="button"
+              onClick={() => void handleShareInvite(room.roomCode)}
+              title="Davet linkini paylaş"
+              aria-label="Davet linkini paylaş"
+              className="w-8 h-8 rounded-full bg-emerald-500/15 hover:bg-emerald-500/25 border border-emerald-400/35 text-emerald-700 dark:text-emerald-300 flex items-center justify-center text-sm transition cursor-pointer shrink-0"
+            >
+              📤
+            </button>
 
-            {/* Mobilde sağ üstte Lobi ve Çık */}
-            <div className="flex sm:hidden items-center gap-1.5 shrink-0">
-              {isHost && room.status === 'PLAYING' && !isMarathonActive && (
-                <button
-                  type="button"
-                  onClick={() => {
-                    sound.swoosh();
-                    updateRoomStatus('LOBBY');
-                  }}
-                  className="text-xs px-2.5 py-1.5 rounded-full bg-zinc-100/90 dark:bg-zinc-800/90 hover:bg-zinc-200 dark:hover:bg-zinc-700 border border-zinc-300/80 dark:border-zinc-700 text-zinc-800 dark:text-zinc-100 font-bold transition cursor-pointer"
-                >
-                  ← Lobi
-                </button>
-              )}
-              <button
-                type="button"
-                onClick={async () => {
-                  sound.select();
-                  if (inVoice) {
-                    await leaveVoice();
-                  }
-                  await leaveRoom();
-                }}
-                className="text-xs px-3 py-1.5 rounded-full bg-rose-500/10 hover:bg-rose-500/20 border border-rose-500/30 text-rose-600 dark:text-rose-300 font-bold transition cursor-pointer"
-              >
-                Çık
-              </button>
-            </div>
+            {room.status === 'PLAYING' && activeGame && (
+              <span className="hidden md:inline-block text-xs font-extrabold text-zinc-600 dark:text-zinc-300 truncate max-w-[160px] pl-1">
+                {activeGame.name}
+              </span>
+            )}
           </div>
 
-          {/* 2. SATIR (Mobilde tam genişlik bar, masaüstünde sağ taraf): Ses Odası + Tema */}
-          <div className="flex items-center justify-between sm:justify-end gap-1.5 sm:gap-2 pt-1.5 sm:pt-0 border-t border-zinc-200/70 dark:border-zinc-800/80 sm:border-t-0">
-            {(appConfig.features.voiceChatEnabled || inVoice) && (!inVoice ? (
-              <button
-                type="button"
-                disabled={joiningVoice}
-                onClick={() => {
-                  sound.select();
-                  void joinVoice();
-                }}
-                title="Canlı sesli sohbete katıl"
-                className="flex-1 sm:flex-initial inline-flex items-center justify-center gap-1.5 text-xs font-bold px-3 py-1.5 rounded-full bg-indigo-500/15 hover:bg-indigo-500/25 border border-indigo-500/35 text-indigo-700 dark:text-indigo-300 disabled:opacity-50 transition cursor-pointer"
-              >
-                <span>🎙️</span>
-                <span>{joiningVoice ? 'Bağlanıyor...' : 'Sese Katıl'}</span>
-                {activeVoiceCount > 0 && (
-                  <span className="px-1.5 py-0.5 rounded-full bg-emerald-500 text-zinc-950 font-mono text-[10px] font-black">
-                    {activeVoiceCount}
-                  </span>
-                )}
-              </button>
-            ) : (
-              <div className="flex-1 sm:flex-initial inline-flex items-center justify-between sm:justify-start gap-1 p-0.5 rounded-full bg-emerald-500/15 border border-emerald-500/40">
-                <button
-                  type="button"
-                  onClick={() => {
-                    sound.select();
-                    void toggleVoiceMute();
-                  }}
-                  title={isVoiceMuted ? 'Mikrofonu Aç' : 'Mikrofonu Kapat'}
-                  className={`inline-flex items-center gap-1.5 text-xs font-extrabold px-2.5 py-1 rounded-full transition cursor-pointer ${
-                    isVoiceMuted
-                      ? 'bg-rose-500 text-white'
-                      : 'bg-emerald-500 text-zinc-950'
-                  }`}
-                >
-                  <span>{isVoiceMuted ? '🔇' : '🎙️'}</span>
-                  <span>{isVoiceMuted ? 'Kapalı' : 'Açık'}</span>
-                </button>
-                <span
-                  title="Sesteki kişi sayısı"
-                  className="px-2 text-[11px] font-mono font-extrabold text-emerald-800 dark:text-emerald-200"
-                >
-                  🎧 {activeVoiceCount} kişi
-                </span>
-                <button
-                  type="button"
-                  onClick={() => {
-                    sound.select();
-                    void leaveVoice();
-                  }}
-                  title="Sesli sohbetten ayrıl"
-                  className="px-2.5 py-1 rounded-full text-xs font-extrabold text-rose-600 dark:text-rose-300 hover:bg-rose-500/20 transition cursor-pointer"
-                >
-                  ✕
-                </button>
-              </div>
-            ))}
-
-            {adminAuth.isAdmin && onOpenAdminPanel && (
-              <button
-                type="button"
-                onClick={() => {
-                  sound.select();
-                  onOpenAdminPanel();
-                }}
-                className="inline-flex items-center gap-1 px-3 py-1.5 rounded-full bg-indigo-600/15 hover:bg-indigo-600/25 border border-indigo-500/40 text-indigo-700 dark:text-indigo-200 text-xs font-extrabold transition cursor-pointer shrink-0"
-              >
-                <span>🛡️</span>
-                <span>Panel</span>
-              </button>
-            )}
-
-            <PushNotificationControl
-              status={push.status}
-              busy={push.busy}
-              errorMessage={push.errorMessage}
-              onSubscribe={push.subscribe}
-              onUnsubscribe={push.unsubscribe}
-              onClearError={push.clearError}
-              compact
-            />
-
-            <ThemeToggleButton theme={theme} onToggle={handleToggleTheme} />
-
-            {/* Masaüstünde sağda Lobi ve Çık */}
+          {/* SAĞ: Kritik aksiyonlar (Lobiye Dön + Sesli Sohbet) + Masaüstü kısayollar + Tekli Araçlar Menüsü */}
+          <div className="flex items-center gap-1.5 shrink-0">
             {isHost && room.status === 'PLAYING' && !isMarathonActive && (
               <button
                 type="button"
@@ -1761,24 +1691,121 @@ export default function App({
                   sound.swoosh();
                   updateRoomStatus('LOBBY');
                 }}
-                className="hidden sm:inline-flex text-sm px-3.5 py-1.5 rounded-full bg-zinc-100/90 dark:bg-zinc-800/90 hover:bg-zinc-200 dark:hover:bg-zinc-700 border border-zinc-300/80 dark:border-zinc-700 text-zinc-800 dark:text-zinc-100 font-semibold transition cursor-pointer"
+                title="Odayı lobiye döndür"
+                className="inline-flex items-center gap-1 px-2.5 sm:px-3 py-1.5 rounded-full bg-zinc-100/90 dark:bg-zinc-800/90 hover:bg-zinc-200 dark:hover:bg-zinc-700 border border-zinc-300/80 dark:border-zinc-700 text-zinc-800 dark:text-zinc-100 text-xs font-extrabold whitespace-nowrap transition cursor-pointer shrink-0"
               >
-                ← Lobi
+                <span>←</span>
+                <span>Lobi</span>
               </button>
             )}
-            <button
-              type="button"
-              onClick={async () => {
-                sound.select();
+
+            {(appConfig.features.voiceChatEnabled || inVoice) &&
+              (!inVoice ? (
+                <button
+                  type="button"
+                  disabled={joiningVoice}
+                  onClick={() => {
+                    sound.select();
+                    void joinVoice();
+                  }}
+                  title="Canlı sesli sohbete katıl"
+                  aria-label="Sesli sohbete katıl"
+                  className="inline-flex items-center justify-center gap-1.5 text-xs font-bold px-2.5 sm:px-3 py-1.5 rounded-full bg-indigo-500/15 hover:bg-indigo-500/25 border border-indigo-500/35 text-indigo-700 dark:text-indigo-300 disabled:opacity-50 whitespace-nowrap transition cursor-pointer shrink-0"
+                >
+                  <span>🎙️</span>
+                  <span className="hidden sm:inline">
+                    {joiningVoice ? 'Bağlanıyor...' : 'Sese Katıl'}
+                  </span>
+                  {activeVoiceCount > 0 && (
+                    <span className="px-1.5 py-0.2 rounded-full bg-emerald-500 text-zinc-950 font-mono text-[10px] font-black">
+                      {activeVoiceCount}
+                    </span>
+                  )}
+                </button>
+              ) : (
+                <div className="inline-flex items-center gap-0.5 p-0.5 rounded-full bg-emerald-500/15 border border-emerald-500/40 shrink-0">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      sound.select();
+                      void toggleVoiceMute();
+                    }}
+                    title={isVoiceMuted ? 'Mikrofonu Aç' : 'Mikrofonu Kapat'}
+                    className={`inline-flex items-center gap-1 text-xs font-extrabold px-2 sm:px-2.5 py-1 rounded-full transition cursor-pointer ${
+                      isVoiceMuted
+                        ? 'bg-rose-500 text-white'
+                        : 'bg-emerald-500 text-zinc-950'
+                    }`}
+                  >
+                    <span>{isVoiceMuted ? '🔇' : '🎙️'}</span>
+                    <span className="hidden sm:inline">
+                      {isVoiceMuted ? 'Kapalı' : 'Açık'}
+                    </span>
+                  </button>
+                  <span
+                    title="Sesteki kişi sayısı"
+                    className="px-1.5 text-[11px] font-mono font-extrabold text-emerald-800 dark:text-emerald-200 whitespace-nowrap"
+                  >
+                    🎧{activeVoiceCount}
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      sound.select();
+                      void leaveVoice();
+                    }}
+                    title="Sesli sohbetten ayrıl"
+                    aria-label="Sesli sohbetten ayrıl"
+                    className="w-6 h-6 rounded-full text-xs font-extrabold text-rose-600 dark:text-rose-300 hover:bg-rose-500/20 flex items-center justify-center transition cursor-pointer"
+                  >
+                    ✕
+                  </button>
+                </div>
+              ))}
+
+            {/* Geniş masaüstünde (lg+) hızlı bildirim ve tema ikonları */}
+            <PushNotificationControl
+              status={push.status}
+              onOpen={() => {
+                push.clearError();
+                setNotifModalOpen(true);
+              }}
+              iconOnly
+              className="hidden lg:inline-flex"
+            />
+            <ThemeToggleButton
+              theme={theme}
+              onToggle={handleToggleTheme}
+              iconOnly
+              className="hidden lg:inline-flex"
+            />
+
+            {/* Tekli Araçlar Menüsü (Bildirimler, Tema, Yenilikler, Fikir, [Admin Panel], Odadan Çık) */}
+            <HeaderToolsMenu
+              theme={theme}
+              onToggleTheme={handleToggleTheme}
+              pushStatus={push.status}
+              onOpenNotifications={() => {
+                push.clearError();
+                setNotifModalOpen(true);
+              }}
+              version={currentVersion}
+              updateAvailable={updateAvailable}
+              onOpenWhatsNew={openWhatsNew}
+              onOpenGameIdea={
+                appConfig.features.gameIdeasEnabled
+                  ? () => setIdeaModalOpen(true)
+                  : undefined
+              }
+              isAdmin={adminAuth.isAdmin}
+              onOpenAdminPanel={onOpenAdminPanel}
+              onLeaveRoom={async () => {
                 if (inVoice) {
                   await leaveVoice();
                 }
                 await leaveRoom();
               }}
-              className="hidden sm:inline-flex text-sm px-3.5 py-1.5 rounded-full bg-rose-500/10 hover:bg-rose-500/20 border border-rose-500/30 text-rose-600 dark:text-rose-300 font-semibold transition cursor-pointer"
-            >
-              Çık
-            </button>
+            />
           </div>
         </header>
 

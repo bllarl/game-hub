@@ -41,6 +41,9 @@ const FlagQuiz = lazy(() =>
 const CodeBreaker = lazy(() =>
   import('./code-breaker/CodeBreaker').then((m) => ({ default: m.CodeBreaker }))
 );
+const OperationZero = lazy(() =>
+  import('./operation-zero/OperationZero').then((m) => ({ default: m.OperationZero }))
+);
 
 const ALL_GAMES: GamePlugin[] = [
   {
@@ -210,6 +213,26 @@ const ALL_GAMES: GamePlugin[] = [
     minPlayers: 2,
     maxPlayers: 12,
     component: CodeBreaker,
+  },
+  {
+    id: 'operation-zero',
+    name: '💣 Operasyon: Sıfır',
+    description:
+      'Biri cihazın başında, diğerleri teknik kılavuzda! Süre dolmadan konuşarak tüm kilit modüllerini ekipçe etkisiz hale getirin.',
+    howToPlay: [
+      'Odadan 1 kişi Teknisyen olur ve cihazın ekranını (kablolar, semboller, seri no, piller) görür; kılavuzu göremez.',
+      'Diğer oyuncular Uzman olur ve Teknik Çözüm Kılavuzu ile Teknisyene adım adım yol gösterir; cihazı göremezler.',
+      'Süre dolmadan ve hata hakkı bitmeden tüm modülleri yeşil kilide çevirirseniz tüm ekip birlikte kazanır!',
+    ],
+    category: 'coop',
+    pace: 'scenario',
+    marathonEligible: false,
+    resultMode: 'coop',
+    supportsDropIn: false,
+    addedOrder: 10,
+    minPlayers: 2,
+    maxPlayers: 6,
+    component: OperationZero,
   },
 ];
 

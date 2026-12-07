@@ -308,6 +308,29 @@ export function buildSingleGameMatchFacts(params: {
     highlights.push(`Oyun modu: ${cbMode} (${cbLen} haneli şifre).`);
   }
 
+  if (game.id === 'operation-zero') {
+    const modList = Array.isArray(gameState.moduleStates)
+      ? (gameState.moduleStates as Array<{ solved?: boolean }>)
+      : [];
+    const solvedModCount = modList.filter((m) => Boolean(m?.solved)).length;
+    const strikes = Number(gameState.strikes || 0);
+    const maxStrikes = Number(gameState.maxStrikes || 3);
+    const grade = typeof gameState.teamGrade === 'string' ? gameState.teamGrade : '';
+    const remSec = Number(gameState.remainingSecAtFinish || 0);
+    const techUid = typeof gameState.technicianUid === 'string' ? gameState.technicianUid : '';
+    const techName = players.find((p) => p.uid === techUid)?.name;
+    if (modList.length > 0) {
+      highlights.push(
+        `${solvedModCount}/${modList.length} modül çözüldü, hata: ${strikes}/${maxStrikes}${
+          grade && grade !== 'F' ? `, derece: ${grade}` : ''
+        }${remSec > 0 ? `, kalan süre: ${remSec} sn` : ''}.`
+      );
+    }
+    if (techName) {
+      highlights.push(`Cihazın başındaki Teknisyen: ${techName}`);
+    }
+  }
+
   const shieldsLeft = (gameState.shieldsLeft as Record<string, number> | undefined) || undefined;
   const pairsFound = (gameState.pairsFound as Record<string, number> | undefined) || undefined;
 
@@ -353,6 +376,9 @@ export function buildSingleGameMatchFacts(params: {
     }
     if (game.id === 'memory-match' && pairsFound && typeof pairsFound[p.uid] === 'number') {
       extras.push(`bulduğu çift: ${pairsFound[p.uid]}`);
+    }
+    if (game.id === 'operation-zero') {
+      extras.push(gameState.technicianUid === p.uid ? 'Teknisyen (cihaz)' : 'Uzman (kılavuz)');
     }
 
     if (isTeamOutcome) {

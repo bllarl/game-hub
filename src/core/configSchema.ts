@@ -729,6 +729,62 @@ export const GAME_PARAM_SCHEMAS: Record<string, ConfigParamDef[]> = {
       defaultValue: 25,
     },
   ],
+  'operation-zero': [
+    {
+      key: 'defaultTimeSec',
+      label: 'Varsayılan Görev Süresi',
+      description: 'Kurulum ekranında ilk seçili gelen cihaz çözme süresi.',
+      type: 'select',
+      options: [
+        { value: 180, label: '3 Dakika (180 sn)' },
+        { value: 240, label: '4 Dakika (240 sn)' },
+        { value: 300, label: '5 Dakika (300 sn)' },
+      ],
+      defaultValue: 240,
+    },
+    {
+      key: 'defaultModuleCount',
+      label: 'Varsayılan Modül Sayısı',
+      description: 'Cihaz üzerinde kaç adet kilit modülü oluşturulacağı.',
+      type: 'select',
+      options: [
+        { value: 3, label: '3 Modül' },
+        { value: 4, label: '4 Modül' },
+        { value: 5, label: '5 Modül' },
+      ],
+      defaultValue: 4,
+    },
+    {
+      key: 'defaultMaxStrikes',
+      label: 'Varsayılan Hata Hakkı',
+      description: 'Cihaz patlamadan önce izin verilen yanlış hamle sayısı.',
+      type: 'select',
+      options: [
+        { value: 2, label: '2 Hata Hakkı' },
+        { value: 3, label: '3 Hata Hakkı' },
+      ],
+      defaultValue: 3,
+    },
+    {
+      key: 'defaultDifficulty',
+      label: 'Varsayılan Zorluk',
+      description: 'Kablo sayısı ve modül karışımını belirleyen varsayılan seviye.',
+      type: 'select',
+      options: [
+        { value: 'easy', label: 'Kolay' },
+        { value: 'medium', label: 'Orta' },
+        { value: 'hard', label: 'Zor' },
+      ],
+      defaultValue: 'medium',
+    },
+    {
+      key: 'allowRolePick',
+      label: 'Teknisyen Elle Seçilebilsin',
+      description: 'Kapalıysa teknisyen her maçta otomatik rastgele atanır.',
+      type: 'boolean',
+      defaultValue: true,
+    },
+  ],
 };
 
 export function getDefaultParamsForGame(gameId: string): GameParamValues {
@@ -981,6 +1037,28 @@ export const DEFAULT_GAMES_META: Record<string, Omit<GameConfigOverride, 'params
       'Ortak Kasa Yarışı modunda herkes aynı gizli şifreyi kırmaya çalışır — ilk kıran yarışı anında kazanır! Şifre Kur & Çöz modunda 2 kişi sırayla birbirine şifre belirler.',
       'Her tahmin sonrası 🎯 Tam İsabet (doğru sembol + doğru yer) ve 🔄 Yeri Farklı (doğru sembol + yanlış yer) ipucu verilir.',
       'Şifreyi kıran 100 taban puan + kalan her hak için +15 puan + hız bonusu kapar; kimse kıramazsa en yakın isabet puan alır.',
+    ],
+  },
+  'operation-zero': {
+    status: 'active',
+    maintenanceMessage: 'Bu oyun kısa süreli bakımda, birazdan tekrar açılacak.',
+    name: '💣 Operasyon: Sıfır',
+    description:
+      'Biri cihazın başında, diğerleri teknik kılavuzda! Süre dolmadan konuşarak tüm kilit modüllerini ekipçe etkisiz hale getirin.',
+    icon: '💣',
+    tagLabel: 'Asimetrik Co-op',
+    category: 'coop',
+    sortOrder: 10,
+    addedOrder: 10,
+    minPlayers: 2,
+    maxPlayers: 6,
+    pace: 'scenario',
+    marathonEligible: false,
+    supportsDropIn: false,
+    howToPlay: [
+      'Odadan 1 kişi Teknisyen olur ve cihazın ekranını (kablolar, semboller, seri no, piller) görür; kılavuzu göremez.',
+      'Diğer oyuncular Uzman olur ve Teknik Çözüm Kılavuzu ile Teknisyene adım adım yol gösterir; cihazı göremezler.',
+      'Süre dolmadan ve hata hakkı bitmeden tüm modülleri yeşil kilide çevirirseniz tüm ekip birlikte kazanır!',
     ],
   },
 };
