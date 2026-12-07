@@ -38,8 +38,11 @@ const IsimSehir = lazy(() =>
 const FlagQuiz = lazy(() =>
   import('./flag-quiz/FlagQuiz').then((m) => ({ default: m.FlagQuiz }))
 );
+const CodeBreaker = lazy(() =>
+  import('./code-breaker/CodeBreaker').then((m) => ({ default: m.CodeBreaker }))
+);
 
-export const GAME_REGISTRY: GamePlugin[] = [
+const ALL_GAMES: GamePlugin[] = [
   {
     id: 'everything-quiz',
     name: '🎯 Konu Sende',
@@ -53,6 +56,7 @@ export const GAME_REGISTRY: GamePlugin[] = [
     pace: 'quick',
     marathonEligible: true,
     resultMode: 'ranked',
+    supportsDropIn: true,
     minPlayers: 2,
     maxPlayers: 12,
     component: EverythingQuiz,
@@ -70,6 +74,7 @@ export const GAME_REGISTRY: GamePlugin[] = [
     pace: 'quick',
     marathonEligible: true,
     resultMode: 'ranked',
+    supportsDropIn: true,
     minPlayers: 2,
     maxPlayers: 12,
     component: ClosestGuess,
@@ -87,6 +92,7 @@ export const GAME_REGISTRY: GamePlugin[] = [
     pace: 'quick',
     marathonEligible: true,
     resultMode: 'ranked',
+    supportsDropIn: true,
     minPlayers: 2,
     maxPlayers: 12,
     component: TrueOrBluff,
@@ -155,6 +161,7 @@ export const GAME_REGISTRY: GamePlugin[] = [
     pace: 'quick',
     marathonEligible: true,
     resultMode: 'ranked',
+    supportsDropIn: true,
     minPlayers: 2,
     maxPlayers: 12,
     component: IsimSehir,
@@ -172,11 +179,33 @@ export const GAME_REGISTRY: GamePlugin[] = [
     pace: 'quick',
     marathonEligible: true,
     resultMode: 'ranked',
+    supportsDropIn: true,
     minPlayers: 2,
     maxPlayers: 12,
     component: FlagQuiz,
   },
+  {
+    id: 'code-breaker',
+    name: '🔐 Şifre Avcısı',
+    description: 'Gizli renk ve şekil şifresini ipuçlarından en az hamlede çöz — ister ortak kasada yarış, ister 2 kişilik şifre düellosuna çık!',
+    howToPlay: [
+      'Ortak Kasa Yarışı modunda herkes aynı gizli şifreyi kırmaya çalışır; Şifre Kur & Çöz modunda 2 kişi sırayla birbirine şifre belirler.',
+      'Her tahmin sonrası 🎯 Tam İsabet (doğru sembol + doğru yer) ve 🔄 Yeri Farklı (doğru sembol + yanlış yer) ipucu verilir.',
+      'Şifreyi kıranlar 100 taban puan + kalan her hak için +15 puan + hız bonusu kapar; kimse kıramazsa en yakın isabet puan alır.',
+    ],
+    category: 'duel',
+    pace: 'quick',
+    marathonEligible: false,
+    resultMode: 'ranked',
+    supportsDropIn: false,
+    disabled: true,
+    minPlayers: 2,
+    maxPlayers: 12,
+    component: CodeBreaker,
+  },
 ];
+
+export const GAME_REGISTRY: GamePlugin[] = ALL_GAMES.filter((g) => !g.disabled);
 
 export function getMarathonEligibleGames(): GamePlugin[] {
   return GAME_REGISTRY.filter((g) => g.marathonEligible !== false);

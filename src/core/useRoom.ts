@@ -101,6 +101,7 @@ function buildSpectatorPromotionUpdates(
   specs.slice(0, availableSlots).forEach((spec) => {
     updates[`players.${spec.uid}`] = {
       ...spec,
+      wantsToJoin: false,
       presenceStatus: resetPresence ? 'ready' : spec.presenceStatus || 'ready',
       lastSeen: now,
     };
@@ -633,6 +634,10 @@ export function useRoom() {
         const now = syncedNow();
         const existingPlayer = data.players?.[uid];
         const existingSpectator = data.spectators?.[uid];
+        const activePlayerCount = Object.keys(data.players || {}).length;
+        const isRoomFull = activePlayerCount >= MAX_ROOM_PLAYERS && !existingPlayer;
+        const joinAsSpectator = (data.status === 'PLAYING' || isRoomFull) && !existingPlayer;
+        const targetBucket = joinAsSpectator ? 'spectators' : 'players';
         const playerObj: Player = {
           uid,
           name: trimmedName,
@@ -642,14 +647,10 @@ export function useRoom() {
           winStreak: existingPlayer?.winStreak || 0,
           isReady: false,
           presenceStatus: existingPlayer?.presenceStatus || existingSpectator?.presenceStatus || 'ready',
+          wantsToJoin: joinAsSpectator ? Boolean(existingSpectator?.wantsToJoin) : false,
           joinedAt: existingPlayer?.joinedAt || existingSpectator?.joinedAt || now,
           lastSeen: now,
         };
-
-        const activePlayerCount = Object.keys(data.players || {}).length;
-        const isRoomFull = activePlayerCount >= MAX_ROOM_PLAYERS && !existingPlayer;
-        const joinAsSpectator = (data.status === 'PLAYING' || isRoomFull) && !existingPlayer;
-        const targetBucket = joinAsSpectator ? 'spectators' : 'players';
 
         const updates: Record<string, unknown> = {
           [`${targetBucket}.${uid}`]: playerObj,
@@ -851,7 +852,71 @@ export function useRoom() {
     });
   }
 
-  // 8C. Gizli Oyuncu Kasası (`rooms/{roomCode}/secrets/{uid}`) — Yalnızca Host yazar/temizler
+  // 8B-2. Seyirci sonradan katılım (Drop-in) talebi aç/kapat
+  async function setWantsToJoin(wants: boolean) {
+    if (!room || !uid) return;
+    if (!room.spectators?.[uid] || room.players?.[uid]) return;
+
+    const roomDocRef = doc(db, 'rooms', room.roomCode);
+    await updateDoc(roomDocRef, {
+      [`spectators.${uid}.wantsToJoin`]: wants,
+      [`spectators.${uid}.lastSeen`]: syncedNow(),
+    });
+  }
+
+  // 8B-3. Tur geçişinde "Sonraki Tura Katıl" diyen seyircileri aktif oyuncuya terfi ettir
+  async function promoteWaitingSpectators(): Promise<string[]> {
+    if (!room || !uid || room.hostId !== uid) return [];
+    const currentWaiting = Object.values(room.spectators || {}).filter((s) =>
+      Boolean(s.wantsToJoin)
+    );
+    if (currentWaiting.length === 0) return [];
+
+    const roomDocRef = doc(db, 'rooms', room.roomCode);
+    const promotedUids: string[] = [];
+
+    await runTransaction(db, async (tx) => {
+      const snap = await tx.get(roomDocRef);
+      if (!snap.exists()) return;
+
+      const latest = snap.data() as Room;
+      if (latest.hostId !== uid || latest.status !== 'PLAYING') return;
+
+      const waitingSpecs = Object.values(latest.spectators || {})
+        .filter((s) => Boolean(s.wantsToJoin) && !latest.players?.[s.uid])
+        .sort((a, b) => (a.joinedAt || 0) - (b.joinedAt || 0));
+
+      if (waitingSpecs.length === 0) return;
+
+      const activeCount = Object.keys(latest.players || {}).length;
+      const availableSlots = Math.max(0, MAX_ROOM_PLAYERS - activeCount);
+      if (availableSlots === 0) return;
+
+      const now = syncedNow();
+      const updates: Record<string, unknown> = {
+        expiresAt: nextRoomExpiryDate(),
+      };
+
+      waitingSpecs.slice(0, availableSlots).forEach((spec) => {
+        updates[`players.${spec.uid}`] = {
+          ...spec,
+          wantsToJoin: false,
+          presenceStatus: 'ready',
+          lastSeen: now,
+        };
+        updates[`spectators.${spec.uid}`] = deleteField();
+        promotedUids.push(spec.uid);
+      });
+
+      if (promotedUids.length > 0) {
+        tx.update(roomDocRef, updates);
+      }
+    });
+
+    return promotedUids;
+  }
+
+  // 8C. Gizli Oyuncu Kasası (`rooms/{roomCode}/secrets/{uid}`) — Host veya Şifre Avcısı düello kurucusu yazar
   async function writePlayerSecrets(
     secretsByUid: Record<string, Record<string, unknown>>
   ) {
@@ -876,7 +941,15 @@ export function useRoom() {
     targetUid: string,
     payload: Record<string, unknown>
   ) {
-    if (!room || !uid || room.hostId !== uid || !targetUid) return;
+    if (!room || !uid || !targetUid) return;
+    const isDuelOpponentWrite =
+      room.status === 'PLAYING' &&
+      room.gameId === 'code-breaker' &&
+      Boolean(room.players?.[uid]) &&
+      Boolean(room.players?.[targetUid]) &&
+      targetUid !== uid;
+    if (room.hostId !== uid && !isDuelOpponentWrite) return;
+
     const secretRef = doc(db, 'rooms', room.roomCode, 'secrets', targetUid);
     await setDoc(secretRef, {
       ...stripUndefinedDeep(payload),
@@ -1460,6 +1533,8 @@ export function useRoom() {
     kickPlayer,
     sendReaction,
     setPresenceStatus,
+    setWantsToJoin,
+    promoteWaitingSpectators,
     writePlayerSecrets,
     writePlayerSecret,
     clearPlayerSecrets,

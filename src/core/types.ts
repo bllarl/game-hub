@@ -22,6 +22,7 @@ export interface Player {
   winStreak?: number;
   isReady: boolean;
   presenceStatus?: PlayerPresenceStatus;
+  wantsToJoin?: boolean;
   joinedAt?: number;
   lastSeen?: number;
 }
@@ -144,6 +145,8 @@ export interface GamePlugin {
   pace?: GamePace;
   marathonEligible?: boolean;
   resultMode?: GameResultMode;
+  supportsDropIn?: boolean;
+  disabled?: boolean;
   minPlayers: number;
   maxPlayers: number;
   component: ComponentType<GameComponentProps>;
@@ -159,5 +162,10 @@ export interface GameComponentProps {
   writePlayerSecrets?: (
     secretsByUid: Record<string, Record<string, unknown>>
   ) => Promise<void>;
+  writePlayerSecret?: (
+    targetUid: string,
+    payload: Record<string, unknown>
+  ) => Promise<void>;
   clearPlayerSecrets?: (targetUids?: string[]) => Promise<void>;
+  promoteWaitingSpectators?: () => Promise<string[]>;
 }

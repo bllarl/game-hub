@@ -255,6 +255,7 @@ export function IsimSehir({
   updateGameState,
   patchGameState,
   updateRoomStatus,
+  promoteWaitingSpectators,
 }: GameComponentProps) {
   const [localCustomRounds, setLocalCustomRounds] = useState<string>('8');
   const [draft, setDraft] = useState<Record<CategoryKey, string>>({ ...EMPTY_ANSWERS });
@@ -932,6 +933,14 @@ export function IsimSehir({
         return;
       }
 
+      const promotedIds = promoteWaitingSpectators
+        ? await promoteWaitingSpectators()
+        : [];
+      const nextScores = { ...state.scores };
+      promotedIds.forEach((pid) => {
+        if (nextScores[pid] === undefined) nextScores[pid] = 0;
+      });
+
       const { letter, nextUsed } = pickNextLetter(state.usedLetters || []);
       autoSubmitKeyRef.current = '';
       evalTriggeredKeyRef.current = '';
@@ -948,7 +957,8 @@ export function IsimSehir({
         submissions: {},
         roundResults: {},
         roundTotals: {},
-        baseScores: { ...state.scores },
+        scores: nextScores,
+        baseScores: { ...nextScores },
         appeals: {},
         tiedPlayerIds: [],
       });

@@ -331,6 +331,20 @@ function getGameMeta(game?: GamePlugin, fallbackIndex = 0): GameVisualMeta {
     };
   }
 
+  if (key.includes('code-breaker') || key.includes('şifre avcısı') || key.includes('🔐')) {
+    return {
+      tag: 'Mantık & Şifre',
+      duration: '~4 dk',
+      icon: '🔐',
+      accentBar: 'from-violet-500 via-cyan-500 to-emerald-400',
+      badge: 'bg-violet-500/15 text-violet-800 dark:text-violet-200 border-violet-400/45',
+      glow: 'hover:border-violet-400/80 hover:shadow-[0_14px_34px_-16px_rgba(139,92,246,0.45)]',
+      btn: 'bg-violet-600 hover:bg-violet-500 dark:bg-violet-500 dark:hover:bg-violet-400 text-white shadow-[0_4px_0_#4c1d95]',
+      ambientTop: 'bg-violet-500/20 dark:bg-violet-500/20',
+      ambientBottom: 'bg-cyan-400/20 dark:bg-emerald-500/18',
+    };
+  }
+
   if (key.includes('eşini') || key.includes('memory') || key.includes('🃏')) {
     return {
       ...FALLBACK_THEMES[3],
@@ -587,7 +601,10 @@ export default function App() {
     kickPlayer,
     sendReaction,
     setPresenceStatus,
+    setWantsToJoin,
+    promoteWaitingSpectators,
     writePlayerSecrets,
+    writePlayerSecret,
     clearPlayerSecrets,
     awardGameTrophies,
     startGame,
@@ -1633,18 +1650,49 @@ export default function App() {
           </div>
         )}
 
-        {/* SEYİRCİ MODU BİLDİRİMİ */}
-        {isSpectator && (
-          <div className="p-3.5 rounded-2xl bg-sky-100/90 dark:bg-sky-500/15 backdrop-blur-md border border-sky-300 dark:border-sky-400/40 text-sky-900 dark:text-sky-200 text-xs sm:text-sm font-bold flex items-center justify-between gap-2 animate-pop-in">
-            <span>
-              {players.length >= MAX_ROOM_PLAYERS
-                ? `🍿 Oda şu an dolu (${MAX_ROOM_PLAYERS}/${MAX_ROOM_PLAYERS}) — Seyirci Modundasın; yer açılınca otomatik katılacaksın! Sol alttan tepki gönderebilirsin.`
-                : isMarathonActive
-                ? '🍿 Seyirci Modundasın — Bu maraton oyunu bitince ara tabloda otomatik oyuncu olarak katılacaksın! Sol alttan tepki gönderebilirsin.'
-                : '🍿 Seyirci Modundasın — Bu oyun bitip lobiye dönüldüğünde otomatik katılacaksın! Sol alttan tepki gönderebilirsin.'}
-            </span>
-          </div>
-        )}
+        {/* SEYİRCİ MODU BİLDİRİMİ & SONRADAN KATILIM (DROP-IN) */}
+        {isSpectator && (() => {
+          const canDropIn =
+            room.status === 'PLAYING' &&
+            Boolean(activeGame?.supportsDropIn) &&
+            !isFinished &&
+            players.length < MAX_ROOM_PLAYERS;
+          const myWantsToJoin = Boolean(room.spectators?.[uid]?.wantsToJoin);
+
+          return (
+            <div className="p-3.5 rounded-2xl bg-sky-100/90 dark:bg-sky-500/15 backdrop-blur-md border border-sky-300 dark:border-sky-400/40 text-sky-900 dark:text-sky-200 text-xs sm:text-sm font-bold flex flex-wrap items-center justify-between gap-2.5 animate-pop-in">
+              <span className="flex-1 min-w-[200px]">
+                {players.length >= MAX_ROOM_PLAYERS
+                  ? `🍿 Oda şu an dolu (${MAX_ROOM_PLAYERS}/${MAX_ROOM_PLAYERS}) — Seyirci Modundasın; yer açılınca otomatik katılacaksın! Sol alttan tepki gönderebilirsin.`
+                  : canDropIn && myWantsToJoin
+                  ? '🎮 Sıraya girdin! Yeni tur başlar başlamaz otomatik olarak oyuna katılacaksın.'
+                  : canDropIn
+                  ? '🍿 Seyirci Modundasın — İstersen bir sonraki turdan itibaren hemen masaya katılabilirsin!'
+                  : isMarathonActive
+                  ? '🍿 Seyirci Modundasın — Bu maraton oyunu bitince ara tabloda otomatik oyuncu olarak katılacaksın! Sol alttan tepki gönderebilirsin.'
+                  : '🍿 Seyirci Modundasın — Bu oyun bitip lobiye dönüldüğünde otomatik katılacaksın! Sol alttan tepki gönderebilirsin.'}
+              </span>
+              {canDropIn && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    sound.select();
+                    void setWantsToJoin(!myWantsToJoin);
+                  }}
+                  className={`shrink-0 px-4 py-2 rounded-full text-xs font-display font-extrabold bento-press transition cursor-pointer ${
+                    myWantsToJoin
+                      ? 'bg-amber-400 hover:bg-amber-300 text-zinc-950 shadow-[0_3px_0_#92400e]'
+                      : 'bg-emerald-500 hover:bg-emerald-400 text-zinc-950 shadow-[0_3px_0_#065f46]'
+                  }`}
+                >
+                  {myWantsToJoin
+                    ? '⏳ Yeni turda oyundasın (İptal)'
+                    : '🎮 Sonraki Tura Katıl'}
+                </button>
+              )}
+            </div>
+          );
+        })()}
 
         {/* AKTİF MARATON İLERLEME ŞERİDİ (Oyun & Briefing üstünde) */}
         {room.status === 'PLAYING' && isMarathonActive && marathon && (
@@ -1863,7 +1911,9 @@ export default function App() {
                       patchGameState={patchGameState}
                       updateRoomStatus={handleGameUpdateRoomStatus}
                       writePlayerSecrets={writePlayerSecrets}
+                      writePlayerSecret={writePlayerSecret}
                       clearPlayerSecrets={clearPlayerSecrets}
+                      promoteWaitingSpectators={promoteWaitingSpectators}
                     />
                   </Suspense>
                 </GameErrorBoundary>

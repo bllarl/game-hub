@@ -108,6 +108,7 @@ export function TrueOrBluff({
   updateGameState,
   patchGameState,
   updateRoomStatus,
+  promoteWaitingSpectators,
 }: GameComponentProps) {
   const [localTopicInput, setLocalTopicInput] = useState('');
   const [localCustomCount, setLocalCustomCount] = useState<string>('');
@@ -517,12 +518,21 @@ Sadece şu JSON formatında yanıt ver:
         return;
       }
 
+      const promotedIds = promoteWaitingSpectators
+        ? await promoteWaitingSpectators()
+        : [];
+      const nextScores = { ...state.scores };
+      promotedIds.forEach((pid) => {
+        if (nextScores[pid] === undefined) nextScores[pid] = 0;
+      });
+
       await updateGameState({
         ...state,
         phase: 'question',
         currentIndex: nextIndex,
         questionStartedAt: Date.now(),
         answers: {},
+        scores: nextScores,
         error: '',
       });
     } finally {

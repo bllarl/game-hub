@@ -161,6 +161,7 @@ export function ClosestGuess({
   updateGameState,
   patchGameState,
   updateRoomStatus,
+  promoteWaitingSpectators,
 }: GameComponentProps) {
   const [localTopicInput, setLocalTopicInput] = useState('');
   const [localCustomCount, setLocalCustomCount] = useState<string>('');
@@ -634,6 +635,14 @@ Sadece şu JSON formatında yanıt ver:
         return;
       }
 
+      const promotedIds = promoteWaitingSpectators
+        ? await promoteWaitingSpectators()
+        : [];
+      const nextScores = { ...state.scores };
+      promotedIds.forEach((pid) => {
+        if (nextScores[pid] === undefined) nextScores[pid] = 0;
+      });
+
       await updateGameState({
         ...state,
         phase: 'question',
@@ -641,6 +650,7 @@ Sadece şu JSON formatında yanıt ver:
         questionStartedAt: Date.now(),
         answers: {},
         roundPoints: {},
+        scores: nextScores,
         error: '',
       });
     } finally {

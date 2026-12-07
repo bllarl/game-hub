@@ -187,6 +187,7 @@ export function FlagQuiz({
   updateGameState,
   patchGameState,
   updateRoomStatus,
+  promoteWaitingSpectators,
 }: GameComponentProps) {
   const [muted, setMutedState] = useState<boolean>(getMuted());
   const [timeLeft, setTimeLeft] = useState<number>(QUESTION_DURATION);
@@ -366,7 +367,7 @@ export function FlagQuiz({
 
       if (remaining <= 0 && isHost && autoRevealedRef.current !== state.questionStartedAt) {
         autoRevealedRef.current = state.questionStartedAt;
-        void handleReveal();
+        void handleReveal(true);
       }
     };
 
@@ -452,10 +453,17 @@ export function FlagQuiz({
     await patchGameState(`answers.${uid}`, payload);
   }
 
-  async function handleReveal() {
+  async function handleReveal(force = false) {
     const latest = stateRef.current;
     const latestQuestion = latest.questions?.[latest.currentIndex];
     if (!isHost || !latestQuestion || latest.phase !== 'question' || busyRef.current) return;
+
+    const currentEligible = eligiblePlayersRef.current;
+    const everyoneAnswered =
+      currentEligible.length > 0 &&
+      currentEligible.every((p) => latest.answers?.[p.uid] !== undefined);
+    if (!force && !everyoneAnswered) return;
+
     busyRef.current = true;
     autoRevealedRef.current = latest.questionStartedAt;
 
@@ -550,6 +558,14 @@ export function FlagQuiz({
         return;
       }
 
+      const promotedIds = promoteWaitingSpectators
+        ? await promoteWaitingSpectators()
+        : [];
+      const nextScores = { ...latest.scores };
+      promotedIds.forEach((pid) => {
+        if (nextScores[pid] === undefined) nextScores[pid] = 0;
+      });
+
       autoRevealedRef.current = 0;
       await updateGameState({
         ...latest,
@@ -558,6 +574,7 @@ export function FlagQuiz({
         questionStartedAt: Date.now(),
         answers: {},
         lastRoundGains: {},
+        scores: nextScores,
       });
     } finally {
       busyRef.current = false;
@@ -966,19 +983,16 @@ export function FlagQuiz({
                 <button
                   type="button"
                   onClick={() => void handleReveal()}
-                  className={`px-6 py-2.5 rounded-full font-display font-extrabold text-sm bento-press transition cursor-pointer ${
+                  disabled={!allAnswered}
+                  className={`px-6 py-2.5 rounded-full font-display font-extrabold text-sm bento-press transition cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed ${
                     allAnswered
                       ? 'bg-amber-500 hover:bg-amber-400 text-zinc-950 shadow-[0_4px_0_#9a3412] ring-2 ring-amber-400/50 animate-pop-in'
-                      : answeredCount > 0
-                      ? 'bg-amber-500/85 hover:bg-amber-400 text-zinc-950 shadow-[0_3px_0_#9a3412]'
-                      : 'bg-zinc-200 dark:bg-zinc-800 hover:bg-amber-500 hover:text-zinc-950 text-zinc-800 dark:text-zinc-200 border border-zinc-300 dark:border-zinc-700'
+                      : 'bg-amber-500 text-zinc-950 shadow-[0_4px_0_#9a3412]'
                   }`}
                 >
                   {allAnswered
                     ? '✨ Cevabı Açıkla'
-                    : answeredCount > 0
-                    ? `✨ Cevabı Açıkla (${answeredCount}/${eligiblePlayers.length})`
-                    : 'Cevabı Açıkla'}
+                    : `Herkesin Cevaplaması Bekleniyor (${answeredCount}/${eligiblePlayers.length})`}
                 </button>
               )}
 

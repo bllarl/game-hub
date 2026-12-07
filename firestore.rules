@@ -1,7 +1,7 @@
 rules_version = '2';
 
 // ===============================================================
-// Assumed Data Model / Varsayılan Veri Modeli (Game Hub v2.2.0)
+// Assumed Data Model / Varsayılan Veri Modeli (Game Hub v2.4.0)
 // ===============================================================
 //
 // Auth: Firebase Anonymous Auth (PII saklanmaz; yalnızca takma ad ve avatar).
@@ -16,8 +16,8 @@ rules_version = '2';
 //      - createdAt: int (required, > 0, immutable, epoch ms)
 //      - expiresAt: string (optional, ISO-8601, <= 40 chars)
 //      - refereePersona: string (optional, enum: 'standard' | 'savage' | 'absurd')
-//      - players: map (required, size <= 20) - uid -> Player (optional presenceStatus: 'ready' | 'tea' | 'phone')
-//      - spectators: map (optional, size <= 30) - uid -> Player (optional presenceStatus: 'ready' | 'tea' | 'phone')
+//      - players: map (required, size <= 20) - uid -> Player (optional presenceStatus: 'ready' | 'tea' | 'phone', optional wantsToJoin: bool)
+//      - spectators: map (optional, size <= 30) - uid -> Player (optional presenceStatus: 'ready' | 'tea' | 'phone', optional wantsToJoin: bool)
 //      - reactions: map (optional) - uid -> ReactionEvent
 //      - voicePeers: map (optional) - uid -> VoicePeerState
 //      - voiceSignals: map (optional) - pairKey -> VoiceSignalPayload
@@ -28,8 +28,12 @@ rules_version = '2';
 //    Document ID: oyuncunun Firebase Auth UID'si
 //    Access: Yalnızca ilgili oyuncu kendi dokümanını okuyabilir (`get`);
 //            listeleme (`list`) herkes için (host dahil) kapalıdır;
-//            yalnızca üst oda mevcutsa ve çağıran kişi oda kurucusuysa (`hostId`)
-//            oluşturulabilir, güncellenebilir veya silinebilir.
+//            silme (`delete`) yalnızca üst oda mevcutsa ve çağıran kişi aktif oda kurucusuysa (`hostId`) izinlidir;
+//            oluşturma ve güncelleme (`create`, `update`):
+//              - üst oda mevcutsa ve çağıran kişi aktif oda kurucusuysa (`hostId`), VEYA
+//              - üst oda mevcutsa, `status == 'PLAYING'`, `gameId == 'code-breaker'`,
+//                çağıran kişi ve hedef `uid` aktif oyunculardansa (`in room.players`) ve `uid != request.auth.uid` ise
+//                (Şifre Avcısı 2 kişilik düello modu için diğer oyuncunun gizli kasasına yazma).
 //    Fields:
 //      - Dinamik gizli oyun yükü (rol, gizli kod, ipucu vb.; 1..40 alan)
 //      - updatedAt: int (optional, > 0, epoch ms)
@@ -77,27 +81,58 @@ service cloud.firestore {
       return status in ['ready', 'tea', 'phone'];
     }
 
-    function isValidPlayerEntryPresence(playerEntry) {
+    function isValidPlayerEntry(playerEntry) {
       return playerEntry is map
-        && (!('presenceStatus' in playerEntry) || isValidPresenceStatus(playerEntry.presenceStatus));
+        && (!('presenceStatus' in playerEntry) || isValidPresenceStatus(playerEntry.presenceStatus))
+        && (!('wantsToJoin' in playerEntry) || playerEntry.wantsToJoin is bool);
     }
 
-    // Çağıran kullanıcının kendi players/spectators girdisindeki presenceStatus alanını doğrular
-    function isValidCallerPresence(data) {
+    // Çağıran kullanıcının kendi players/spectators girdisindeki presenceStatus ve wantsToJoin alanlarını doğrular
+    function isValidCallerEntry(data) {
       return (
         !('players' in data && data.players is map && request.auth.uid in data.players)
-        || isValidPlayerEntryPresence(data.players[request.auth.uid])
+        || isValidPlayerEntry(data.players[request.auth.uid])
       ) && (
         !('spectators' in data && data.spectators is map && request.auth.uid in data.spectators)
-        || isValidPlayerEntryPresence(data.spectators[request.auth.uid])
+        || isValidPlayerEntry(data.spectators[request.auth.uid])
       );
+    }
+
+    function isHostOfRoomData(roomData) {
+      return 'hostId' in roomData && roomData.hostId == request.auth.uid;
     }
 
     // Üst oda belgesi mevcutsa ve çağıran kişi aktif oda kurucusuysa true döner
     function isRoomHost(roomCode) {
+      let roomPath = /databases/$(database)/documents/rooms/$(roomCode);
       return isAuthenticated()
-        && exists(/databases/$(database)/documents/rooms/$(roomCode))
-        && get(/databases/$(database)/documents/rooms/$(roomCode)).data.hostId == request.auth.uid;
+        && exists(roomPath)
+        && isHostOfRoomData(get(roomPath).data);
+    }
+
+    // Tek oda okuması üzerinden gizli kasa yazma yetkisini kontrol eder:
+    // - Oda kurucusu (hostId) herhangi bir oyuncuya yazabilir
+    // - Aktif 'code-breaker' oyununda aktif bir oyuncu yalnızca başka bir aktif oyuncunun sırrını yazabilir
+    function canWriteSecretForRoom(roomData, targetUid) {
+      return isHostOfRoomData(roomData)
+        || (
+          targetUid != request.auth.uid
+          && 'status' in roomData
+          && roomData.status == 'PLAYING'
+          && 'gameId' in roomData
+          && roomData.gameId == 'code-breaker'
+          && 'players' in roomData
+          && roomData.players is map
+          && request.auth.uid in roomData.players
+          && targetUid in roomData.players
+        );
+    }
+
+    function canWriteRoomSecret(roomCode, targetUid) {
+      let roomPath = /databases/$(database)/documents/rooms/$(roomCode);
+      return isAuthenticated()
+        && exists(roomPath)
+        && canWriteSecretForRoom(get(roomPath).data, targetUid);
     }
 
     // ===============================================================
@@ -142,7 +177,7 @@ service cloud.firestore {
         && (!('voicePeers' in data) || data.voicePeers is map)
         && (!('voiceSignals' in data) || data.voiceSignals is map)
         && (!('marathon' in data) || data.marathon is map)
-        && isValidCallerPresence(data);
+        && isValidCallerEntry(data);
     }
 
     function isValidSecretPayload(data) {
@@ -195,8 +230,8 @@ service cloud.firestore {
 
       // Oyun içi gerçek zamanlı güncellemeler:
       // - roomCode ve createdAt değiştirilemez
-      // - joinRoom, heartbeat, presenceStatus, gameState, voicePeers/voiceSignals,
-      //   otomatik host devri ve host maraton/puanlama/sıfırlama akışlarıyla uyumlu
+      // - joinRoom, heartbeat, presenceStatus, wantsToJoin (drop-in seyirci katılım isteği & host terfisi),
+      //   gameState, voicePeers/voiceSignals, otomatik host devri ve host maraton/puanlama/sıfırlama akışlarıyla uyumlu
       allow update: if isAuthenticated()
         && isValidRoom(request.resource.data, roomCode)
         && areImmutableFieldsUnchanged(['roomCode', 'createdAt']);
@@ -214,15 +249,18 @@ service cloud.firestore {
       // ===============================================================
       // Her oyuncu yalnızca kendi gizli dokümanını okuyabilir (`get`).
       // Host dahil hiç kimse başka oyuncunun sırrını okuyamaz veya koleksiyonu listeleyemez (`list: false`).
-      // Yalnızca üst oda mevcutsa ve aktif oda kurucusu (`hostId`) ise yazabilir/silebilir.
+      // Silme yalnızca üst oda mevcutsa ve aktif oda kurucusu (`hostId`) ise izinlidir.
+      // Yazma (`create`, `update`) üst oda mevcutsa host'a veya aktif `code-breaker` oyunundaki
+      // aktif bir oyuncunun yalnızca başka bir aktif oyuncunun kasasına yazmasına izinlidir.
       match /secrets/{uid} {
         allow get: if isOwner(uid);
         allow list: if false;
 
-        allow create, update: if isRoomHost(roomCode)
+        allow create, update: if isAuthenticated()
           && uid.size() >= 1
           && uid.size() <= 128
-          && isValidSecretPayload(request.resource.data);
+          && isValidSecretPayload(request.resource.data)
+          && canWriteRoomSecret(roomCode, uid);
 
         allow delete: if isRoomHost(roomCode);
       }

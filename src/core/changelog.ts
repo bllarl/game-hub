@@ -8,6 +8,19 @@ export interface ReleaseNote {
 
 export const RELEASES: ReleaseNote[] = [
 {
+    version: '2.4.0',
+    date: '07.12.2026',
+    title: 'Tur Bazlı Sonradan Katılım (Drop-in) & 🏁 Bayrak Bilmece İyileştirmeleri',
+    highlights: [
+      'Tur bazlı 5 oyunda (Konu Sende, Tam İsabet, Gerçek mi Blöf mü?, İsim Şehir, Bayrak Bilmece) oyuna sonradan giren seyirciler tek dokunuşla "🎮 Sonraki Tura Katıl" diyerek yeni turda hemen masaya dahil olabilir.',
+      'Bayrak Bilmece artık tüm oyuncular seçimini göndermeden oda kurucusunun cevabı erken açıklamasına izin vermez; 20 saniyelik süre bittiğinde ise otomatik olarak açıklanır.',
+    ],
+    fixes: [
+      'Bayrak Bilmece cevap açma butonu, tüm aktif oyuncular seçim yapana kadar kilitli ve canlı sayaçlı (X/Y) gösterilecek şekilde düzenlendi.',
+      'Firestore güvenlik kuralları seyircilerin sonradan katılım talebi (wantsToJoin) için sıkı doğrulamayla güncellendi.',
+    ],
+},
+{
     version: '2.3.1',
     date: '06.12.2026',
     title: '🏁 Bayrak Bilmece Akış & Görsel Yükleme Düzeltmeleri',

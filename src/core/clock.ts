@@ -2,10 +2,12 @@ const TIMESTAMP_KEYS = new Set([
   'questionStartedAt',
   'turnStartedAt',
   'phaseStartedAt',
+  'roundStartedAt',
   'roundEndsAt',
   'spinStartedAt',
   'submittedAt',
   'answeredAt',
+  'finishedAt',
   'startedAt',
   'endsAt',
 ]);

@@ -232,6 +232,13 @@ export function buildSingleGameMatchFacts(params: {
     highlights.push(`Toplam ${gameState.questions.length} ülke bayrağı soruldu.`);
   }
 
+  if (game.id === 'code-breaker') {
+    const cbMode =
+      gameState.mode === 'duel' ? 'Şifre Kur & Çöz Düellosu' : 'Ortak Kasa Yarışı';
+    const cbLen = typeof gameState.codeLength === 'number' ? gameState.codeLength : 4;
+    highlights.push(`Oyun modu: ${cbMode} (${cbLen} haneli şifre).`);
+  }
+
   const shieldsLeft = (gameState.shieldsLeft as Record<string, number> | undefined) || undefined;
   const pairsFound = (gameState.pairsFound as Record<string, number> | undefined) || undefined;
 
