@@ -1,4 +1,3 @@
-import { getRefereePersonaMeta } from '../referee';
 import { sound } from '../sound';
 import type { MatchSummaryState, RefereePersona } from '../types';
 
@@ -18,13 +17,10 @@ interface MatchSummaryCardProps {
 
 export function MatchSummaryCard({
   summary,
-  persona,
   players,
   isHost = false,
   onRegenerate,
 }: MatchSummaryCardProps) {
-  const effectivePersona = summary?.persona || persona || 'standard';
-  const meta = getRefereePersonaMeta(effectivePersona);
   const playerMap = new Map(players.map((p) => [p.uid, p]));
 
   const isLoading = !summary || summary.status === 'loading';
@@ -33,30 +29,18 @@ export function MatchSummaryCard({
 
   return (
     <section className="rounded-3xl overflow-hidden border border-zinc-200/90 dark:border-zinc-700/80 bg-zinc-50/90 dark:bg-[#18181b]/90 text-left shadow-sm animate-fade-in-up">
-      <div className={`h-1.5 w-full bg-gradient-to-r ${meta.accentBar}`} />
+      <div className="h-1.5 w-full bg-gradient-to-r from-indigo-500 via-violet-500 to-amber-400" />
 
       <div className="p-4 sm:p-5 space-y-4">
-        {/* BAŞLIK & HAKEM ROZETİ */}
+        {/* BAŞLIK */}
         <div className="flex flex-wrap items-center justify-between gap-2">
-          <div className="flex items-center gap-2 min-w-0">
-            <span className="w-9 h-9 rounded-2xl bg-white dark:bg-[#27272a] border border-zinc-200 dark:border-zinc-700 flex items-center justify-center text-xl shadow-sm shrink-0">
-              {meta.icon}
+          <div className="flex items-center gap-2.5 min-w-0">
+            <span className="w-9 h-9 rounded-2xl bg-white dark:bg-[#27272a] border border-zinc-200 dark:border-zinc-700 flex items-center justify-center text-lg shadow-sm shrink-0">
+              ✨
             </span>
-            <div className="min-w-0">
-              <div className="flex flex-wrap items-center gap-1.5">
-                <span className="text-xs sm:text-sm font-black text-zinc-900 dark:text-white truncate">
-                  {meta.name} Yorumu
-                </span>
-                <span
-                  className={`text-[10px] font-extrabold px-2 py-0.5 rounded-full border ${meta.badgeClass}`}
-                >
-                  Maç Özeti
-                </span>
-              </div>
-              <p className="text-[11px] font-medium text-zinc-500 dark:text-zinc-400 truncate">
-                {meta.tagline}
-              </p>
-            </div>
+            <h3 className="text-sm sm:text-base font-black text-zinc-900 dark:text-white truncate">
+              Oyun Değerlendirmesi
+            </h3>
           </div>
 
           {isHost && onRegenerate && !isLoading && (
@@ -66,10 +50,10 @@ export function MatchSummaryCard({
                 sound.select();
                 onRegenerate();
               }}
-              title="Hakemden yeni bir yorum iste"
+              title="Yeni bir oyun değerlendirmesi oluştur"
               className="shrink-0 px-3 py-1.5 rounded-full bg-zinc-200/85 dark:bg-zinc-800 hover:bg-zinc-300 dark:hover:bg-zinc-700 text-zinc-800 dark:text-zinc-200 text-[11px] font-extrabold transition bento-press cursor-pointer"
             >
-              🔄 Yeniden Yorumla
+              🔄 Yenile
             </button>
           )}
         </div>
@@ -79,8 +63,8 @@ export function MatchSummaryCard({
           <div className="space-y-3 relative overflow-hidden rounded-2xl p-4 bg-white/80 dark:bg-[#222227]/80 border border-zinc-200/80 dark:border-zinc-700/70">
             <div className="pointer-events-none absolute inset-0 -translate-x-full animate-shimmer bg-gradient-to-r from-transparent via-white/45 dark:via-white/10 to-transparent" />
             <div className="flex items-center gap-2 text-xs font-bold text-zinc-600 dark:text-zinc-300">
-              <span className="animate-bounce inline-block">{meta.icon}</span>
-              <span>Hakem skorları inceliyor ve mini ünvanları dağıtıyor...</span>
+              <span className="animate-bounce inline-block">✨</span>
+              <span>Skorlar inceleniyor ve mini ünvanlar hazırlanıyor...</span>
             </div>
             <div className="space-y-2">
               <div className="h-3.5 w-11/12 rounded-full bg-zinc-200 dark:bg-zinc-700/80" />
@@ -93,7 +77,7 @@ export function MatchSummaryCard({
           </div>
         )}
 
-        {/* HAZIR MAÇ YORUMU & MİNİ ÜNVANLAR */}
+        {/* HAZIR DEĞERLENDİRME & MİNİ ÜNVANLAR */}
         {hasContent && (
           <>
             <div className="relative p-3.5 sm:p-4 rounded-2xl bg-white dark:bg-[#222227] border border-zinc-200 dark:border-zinc-700/80 shadow-xs">
@@ -128,9 +112,7 @@ export function MatchSummaryCard({
                             <span className="text-xs font-extrabold text-zinc-900 dark:text-white truncate max-w-[120px]">
                               {displayName}
                             </span>
-                            <span
-                              className={`inline-flex items-center gap-1 text-[11px] font-black px-2 py-0.5 rounded-full border max-w-full ${meta.badgeClass}`}
-                            >
+                            <span className="inline-flex items-center gap-1 text-[11px] font-black px-2 py-0.5 rounded-full border max-w-full bg-indigo-500/12 text-indigo-700 dark:text-indigo-200 border-indigo-400/40">
                               <span className="shrink-0">{award.emoji || '🏅'}</span>
                               <span className="truncate">{award.title}</span>
                             </span>

@@ -54,6 +54,7 @@ export interface VoiceSignalPayload {
 export type MarathonLength = 3 | 5;
 export type MarathonStatus = 'SETUP' | 'ACTIVE' | 'FINISHED';
 export type RefereePersona = 'standard' | 'savage' | 'absurd';
+export type MatchSummaryTone = RefereePersona | 'mixed';
 
 export interface PlayerMiniTitle {
   uid: string;

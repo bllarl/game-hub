@@ -1,4 +1,4 @@
-import type { GameCategory, GamePace } from './types';
+import type { GameCategory, GamePace, MatchSummaryTone } from './types';
 
 export type GameStatus = 'active' | 'hidden' | 'maintenance';
 export type AnnouncementType = 'info' | 'warning' | 'event';
@@ -43,6 +43,7 @@ export interface RoomSettingsConfig {
   hostTimeoutSec: number;
   newBadgeCount: number;
   marathonPresets: number[];
+  matchSummaryTone: MatchSummaryTone;
 }
 
 export interface CategoryConfig {
@@ -115,6 +116,7 @@ export const DEFAULT_ROOM_CONFIG: RoomSettingsConfig = {
   hostTimeoutSec: 18,
   newBadgeCount: 2,
   marathonPresets: [3, 5],
+  matchSummaryTone: 'mixed',
 };
 
 export const DEFAULT_CATEGORIES: Record<GameCategory, CategoryConfig> = {
@@ -1115,6 +1117,15 @@ export function mergeGlobalConfig(raw: unknown): GlobalAppConfig {
         )
       ).sort((a, b) => a - b)
     : [];
+  const rawTone = rawRoom.matchSummaryTone ?? src.matchSummaryTone;
+  const matchSummaryTone: MatchSummaryTone =
+    rawTone === 'standard' ||
+    rawTone === 'savage' ||
+    rawTone === 'absurd' ||
+    rawTone === 'mixed'
+      ? rawTone
+      : defaults.room.matchSummaryTone;
+
   const room: RoomSettingsConfig = {
     maxPlayersPerRoom: clampInt(
       rawRoom.maxPlayersPerRoom,
@@ -1125,6 +1136,7 @@ export function mergeGlobalConfig(raw: unknown): GlobalAppConfig {
     hostTimeoutSec: clampInt(rawRoom.hostTimeoutSec, defaults.room.hostTimeoutSec, 8, 60),
     newBadgeCount: clampInt(rawRoom.newBadgeCount, defaults.room.newBadgeCount, 0, 6),
     marathonPresets: rawPresets.length > 0 ? rawPresets : [...defaults.room.marathonPresets],
+    matchSummaryTone,
   };
 
   // Categories

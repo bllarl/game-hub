@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
 import { AnimatedScoreBadge, GamePodium, SmartAILoading } from '../../core/components/GameUI';
 import { getApiAuthHeaders } from '../../core/firebase';
-import { normalizeRefereePersona } from '../../core/referee';
+import { resolveEffectiveSummaryPersona } from '../../core/referee';
 import { getMuted, setMuted, sound } from '../../core/sound';
 import { getNumParam } from '../../core/configSchema';
 import { useAppConfig, useGameParams } from '../../core/useAppConfig';
@@ -262,7 +262,7 @@ export function IsimSehir({
   updateRoomStatus,
   promoteWaitingSpectators,
 }: GameComponentProps) {
-  const { buildGameSnapshot } = useAppConfig();
+  const { config: appConfig, buildGameSnapshot } = useAppConfig();
   const gameParams = useGameParams('isim-sehir', room.gameState);
   const defaultWritingDuration = getNumParam(gameParams, 'writingDurationSec', 60);
   const hurryCountdownSec = getNumParam(gameParams, 'hurryCountdownSec', 10);
@@ -812,7 +812,7 @@ export function IsimSehir({
           body: JSON.stringify({
             letter,
             entries: toVerify,
-            persona: normalizeRefereePersona(room.refereePersona),
+            persona: resolveEffectiveSummaryPersona(appConfig.room.matchSummaryTone),
           }),
           signal: controller.signal,
         });

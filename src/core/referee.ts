@@ -6,12 +6,81 @@ import type {
   GameResultMode,
   MarathonState,
   MatchSummaryState,
+  MatchSummaryTone,
   Player,
   PlayerMiniTitle,
   RefereePersona,
 } from './types';
 
 export const DEFAULT_REFEREE_PERSONA: RefereePersona = 'standard';
+export const DEFAULT_MATCH_SUMMARY_TONE: MatchSummaryTone = 'mixed';
+const CONCRETE_TONES: RefereePersona[] = ['standard', 'savage', 'absurd'];
+
+export interface MatchSummaryToneMeta {
+  id: MatchSummaryTone;
+  label: string;
+  icon: string;
+  tagline: string;
+  activeClass: string;
+}
+
+export const MATCH_SUMMARY_TONE_OPTIONS: MatchSummaryToneMeta[] = [
+  {
+    id: 'mixed',
+    label: 'Karışık',
+    icon: '🎲',
+    tagline: 'Her maç sonunda 3 tondan biri rastgele seçilir',
+    activeClass:
+      'bg-emerald-500/12 dark:bg-emerald-500/20 border-emerald-500 ring-2 ring-emerald-500/25 text-zinc-900 dark:text-white',
+  },
+  {
+    id: 'standard',
+    label: 'Standart',
+    icon: '🎙️',
+    tagline: 'Enerjik, samimi ve esprili değerlendirme',
+    activeClass:
+      'bg-indigo-500/12 dark:bg-indigo-500/20 border-indigo-500 ring-2 ring-indigo-500/25 text-zinc-900 dark:text-white',
+  },
+  {
+    id: 'savage',
+    label: 'Acımasız',
+    icon: '🌶️',
+    tagline: 'Laf sokan, keskin dilli tatlı-sert taşlamalar',
+    activeClass:
+      'bg-rose-500/12 dark:bg-rose-500/20 border-rose-500 ring-2 ring-rose-500/25 text-zinc-900 dark:text-white',
+  },
+  {
+    id: 'absurd',
+    label: 'Absürt',
+    icon: '🌀',
+    tagline: 'Sürreal benzetmeler ve kaotik mizah',
+    activeClass:
+      'bg-violet-500/12 dark:bg-violet-500/20 border-violet-500 ring-2 ring-violet-500/25 text-zinc-900 dark:text-white',
+  },
+];
+
+export function normalizeMatchSummaryTone(value: unknown): MatchSummaryTone {
+  if (
+    value === 'standard' ||
+    value === 'savage' ||
+    value === 'absurd' ||
+    value === 'mixed'
+  ) {
+    return value;
+  }
+  return DEFAULT_MATCH_SUMMARY_TONE;
+}
+
+/**
+ * Admin panelindeki global ton ayarını somut bir değerlendirme tonuna çevirir.
+ * 'mixed' seçiliyse her çağrıda 3 mevcut tondan biri rastgele seçilir.
+ */
+export function resolveEffectiveSummaryPersona(tone?: unknown): RefereePersona {
+  if (tone === 'standard' || tone === 'savage' || tone === 'absurd') {
+    return tone;
+  }
+  return CONCRETE_TONES[Math.floor(Math.random() * CONCRETE_TONES.length)];
+}
 
 export interface RefereePersonaMeta {
   id: RefereePersona;
@@ -446,7 +515,7 @@ export function buildFallbackMatchSummary(
     }
   } else if (facts.persona === 'absurd') {
     if (top.score === 0) {
-      commentary = `Paralel evren hakem komitesi bu 0 puanlık tabloyu modern sanat eseri ilan etti. Puanlar görünmez bir uzay gemisiyle kaçırılmış olabilir, bir sonraki elde radar açalım!`;
+      commentary = `Paralel evren puan komitesi bu 0 puanlık tabloyu modern sanat eseri ilan etti. Puanlar görünmez bir uzay gemisiyle kaçırılmış olabilir, bir sonraki elde radar açalım!`;
     } else if (second && gap === 0) {
       commentary = `${top.name} ve ${second.name} aynı anda bitiş çizgisinden geçerek zaman-mekân dokusunda mini bir çatlak açtı. Kupa şimdilik ikiye bölünmüş bir kozmik karpuz gibi paylaştırılıyor!`;
     } else {

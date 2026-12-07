@@ -4,6 +4,7 @@ import type {
   FeatureFlagsConfig,
   GlobalAppConfig,
 } from '../../core/configSchema';
+import { MATCH_SUMMARY_TONE_OPTIONS } from '../../core/referee';
 import type { GameCategory } from '../../core/types';
 
 interface SystemTabProps {
@@ -37,9 +38,9 @@ const FEATURE_META: Array<{
   },
   {
     key: 'matchSummaryEnabled',
-    icon: '🎙️',
-    label: 'Maç Özeti & Mini Ünvanlar',
-    description: 'Podyumda hakem yorumu ve oyuncu ünvanlarının üretilmesini kontrol eder.',
+    icon: '✨',
+    label: 'Oyun Değerlendirmesi & Ünvanlar',
+    description: 'Podyumda oyun sonu değerlendirmesi ve mini ünvanların üretilmesini kontrol eder.',
   },
   {
     key: 'shareCardEnabled',
@@ -300,6 +301,63 @@ export function SystemTab({ draft, onChangeDraft }: SystemTabProps) {
                   />
                 </button>
               </div>
+            );
+          })}
+        </div>
+      </section>
+
+      {/* 2B. OYUN DEĞERLENDİRME TONU */}
+      <section className="p-5 rounded-2xl bg-white dark:bg-[#141418] border border-zinc-200/90 dark:border-zinc-800 space-y-4">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div>
+            <h3 className="text-base font-black text-zinc-900 dark:text-white">
+              ✨ Oyun Değerlendirme Tonu
+            </h3>
+            <p className="text-xs text-zinc-500 dark:text-zinc-400">
+              Maç ve maraton sonundaki değerlendirme metinlerinin üslubunu belirler (oyunculara ton adı gösterilmez).
+            </p>
+          </div>
+          {!draft.features.matchSummaryEnabled && (
+            <span className="text-[11px] font-bold px-2.5 py-1 rounded-full bg-amber-500/15 text-amber-800 dark:text-amber-300 border border-amber-400/40">
+              ⚠️ Değerlendirme özelliği şu an kapalı
+            </span>
+          )}
+        </div>
+
+        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-2.5">
+          {MATCH_SUMMARY_TONE_OPTIONS.map((opt) => {
+            const active = draft.room.matchSummaryTone === opt.id;
+            return (
+              <button
+                key={opt.id}
+                type="button"
+                onClick={() =>
+                  onChangeDraft((prev) => ({
+                    ...prev,
+                    room: { ...prev.room, matchSummaryTone: opt.id },
+                  }))
+                }
+                className={`p-3.5 rounded-2xl border text-left transition cursor-pointer ${
+                  active
+                    ? opt.activeClass
+                    : 'bg-zinc-50 dark:bg-zinc-900/60 border-zinc-200 dark:border-zinc-800 hover:border-zinc-400/70 text-zinc-700 dark:text-zinc-300'
+                }`}
+              >
+                <div className="flex items-center justify-between gap-2">
+                  <span className="inline-flex items-center gap-1.5 text-xs font-extrabold">
+                    <span className="text-base">{opt.icon}</span>
+                    <span>{opt.label}</span>
+                  </span>
+                  {active && (
+                    <span className="text-[10px] font-black px-2 py-0.5 rounded-full bg-indigo-600 text-white">
+                      Aktif
+                    </span>
+                  )}
+                </div>
+                <p className="mt-1.5 text-[11px] text-zinc-500 dark:text-zinc-400 leading-snug">
+                  {opt.tagline}
+                </p>
+              </button>
             );
           })}
         </div>

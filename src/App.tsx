@@ -16,13 +16,12 @@ import {
   buildMarathonMatchFacts,
   buildSingleGameMatchFacts,
   fetchMatchSummary,
-  normalizeRefereePersona,
+  resolveEffectiveSummaryPersona,
 } from './core/referee';
 import {
   MatchSummaryContext,
   type MatchSummaryContextValue,
 } from './core/matchSummaryContext';
-import { RefereePersonaSelector } from './core/components/RefereePersonaSelector';
 import { getRoomCodeFromUrl, useRoom } from './core/useRoom';
 import { useAdminAuth } from './core/useAdminAuth';
 import { useAppConfig, type ResolvedGamePlugin } from './core/useAppConfig';
@@ -703,7 +702,6 @@ export default function App({
     swapUpcomingMarathonGame,
     skipMarathonGame,
     finishMarathonEarly,
-    setRefereePersona,
     setMarathonMatchSummary,
   } = useRoom({
     maxPlayersPerRoom: maxRoomPlayers,
@@ -889,7 +887,7 @@ export default function App({
     matchSummary?: MatchSummaryState;
   };
 
-  const activeRefereePersona = normalizeRefereePersona(room?.refereePersona);
+  const configuredSummaryTone = appConfig.room.matchSummaryTone;
 
   const marathon = room?.marathon;
   const isMarathonSetup = Boolean(room?.status === 'LOBBY' && marathon?.status === 'SETUP');
@@ -1137,10 +1135,11 @@ export default function App({
     if (!force && summaryRequestedRef.current === requestToken) return;
     summaryRequestedRef.current = requestToken;
 
+    const selectedPersona = resolveEffectiveSummaryPersona(configuredSummaryTone);
     const loadingPayload: MatchSummaryState = {
       matchKey: currentMatchSummaryKey,
       status: 'loading',
-      persona: activeRefereePersona,
+      persona: selectedPersona,
       commentary: '',
       titles: [],
       generatedAt: Date.now(),
@@ -1153,7 +1152,7 @@ export default function App({
         const facts = buildMarathonMatchFacts({
           marathon,
           playersMap: room.players || {},
-          persona: activeRefereePersona,
+          persona: selectedPersona,
         });
         const generated = await fetchMatchSummary(facts, currentMatchSummaryKey);
         if (activeSummaryKeyRef.current !== currentMatchSummaryKey) return;
@@ -1165,7 +1164,7 @@ export default function App({
           game: activeGame,
           players: Object.values(room.players || {}),
           gameState: room.gameState || {},
-          persona: activeRefereePersona,
+          persona: selectedPersona,
         });
         const generated = await fetchMatchSummary(facts, currentMatchSummaryKey);
         if (activeSummaryKeyRef.current !== currentMatchSummaryKey) return;
@@ -1519,7 +1518,7 @@ export default function App({
         (isMarathonFinished || (isFinished && !isMarathonActive))
     ),
     summary: activeMatchSummary,
-    persona: activeRefereePersona,
+    persona: activeMatchSummary?.persona || 'standard',
     isHost: isHost && !isSpectator,
     onRegenerate:
       isHost && !isSpectator
@@ -1920,18 +1919,6 @@ export default function App({
                 </ul>
               )}
 
-              {/* AI HAKEM KARAKTERİ SEÇİMİ (Canlı İzleme) */}
-              <div className="p-4 rounded-2xl bg-zinc-100/75 dark:bg-[#27272a]/55 border border-zinc-200 dark:border-zinc-700/80">
-                <RefereePersonaSelector
-                  value={activeRefereePersona}
-                  isHost={isHost && !isSpectator}
-                  onChange={(persona) => {
-                    void setRefereePersona(persona);
-                  }}
-                  compact
-                />
-              </div>
-
               <div className="space-y-3">
                 <div className="text-xs font-extrabold uppercase tracking-wider text-zinc-600 dark:text-zinc-400">
                   Hazır Durumu ({players.filter((p) => readyMap[p.uid]).length} / {players.length})
@@ -2245,10 +2232,6 @@ export default function App({
                 marathon={marathon}
                 playerCount={players.length}
                 isHost={isHost}
-                refereePersona={activeRefereePersona}
-                onChangeRefereePersona={(persona) => {
-                  void setRefereePersona(persona);
-                }}
                 onUpdateDraft={(len, nextQueue) => {
                   void updateMarathonDraft(len, nextQueue);
                 }}
@@ -2261,18 +2244,6 @@ export default function App({
               />
             ) : (
             <section className="game-surface border border-zinc-200/90 dark:border-zinc-800/90 rounded-3xl p-5 sm:p-6 space-y-4">
-              {/* AI HAKEM KARAKTERİ SEÇİMİ (LOBİ) */}
-              <div className="p-4 rounded-3xl bg-zinc-100/70 dark:bg-[#1f1f24]/80 border border-zinc-200/90 dark:border-zinc-800">
-                <RefereePersonaSelector
-                  value={activeRefereePersona}
-                  isHost={isHost}
-                  onChange={(persona) => {
-                    void setRefereePersona(persona);
-                  }}
-                  compact
-                />
-              </div>
-
               {/* PARTİ MARATONU ÖNE ÇIKAN BANNER */}
               {appConfig.features.marathonEnabled && marathonGames.length >= 3 && (
                 <div className="relative overflow-hidden rounded-3xl border border-amber-400/55 dark:border-amber-500/40 bg-gradient-to-r from-amber-500/12 via-orange-500/10 to-indigo-500/12 p-4 sm:p-5 flex flex-col sm:flex-row sm:items-center justify-between gap-3.5">

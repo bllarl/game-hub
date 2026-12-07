@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useState } from 'react';
 import type { GameConfigOverride, GlobalAppConfig } from '../core/configSchema';
 import { signInWithGoogle, signOutToGuest } from '../core/firebase';
+import { MATCH_SUMMARY_TONE_OPTIONS } from '../core/referee';
 import { applyTheme, getInitialTheme, type ThemeMode } from '../core/theme';
 import { useAdminAuth } from '../core/useAdminAuth';
 import { useAppConfig } from '../core/useAppConfig';
@@ -531,7 +532,7 @@ export default function AdminDashboard({ onNavigateLobby }: AdminDashboardProps)
                         ['marathonEnabled', '🏆 Parti Maratonu'],
                         ['gameIdeasEnabled', '💡 Oyun Fikri Atölyesi'],
                         ['reactionsEnabled', '😂 Anlık Tepkiler'],
-                        ['matchSummaryEnabled', '🎙️ Maç Özeti'],
+                        ['matchSummaryEnabled', '✨ Oyun Değerlendirmesi'],
                         ['shareCardEnabled', '📸 Skor Kartı'],
                       ] as const
                     ).map(([key, label]) => {
@@ -565,6 +566,44 @@ export default function AdminDashboard({ onNavigateLobby }: AdminDashboardProps)
                         </button>
                       );
                     })}
+                  </div>
+
+                  {/* Hızlı Değerlendirme Tonu Seçici */}
+                  <div className="p-3.5 rounded-xl bg-zinc-50 dark:bg-zinc-900/60 border border-zinc-200 dark:border-zinc-800 space-y-2">
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="text-xs font-extrabold text-zinc-900 dark:text-white">
+                        ✨ Değerlendirme Tonu
+                      </span>
+                      <span className="text-[11px] text-zinc-500 dark:text-zinc-400">
+                        {MATCH_SUMMARY_TONE_OPTIONS.find(
+                          (o) => o.id === draft.room.matchSummaryTone
+                        )?.label || 'Karışık'}
+                      </span>
+                    </div>
+                    <div className="grid grid-cols-2 sm:grid-cols-4 gap-1.5">
+                      {MATCH_SUMMARY_TONE_OPTIONS.map((opt) => {
+                        const active = draft.room.matchSummaryTone === opt.id;
+                        return (
+                          <button
+                            key={opt.id}
+                            type="button"
+                            onClick={() =>
+                              handleChangeDraft((prev) => ({
+                                ...prev,
+                                room: { ...prev.room, matchSummaryTone: opt.id },
+                              }))
+                            }
+                            className={`px-2.5 py-1.5 rounded-lg text-[11px] font-extrabold border transition cursor-pointer ${
+                              active
+                                ? 'bg-indigo-600 text-white border-indigo-600'
+                                : 'bg-white dark:bg-zinc-950 border-zinc-200 dark:border-zinc-800 text-zinc-600 dark:text-zinc-300 hover:border-indigo-400'
+                            }`}
+                          >
+                            {opt.icon} {opt.label}
+                          </button>
+                        );
+                      })}
+                    </div>
                   </div>
 
                   {/* Duyuru Durumu */}

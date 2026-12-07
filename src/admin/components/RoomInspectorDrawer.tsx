@@ -259,7 +259,7 @@ export function RoomInspectorDrawer({
   onClose,
   onNotify,
 }: RoomInspectorDrawerProps) {
-  const { getResolvedGame } = useAppConfig();
+  const { config: appConfig, getResolvedGame } = useAppConfig();
   const [detail, setDetail] = useState<RoomDetailSnapshot>({
     room: null,
     exists: true,
@@ -1301,7 +1301,7 @@ export function RoomInspectorDrawer({
                     {spectators.length > 0 ? ` • 🍿 Seyirciler (${spectators.length})` : ''}
                   </h3>
                   <span className="text-[11px] text-zinc-400 font-mono">
-                    Hakem: {room.refereePersona || 'standard'}
+                    Ton: {appConfig.room.matchSummaryTone}
                   </span>
                 </div>
 

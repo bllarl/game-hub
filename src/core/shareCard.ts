@@ -1,5 +1,4 @@
 import { CURRENT_VERSION } from './changelog';
-import { getRefereePersonaMeta } from './referee';
 import type {
   GameOutcome,
   MatchSummaryState,
@@ -48,41 +47,13 @@ const DISPLAY_FONT = "'Outfit', 'Inter', system-ui, -apple-system, 'Segoe UI', s
 const BODY_FONT = "'Inter', system-ui, -apple-system, 'Segoe UI', sans-serif";
 const EMOJI_FONT = "'Apple Color Emoji', 'Segoe UI Emoji', 'Noto Color Emoji', sans-serif";
 
-const PERSONA_PALETTES: Record<
-  RefereePersona,
-  {
-    stripeStart: string;
-    stripeEnd: string;
-    pillBg: string;
-    pillBorder: string;
-    pillText: string;
-    glow: string;
-  }
-> = {
-  standard: {
-    stripeStart: '#6366f1',
-    stripeEnd: '#22d3ee',
-    pillBg: 'rgba(99, 102, 241, 0.22)',
-    pillBorder: 'rgba(129, 140, 248, 0.5)',
-    pillText: '#c7d2fe',
-    glow: 'rgba(99, 102, 241, 0.16)',
-  },
-  savage: {
-    stripeStart: '#f43f5e',
-    stripeEnd: '#fb923c',
-    pillBg: 'rgba(244, 63, 94, 0.22)',
-    pillBorder: 'rgba(251, 113, 133, 0.5)',
-    pillText: '#fecdd3',
-    glow: 'rgba(244, 63, 94, 0.16)',
-  },
-  absurd: {
-    stripeStart: '#a855f7',
-    stripeEnd: '#f59e0b',
-    pillBg: 'rgba(168, 85, 247, 0.22)',
-    pillBorder: 'rgba(192, 132, 252, 0.5)',
-    pillText: '#e9d5ff',
-    glow: 'rgba(168, 85, 247, 0.16)',
-  },
+const SUMMARY_CARD_PALETTE = {
+  stripeStart: '#6366f1',
+  stripeEnd: '#fbbf24',
+  pillBg: 'rgba(99, 102, 241, 0.22)',
+  pillBorder: 'rgba(129, 140, 248, 0.5)',
+  pillText: '#c7d2fe',
+  glow: 'rgba(99, 102, 241, 0.16)',
 };
 
 function drawRoundedRectPath(
@@ -1088,13 +1059,11 @@ function drawTeamOutcomeSection(
 function drawCommentarySection(
   ctx: CanvasRenderingContext2D,
   startY: number,
-  summary: MatchSummaryState,
-  persona: RefereePersona
+  summary: MatchSummaryState
 ): number {
   const cardX = 76;
   const cardW = SHARE_CARD_WIDTH - 152;
-  const meta = getRefereePersonaMeta(summary.persona || persona);
-  const palette = PERSONA_PALETTES[meta.id];
+  const palette = SUMMARY_CARD_PALETTE;
 
   ctx.save();
   ctx.font = `600 22px ${BODY_FONT}`;
@@ -1137,27 +1106,11 @@ function drawCommentarySection(
   ctx.font = `24px ${EMOJI_FONT}`;
   ctx.textAlign = 'left';
   ctx.textBaseline = 'middle';
-  ctx.fillText(meta.icon, cardX + 28, headerY + 14);
+  ctx.fillText('✨', cardX + 28, headerY + 14);
 
   ctx.font = `800 20px ${DISPLAY_FONT}`;
   ctx.fillStyle = '#ffffff';
-  ctx.fillText(`${meta.name} Yorumu`, cardX + 64, headerY + 14);
-
-  const badgeFont = `800 13px ${DISPLAY_FONT}`;
-  const badgeText = 'MAÇ ÖZETİ';
-  ctx.font = badgeFont;
-  const badgeW = Math.ceil(ctx.measureText(badgeText).width + 28);
-  drawPill(ctx, {
-    x: cardX + cardW - badgeW - 24,
-    y: headerY,
-    text: badgeText,
-    font: badgeFont,
-    bg: palette.pillBg,
-    border: palette.pillBorder,
-    color: palette.pillText,
-    paddingX: 14,
-    height: 28,
-  });
+  ctx.fillText('Oyun Değerlendirmesi', cardX + 64, headerY + 14);
 
   // Yorum satırları
   ctx.font = `600 22px ${BODY_FONT}`;
@@ -1178,15 +1131,14 @@ function drawMiniTitlesSection(
   startY: number,
   maxBottomY: number,
   titles: PlayerMiniTitle[],
-  players: ShareCardPlayer[],
-  persona: RefereePersona
+  players: ShareCardPlayer[]
 ): void {
   if (titles.length === 0) return;
 
   const availableH = maxBottomY - startY;
   if (availableH < 96) return;
 
-  const palette = PERSONA_PALETTES[persona];
+  const palette = SUMMARY_CARD_PALETTE;
   const playerMap = new Map(players.map((p) => [p.uid, p]));
   const sectionX = 76;
   const sectionW = SHARE_CARD_WIDTH - 152;
@@ -1422,7 +1374,6 @@ export async function generateMatchShareCard(
   const unitLabel = input.unitLabel || (input.matchType === 'marathon' ? 'MP' : 'puan');
   const sortedPlayers = [...input.players].sort((a, b) => b.score - a.score);
   const dateLabel = formatDateTr(input.createdAt || new Date());
-  const effectivePersona = input.summary?.persona || input.persona || 'standard';
 
   drawBackgroundAndFrame(ctx);
   drawHeader(ctx, input, dateLabel);
@@ -1443,15 +1394,14 @@ export async function generateMatchShareCard(
   const footerTopLimit = 1226;
 
   if (hasReadySummary && input.summary) {
-    cursorY = drawCommentarySection(ctx, cursorY, input.summary, effectivePersona);
+    cursorY = drawCommentarySection(ctx, cursorY, input.summary);
     if (Array.isArray(input.summary.titles) && input.summary.titles.length > 0) {
       drawMiniTitlesSection(
         ctx,
         cursorY,
         footerTopLimit,
         input.summary.titles,
-        sortedPlayers,
-        effectivePersona
+        sortedPlayers
       );
     }
   } else {

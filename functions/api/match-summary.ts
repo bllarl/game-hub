@@ -4,6 +4,7 @@ interface Env {
 }
 
 type RefereePersona = 'standard' | 'savage' | 'absurd';
+type IncomingTone = RefereePersona | 'mixed';
 
 interface MatchPlayerFact {
   uid: string;
@@ -20,7 +21,7 @@ interface MatchSummaryRequest {
   matchType?: 'single' | 'marathon';
   gameId?: string;
   gameName?: string;
-  persona?: RefereePersona;
+  persona?: IncomingTone;
   unitLabel?: string;
   outcomeType?: 'ranked' | 'faction' | 'coop';
   winnerUids?: string[];
@@ -71,20 +72,20 @@ function extractValidJson(raw?: string): string | null {
 
 function getPersonaInstruction(persona: RefereePersona): string {
   if (persona === 'savage') {
-    return `KARAKTERİN: "Acımasız / Laf Sokan Hakem" (🌶️)
-- Keskin dilli, iğneleyici, komik şekilde laf sokan bir televizyon yarışma jüri üyesi gibi konuş.
+    return `ÜSLUBUN: Keskin dilli ve esprili (🌶️)
+- İğneleyici, komik şekilde laf sokan bir televizyon yarışma yorumcusu gibi konuş.
 - Kazananı abartılı övüp geride kalanlara tatlı-sert şakacı taşlamalar yap; kıl payı kaybedenle veya 0 puan alanla esprili dalga geç.
 - SINIR: Asla küfür, hakaret, aşağılama veya kırıcı/toksik dil kullanma. Arkadaş masasında herkesi kahkahaya boğacak zekice bir "roast" dozunda kal.`;
   }
 
   if (persona === 'absurd') {
-    return `KARAKTERİN: "Absürt Hakem" (🌀)
+    return `ÜSLUBUN: Absürt ve sürreal (🌀)
 - Sürreal benzetmeler yapan, kaotik ama çok eğlenceli bir paralel evren spikeri gibi konuş.
 - Maç skorlarını uzay, zaman yolculuğu, mutfak eşyaları veya absürt komplo teorileri gibi beklenmedik imgelerle harmanla.
 - Ünvanlar yaratıcı, tuhaf ve kahkaha attıran ifadeler olsun (ör. "Kuantum Blöfçüsü", "Yerçekimsiz Şampiyon", "Kozmik Sabotajcı").`;
   }
 
-  return `KARAKTERİN: "Standart Hakem" (🎙️)
+  return `ÜSLUBUN: Enerjik ve samimi (🎙️)
 - Enerjik, samimi, akıcı ve esprili bir Türk parti oyunu sunucusu gibi konuş.
 - Kazananı coşkuyla kutla, rekabetin heyecanını vurgula ve her oyuncuya maçtaki rolüne yakışan pozitif-esprili bir mini ünvan ver.`;
 }
@@ -107,10 +108,11 @@ export const onRequestPost: PagesFunction<Env> = async (context) => {
       });
     }
 
+    const tones: RefereePersona[] = ['standard', 'savage', 'absurd'];
     const persona: RefereePersona =
-      body.persona === 'savage' || body.persona === 'absurd'
+      body.persona === 'savage' || body.persona === 'absurd' || body.persona === 'standard'
         ? body.persona
-        : 'standard';
+        : tones[Math.floor(Math.random() * tones.length)];
     const players: MatchPlayerFact[] = (Array.isArray(body.players) ? body.players : [])
       .filter((p): p is MatchPlayerFact => Boolean(p) && typeof p === 'object' && typeof p.uid === 'string')
       .slice(0, 12)
@@ -160,11 +162,11 @@ export const onRequestPost: PagesFunction<Env> = async (context) => {
 
     const personaInstruction = getPersonaInstruction(persona);
 
-    const systemPrompt = `Sen Game Hub arkadaş grubu parti oyunlarının maç sonu hakemisin.
+    const systemPrompt = `Sen Game Hub arkadaş grubu parti oyunlarının maç sonu yorumcususun.
 ${personaInstruction}
 
 KESİN KURALLAR:
-1. Çıktıdaki TÜM metinler İSTİSNASIZ %100 doğal, samimi ve akıcı günlük TÜRKÇE olmalıdır. Çeviri kokan, resmi, robotik kalıplar veya "yapay zeka / AI" vurgusu ASLA kullanma; arkadaş masasında gülerek anlatılıyormuş gibi konuş.
+1. Çıktıdaki TÜM metinler İSTİSNASIZ %100 doğal, samimi ve akıcı günlük TÜRKÇE olmalıdır. Çeviri kokan, resmi, robotik kalıplar, "yapay zeka / AI" vurgusu veya "hakem olarak..." gibi ifadeler ASLA kullanma; arkadaş masasında gülerek anlatılıyormuş gibi konuş.
 2. YALNIZCA verilen maç verilerine dayan. Verilmeyen skorlar, turlar veya olaylar uydurma.
 3. "commentary": Skorlara, puan farkına ve maç özetine göre TAM 2 cümlelik esprili maç yorumu yaz (maksimum 260 karakter). Oyuncu isimlerini doğru kullan.
 4. "titles": Verilen her oyuncu için (her "uid" tam olarak 1 kez yer alacak) BENZERSİZ bir mini ünvan üret:
@@ -194,7 +196,7 @@ ${JSON.stringify(players)}
 
 SADECE şu JSON şemasıyla yanıt ver:
 {
-  "commentary": "İki cümlelik Türkçe hakem yorumu.",
+  "commentary": "İki cümlelik Türkçe oyun değerlendirmesi.",
   "titles": [
     { "uid": "oyuncu_uid", "emoji": "🏆", "title": "Mini Ünvan", "reason": "Kısa esprili gerekçe." }
   ]
