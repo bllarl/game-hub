@@ -197,9 +197,9 @@ const ALL_GAMES: GamePlugin[] = [
     name: '🔐 Şifre Avcısı',
     description: 'Gizli renk ve şekil şifresini ipuçlarından en az hamlede çöz — ister ortak kasada yarış, ister 2 kişilik şifre düellosuna çık!',
     howToPlay: [
-      'Ortak Kasa Yarışı modunda herkes aynı gizli şifreyi kırmaya çalışır; Şifre Kur & Çöz modunda 2 kişi sırayla birbirine şifre belirler.',
+      'Ortak Kasa Yarışı modunda herkes aynı gizli şifreyi kırmaya çalışır — ilk kıran yarışı anında kazanır! Şifre Kur & Çöz modunda 2 kişi sırayla birbirine şifre belirler.',
       'Her tahmin sonrası 🎯 Tam İsabet (doğru sembol + doğru yer) ve 🔄 Yeri Farklı (doğru sembol + yanlış yer) ipucu verilir.',
-      'Şifreyi kıranlar 100 taban puan + kalan her hak için +15 puan + hız bonusu kapar; kimse kıramazsa en yakın isabet puan alır.',
+      'Şifreyi kıran 100 taban puan + kalan her hak için +15 puan + hız bonusu kapar; kimse kıramazsa en yakın isabet puan alır.',
     ],
     category: 'duel',
     pace: 'quick',

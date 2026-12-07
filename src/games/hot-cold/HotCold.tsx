@@ -259,38 +259,42 @@ export function HotCold({
     actionLockRef.current = false;
   }, [state.turnCount, state.currentRound, state.phase]);
 
-  // --- ODADAN ÇIKAN OYUNCUYU SIRADAN OTOMATİK DÜŞ ---
+  // --- ODADAN ÇIKAN OYUNCUYU SIRADAN OTOMATİK DÜŞ (SIRASI OLMAYAN ÇIKSA BİLE) ---
   useEffect(() => {
     if (!isHost || state.phase !== 'playing' || !state.turnOrder.length) return;
     const connectedIds = new Set(players.map((p) => p.uid));
-    if (activePlayerUid && !connectedIds.has(activePlayerUid)) {
-      const remainingOrder = state.turnOrder.filter((id) => connectedIds.has(id));
-      if (remainingOrder.length < 2) {
-        // Kalan tek oyuncu varsa oyunu/turu kilitlemeden temiz sonlandır
-        const updatedScores = { ...state.scores };
-        if (remainingOrder.length === 1) {
-          updatedScores[remainingOrder[0]] = (updatedScores[remainingOrder[0]] || 0) + 100;
-        }
-        void updateGameState({
-          ...state,
-          phase: 'finished',
-          turnOrder: remainingOrder,
-          scores: updatedScores,
-        });
-        return;
+    const remainingOrder = state.turnOrder.filter((id) => connectedIds.has(id));
+    if (remainingOrder.length === state.turnOrder.length) return;
+
+    if (remainingOrder.length < 2) {
+      // Kalan tek oyuncu varsa oyunu/turu kilitlemeden temiz sonlandır
+      const updatedScores = { ...state.scores };
+      if (remainingOrder.length === 1) {
+        updatedScores[remainingOrder[0]] = (updatedScores[remainingOrder[0]] || 0) + 100;
       }
-      const nextIndex =
-        state.turnDirection === -1
-          ? (state.turnIndex - 1 + remainingOrder.length) % remainingOrder.length
-          : state.turnIndex % remainingOrder.length;
       void updateGameState({
         ...state,
+        phase: 'finished',
         turnOrder: remainingOrder,
-        turnIndex: nextIndex,
-        turnStartedAt: Date.now(),
+        scores: updatedScores,
       });
+      return;
     }
-  }, [isHost, state.phase, activePlayerUid, players.length]);
+
+    const activeStillConnected = Boolean(activePlayerUid && connectedIds.has(activePlayerUid));
+    const nextIndex = activeStillConnected
+      ? Math.max(0, remainingOrder.indexOf(activePlayerUid))
+      : state.turnDirection === -1
+      ? (state.turnIndex - 1 + remainingOrder.length) % remainingOrder.length
+      : state.turnIndex % remainingOrder.length;
+
+    void updateGameState({
+      ...state,
+      turnOrder: remainingOrder,
+      turnIndex: nextIndex,
+      turnStartedAt: activeStillConnected ? state.turnStartedAt : Date.now(),
+    });
+  }, [isHost, state.phase, activePlayerUid, players.length, state.turnOrder.length]);
 
   // --- HAMLE SAYACI (SÜRE DOLARSA MAYIN PATLAR) ---
   useEffect(() => {
@@ -624,7 +628,7 @@ export function HotCold({
     actionLockRef.current = true;
 
     try {
-      if (state.currentRound >= state.totalRounds) {
+      if (state.currentRound >= state.totalRounds || players.length < 2) {
         const checkList = isTieBreaker
           ? players.filter((p) => state.tiedPlayerIds.includes(p.uid))
           : players;

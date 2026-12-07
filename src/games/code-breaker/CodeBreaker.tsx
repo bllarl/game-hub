@@ -141,6 +141,8 @@ interface CodeBreakerState {
   revealedCode: number[];
   scores: Record<string, number>;
   scoreBreakdowns: Record<string, ScoreBreakdown>;
+  winnerUid?: string;
+  finishReason?: string;
   briefingPassed?: boolean;
 }
 
@@ -160,6 +162,8 @@ const DEFAULT_STATE: CodeBreakerState = {
   revealedCode: [],
   scores: {},
   scoreBreakdowns: {},
+  winnerUid: '',
+  finishReason: '',
 };
 
 function generateSecretCode(codeLength: number, allowRepeats: boolean): number[] {
@@ -371,6 +375,7 @@ export function CodeBreaker({
 
   const busyRef = useRef<boolean>(false);
   const autoFinishRef = useRef<string>('');
+  const cleanedSecretRoundRef = useRef<string>('');
   const timeoutHandledRef = useRef<string>('');
   const lastTickSecRef = useRef<number>(RACE_DURATION_SEC);
   const prevPhaseRef = useRef<string>(state.phase);
@@ -485,19 +490,29 @@ export function CodeBreaker({
     duelMissingPlayer,
   ]);
 
-  // Faz sonu ses efekti
+  // Faz sonu ses efekti ve host gizli kasa temizliği (misafir şifreyi kırıp bitirse bile)
   useEffect(() => {
     const prev = prevPhaseRef.current;
     prevPhaseRef.current = state.phase;
     if (prev !== 'finished' && state.phase === 'finished') {
       sound.win();
     }
-  }, [state.phase]);
+    if (
+      isHost &&
+      state.phase === 'finished' &&
+      state.roundId &&
+      cleanedSecretRoundRef.current !== state.roundId &&
+      clearPlayerSecrets
+    ) {
+      cleanedSecretRoundRef.current = state.roundId;
+      void clearPlayerSecrets();
+    }
+  }, [state.phase, state.roundId, isHost, clearPlayerSecrets]);
 
-  // Ortak Kasa Yarışı: Tüm aktif oyuncular bitirdiğinde host otomatik final hesaplar
-  const raceAttemptedCount = useMemo(() => {
-    if (state.phase !== 'playing' || mode !== 'race') return 0;
-    return players.filter((p) => (state.progress?.[p.uid]?.attemptsCount || 0) > 0).length;
+  // Ortak Kasa Yarışı: İlk kıran veya tüm aktif oyuncular bitirdiğinde anında final
+  const anyRacePlayerCracked = useMemo(() => {
+    if (state.phase !== 'playing' || mode !== 'race') return false;
+    return players.some((p) => state.progress?.[p.uid]?.status === 'cracked');
   }, [state.phase, mode, players, state.progress]);
 
   const raceFinishedCount = useMemo(() => {
@@ -514,17 +529,18 @@ export function CodeBreaker({
   }, [state.phase, mode, players.length, raceFinishedCount]);
 
   useEffect(() => {
-    if (!isHost || !allRacePlayersFinished || !state.roundId) return;
+    if (!isHost || (!anyRacePlayerCracked && !allRacePlayersFinished) || !state.roundId) return;
     if (autoFinishRef.current === state.roundId) return;
 
+    const delayMs = anyRacePlayerCracked ? 50 : 350;
     const timer = setTimeout(() => {
       if (autoFinishRef.current === state.roundId) return;
       autoFinishRef.current = state.roundId;
       void handleFinishRace(true);
-    }, 350);
+    }, delayMs);
 
     return () => clearTimeout(timer);
-  }, [isHost, allRacePlayersFinished, state.roundId]);
+  }, [isHost, anyRacePlayerCracked, allRacePlayersFinished, state.roundId]);
 
   function addPegToDraft(pegId: number) {
     setDraft((prev) => {
@@ -662,6 +678,8 @@ export function CodeBreaker({
           revealedCode: [],
           scores: initialScores,
           scoreBreakdowns: {},
+          winnerUid: '',
+          finishReason: '',
           briefingPassed: true,
         });
       } else {
@@ -694,6 +712,8 @@ export function CodeBreaker({
           revealedCode: [],
           scores: initialScores,
           scoreBreakdowns: {},
+          winnerUid: '',
+          finishReason: '',
           briefingPassed: true,
         });
       }
@@ -886,6 +906,9 @@ export function CodeBreaker({
         : 'playing';
 
       const now = Date.now();
+      const roundElapsedSec = latest.roundStartedAt
+        ? Math.max(0, Math.round((now - latest.roundStartedAt) / 1000))
+        : 0;
       const progressPayload: PlayerCodeProgress = {
         attemptsCount,
         bestExact,
@@ -895,15 +918,81 @@ export function CodeBreaker({
       };
 
       if (mode === 'race') {
-        await patchGameState(`progress.${uid}`, progressPayload);
+        if (isCracked) {
+          // Ortak Kasa Yarışı: İlk kıran anında oyunu bitirir ve tek kazanan ilan edilir!
+          const activePlayers = playersRef.current;
+          const winnerBreakdown = computeCrackBreakdown(
+            maxAttempts,
+            attemptsCount,
+            roundElapsedSec
+          );
+          const finalScores: Record<string, number> = {};
+          const breakdowns: Record<string, ScoreBreakdown> = {};
+
+          activePlayers.forEach((p) => {
+            if (p.uid === uid) {
+              finalScores[p.uid] = winnerBreakdown.total;
+              breakdowns[p.uid] = winnerBreakdown;
+            } else {
+              finalScores[p.uid] = 0;
+              breakdowns[p.uid] = {
+                base: 0,
+                remainingBonus: 0,
+                speedBonus: 0,
+                partialBonus: 0,
+                total: 0,
+              };
+            }
+          });
+
+          await updateGameState({
+            ...latest,
+            phase: 'finished',
+            progress: {
+              ...latest.progress,
+              [uid]: progressPayload,
+            },
+            revealedCode: [...latestSecret.targetCode],
+            scores: finalScores,
+            scoreBreakdowns: breakdowns,
+            winnerUid: uid,
+            finishReason: 'cracked',
+          });
+        } else {
+          await patchGameState(`progress.${uid}`, progressPayload);
+        }
       } else {
-        // Düello modu: Tur bittiyse sonuç özetini kaydet (1. tur -> turn_reveal, 2. tur -> finished)
-        if (nextStatus === 'playing') {
+        // Düello 2. turunda matematiksel olarak 1. tur kazananı geçilemiyorsa gereksiz devam etme
+        const firstTurn = (latest.turnSummaries || []).find((t) => t.turnIndex === 0);
+        let mathematicallyLostTurn2 = false;
+        if (
+          latest.duelTurn === 1 &&
+          nextStatus === 'playing' &&
+          firstTurn?.cracked
+        ) {
+          const firstTurnScore = computeCrackBreakdown(
+            maxAttempts,
+            firstTurn.attemptsCount,
+            firstTurn.elapsedSec
+          ).total;
+          const maxFutureTurn2Score = computeCrackBreakdown(
+            maxAttempts,
+            attemptsCount + 1,
+            roundElapsedSec
+          ).total;
+          if (maxFutureTurn2Score < firstTurnScore) {
+            mathematicallyLostTurn2 = true;
+          }
+        }
+
+        // Düello modu: Tur bittiyse (veya 2. turda galip matematiksel kesinleştiyse) anında sonuçlandır
+        if (nextStatus === 'playing' && !mathematicallyLostTurn2) {
           await patchGameState(`progress.${uid}`, progressPayload);
         } else {
-          const roundElapsedSec = latest.roundStartedAt
-            ? Math.max(0, Math.round((now - latest.roundStartedAt) / 1000))
-            : 0;
+          const finalTurnProgress: PlayerCodeProgress = mathematicallyLostTurn2
+            ? { ...progressPayload, status: 'failed', finishedAt: now }
+            : progressPayload;
+
           const summary: DuelTurnSummary = {
             turnIndex: latest.duelTurn,
             setterUid: duelSetterUid,
@@ -927,7 +1016,7 @@ export function CodeBreaker({
               phase: 'turn_reveal',
               progress: {
                 ...latest.progress,
-                [uid]: progressPayload,
+                [uid]: finalTurnProgress,
               },
               turnSummaries: updatedSummaries,
               revealedCode: [...latestSecret.targetCode],
@@ -938,22 +1027,28 @@ export function CodeBreaker({
               playersRef.current,
               maxAttempts
             );
+            const sortedWinners = Object.entries(finalScores).sort((a, b) => b[1] - a[1]);
+            const topWinnerUid =
+              sortedWinners.length > 0 && sortedWinners[0][1] > 0 ? sortedWinners[0][0] : '';
 
             await updateGameState({
               ...latest,
               phase: 'finished',
               progress: {
                 ...latest.progress,
-                [uid]: progressPayload,
+                [uid]: finalTurnProgress,
               },
               turnSummaries: updatedSummaries,
               revealedCode: [...latestSecret.targetCode],
               scores: finalScores,
               scoreBreakdowns: breakdowns,
+              winnerUid: mathematicallyLostTurn2 ? firstTurn?.solverUid || topWinnerUid : topWinnerUid,
+              finishReason: mathematicallyLostTurn2
+                ? 'mathematically_decided'
+                : isCracked
+                ? 'cracked'
+                : 'all_failed',
             });
-            if (isHost && clearPlayerSecrets) {
-              void clearPlayerSecrets();
-            }
           }
         }
       }
@@ -1143,10 +1238,16 @@ export function CodeBreaker({
       return;
     }
 
-    const currentAttemptedCount = activePlayers.filter(
-      (p) => (latest.progress?.[p.uid]?.attemptsCount || 0) > 0
-    ).length;
-    if (!force && currentAttemptedCount === 0) return;
+    const allDone =
+      activePlayers.length > 0 &&
+      activePlayers.every((p) => {
+        const prog = latest.progress?.[p.uid];
+        return prog && (prog.status === 'cracked' || prog.status === 'failed');
+      });
+    const anyCrackedAlready = activePlayers.some(
+      (p) => latest.progress?.[p.uid]?.status === 'cracked'
+    );
+    if (!force && !allDone && !anyCrackedAlready) return;
 
     busyRef.current = true;
     autoFinishRef.current = latest.roundId;
@@ -1208,12 +1309,22 @@ export function CodeBreaker({
         }
       });
 
+      const firstCracker = activePlayers
+        .filter((p) => latest.progress?.[p.uid]?.status === 'cracked')
+        .sort(
+          (a, b) =>
+            (latest.progress?.[a.uid]?.finishedAt || 0) -
+            (latest.progress?.[b.uid]?.finishedAt || 0)
+        )[0];
+
       await updateGameState({
         ...latest,
         phase: 'finished',
         revealedCode,
         scores: finalScores,
         scoreBreakdowns: breakdowns,
+        winnerUid: firstCracker?.uid || '',
+        finishReason: firstCracker ? 'cracked' : allDone ? 'all_failed' : 'timeout',
       });
 
       if (clearPlayerSecrets) {
@@ -1316,7 +1427,7 @@ export function CodeBreaker({
                   mode === 'race' ? 'text-violet-100' : 'text-zinc-600 dark:text-zinc-400'
                 }`}
               >
-                Herkes aynı gizli şifreyi en az hamlede ve en hızlı kırmaya çalışır (2–12 kişi).
+                Herkes aynı gizli şifreyi kırmaya yarışır — ilk kıran oyunu anında kazanır (2–12 kişi).
               </div>
             </button>
 
@@ -1757,6 +1868,21 @@ export function CodeBreaker({
           )}
         </div>
 
+        {mode === 'race' && players.length < 2 && (
+          <div className="p-4 rounded-2xl bg-amber-100 dark:bg-amber-500/15 border border-amber-300 dark:border-amber-400/40 text-amber-950 dark:text-amber-200 text-xs sm:text-sm font-bold flex flex-wrap items-center justify-between gap-3">
+            <span>⚠️ Odada yarışacak başka aktif rakip kalmadı.</span>
+            {isHost && (
+              <button
+                type="button"
+                onClick={() => void handleFinishRace(true)}
+                className="px-4 py-2 rounded-full bg-amber-500 hover:bg-amber-400 text-zinc-950 font-display font-extrabold text-xs shadow-[0_3px_0_#9a3412] bento-press transition cursor-pointer"
+              >
+                Maçı Sonuçlandır
+              </button>
+            )}
+          </div>
+        )}
+
         {duelMissingPlayer && (
           <div className="p-4 rounded-2xl bg-amber-100 dark:bg-amber-500/15 border border-amber-300 dark:border-amber-400/40 text-amber-950 dark:text-amber-200 text-xs sm:text-sm font-bold flex flex-wrap items-center justify-between gap-3">
             <span>⚠️ Düellodaki oyunculardan biri odadan ayrıldı.</span>
@@ -2035,19 +2161,15 @@ export function CodeBreaker({
             <div className="flex justify-end">
               <button
                 type="button"
-                disabled={raceAttemptedCount === 0}
+                disabled={!allRacePlayersFinished}
                 onClick={() => void handleFinishRace()}
-                className={`px-5 py-2.5 rounded-full font-display font-extrabold text-xs sm:text-sm bento-press transition cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed ${
-                  raceAttemptedCount > 0
-                    ? 'bg-amber-500 hover:bg-amber-400 text-zinc-950 shadow-[0_4px_0_#9a3412]'
-                    : 'bg-amber-500 text-zinc-950 shadow-[0_4px_0_#9a3412]'
+                className={`px-5 py-2.5 rounded-full bg-amber-500 hover:bg-amber-400 text-zinc-950 shadow-[0_4px_0_#9a3412] font-display font-extrabold text-xs sm:text-sm bento-press transition cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed ${
+                  allRacePlayersFinished ? 'ring-2 ring-amber-400/50 animate-pop-in' : ''
                 }`}
               >
-                {raceAttemptedCount === 0
-                  ? 'Oyuncuların tahmin yapması bekleniyor...'
-                  : allRacePlayersFinished
+                {allRacePlayersFinished
                   ? '✨ Kasayı Aç ve Yarışı Bitir'
-                  : `Kasayı Aç ve Bitir (${raceFinishedCount}/${players.length} bitti)`}
+                  : `Oyuncular şifreyi çözmeye devam ediyor (${raceFinishedCount}/${players.length} bitti)...`}
               </button>
             </div>
           )}
@@ -2138,12 +2260,29 @@ export function CodeBreaker({
 
   const nextReplayMode: CodeBreakerMode =
     mode === 'duel' && players.length !== 2 ? 'race' : mode;
+  const finishWinnerPlayer = state.winnerUid
+    ? players.find((p) => p.uid === state.winnerUid)
+    : undefined;
 
   return (
     <div className="space-y-5">
       {actionError && (
         <div className="p-3 rounded-2xl bg-rose-100 dark:bg-rose-500/15 border border-rose-300 dark:border-rose-500/40 text-rose-800 dark:text-rose-200 text-xs font-bold animate-shake">
           {actionError}
+        </div>
+      )}
+
+      {state.finishReason === 'cracked' && finishWinnerPlayer && mode === 'race' && (
+        <div className="p-3.5 rounded-2xl bg-emerald-100 dark:bg-emerald-500/15 border border-emerald-400/70 text-emerald-950 dark:text-emerald-100 text-center text-xs sm:text-sm font-extrabold animate-pop-in">
+          🔓 {finishWinnerPlayer.avatar ? `${finishWinnerPlayer.avatar} ` : ''}
+          {finishWinnerPlayer.name} gizli şifreyi ilk kıran oldu ve yarışı anında kazandı!
+        </div>
+      )}
+
+      {state.finishReason === 'mathematically_decided' && finishWinnerPlayer && mode === 'duel' && (
+        <div className="p-3.5 rounded-2xl bg-amber-100 dark:bg-amber-500/15 border border-amber-400/70 text-amber-950 dark:text-amber-100 text-center text-xs sm:text-sm font-extrabold animate-pop-in">
+          🏆 {finishWinnerPlayer.avatar ? `${finishWinnerPlayer.avatar} ` : ''}
+          {finishWinnerPlayer.name} geçilemeyecek puana ulaştığı için düello erken sonuçlandı!
         </div>
       )}
 

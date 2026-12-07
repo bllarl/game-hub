@@ -460,6 +460,21 @@ export function IsimSehir({
     };
   }, [state.phase, state.currentRound, state.spinStartedAt, isHost, amIActive, uid]);
 
+  // Aktif oyuncu sayısı 2'nin altına düşerse (rakip ayrıldıysa) tek başına yazmaya zorlamadan bitir
+  useEffect(() => {
+    if (
+      !isHost ||
+      (state.phase !== 'spinning' && state.phase !== 'writing') ||
+      activePlayers.length >= 2
+    ) {
+      return;
+    }
+    void updateGameState({
+      ...stateRef.current,
+      phase: 'finished',
+    });
+  }, [isHost, state.phase, activePlayers.length]);
+
   useEffect(() => {
     if (!isHost || state.phase !== 'writing' || !allSubmitted) return;
     const roundKey = `${state.spinStartedAt}-${state.currentRound}`;
@@ -1641,7 +1656,9 @@ export function IsimSehir({
                 onClick={handleNextRound}
                 className="px-6 py-2.5 rounded-full bg-amber-500 hover:bg-amber-400 text-zinc-950 font-display font-extrabold text-sm shadow-[0_4px_0_#9a3412] bento-press transition cursor-pointer"
               >
-                {state.currentRound >= state.totalRounds ? 'Sonuçları Kontrol Et →' : 'Sonraki Harf →'}
+                {state.currentRound >= state.totalRounds || activePlayers.length < 2
+                  ? 'Sonuçları Kontrol Et →'
+                  : 'Sonraki Harf →'}
               </button>
             </>
           ) : (

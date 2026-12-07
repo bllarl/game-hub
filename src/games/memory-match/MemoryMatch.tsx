@@ -263,39 +263,52 @@ export function MemoryMatch({
     return () => clearTimeout(timer);
   }, [isHost, state.phase, state.isLocked, state.turnCount]);
 
-  // --- HOST: ODADAN ÇIKAN OYUNCUYU SIRADAN OTOMATİK DÜŞ ---
+  // --- HOST: ODADAN ÇIKAN OYUNCUYU SIRADAN OTOMATİK DÜŞ (SIRASI OLMAYAN ÇIKSA BİLE) ---
   useEffect(() => {
     if (!isHost || state.phase !== 'playing' || !state.turnOrder.length) return;
     const connectedIds = new Set(players.map((p) => p.uid));
-    if (activePlayerUid && !connectedIds.has(activePlayerUid)) {
-      const remainingOrder = state.turnOrder.filter((id) => connectedIds.has(id));
-      if (remainingOrder.length < 1 || (isTieBreaker && remainingOrder.length < 2)) {
-        void updateGameState({
-          ...state,
-          phase: 'finished',
-          turnOrder: remainingOrder,
-          flippedIndices: [],
-          isLocked: false,
-          streak: 0,
-          lastEvent: 'Rakip odadan ayrıldığı için oyun sonlandırıldı.',
-          lastEventTone: 'neutral',
-        });
-        return;
-      }
+    const remainingOrder = state.turnOrder.filter((id) => connectedIds.has(id));
+    if (remainingOrder.length === state.turnOrder.length) return;
+
+    if (remainingOrder.length < 2) {
       void updateGameState({
         ...state,
+        phase: 'finished',
         turnOrder: remainingOrder,
-        turnIndex: state.turnIndex % remainingOrder.length,
         flippedIndices: [],
         isLocked: false,
         streak: 0,
-        turnCount: state.turnCount + 1,
-        turnStartedAt: Date.now(),
-        lastEvent: 'Bir oyuncu odadan ayrıldı, sıra otomatik geçti.',
+        lastEvent: 'Rakip odadan ayrıldığı için oyun sonlandırıldı.',
         lastEventTone: 'neutral',
       });
+      return;
     }
-  }, [isHost, state.phase, activePlayerUid, players.length, isTieBreaker]);
+
+    const activeStillConnected = Boolean(activePlayerUid && connectedIds.has(activePlayerUid));
+    if (activeStillConnected) {
+      void updateGameState({
+        ...state,
+        turnOrder: remainingOrder,
+        turnIndex: Math.max(0, remainingOrder.indexOf(activePlayerUid)),
+        lastEvent: 'Bir oyuncu odadan ayrıldı, oyun kalanlarla devam ediyor.',
+        lastEventTone: 'neutral',
+      });
+      return;
+    }
+
+    void updateGameState({
+      ...state,
+      turnOrder: remainingOrder,
+      turnIndex: state.turnIndex % remainingOrder.length,
+      flippedIndices: [],
+      isLocked: false,
+      streak: 0,
+      turnCount: state.turnCount + 1,
+      turnStartedAt: Date.now(),
+      lastEvent: 'Bir oyuncu odadan ayrıldı, sıra otomatik geçti.',
+      lastEventTone: 'neutral',
+    });
+  }, [isHost, state.phase, activePlayerUid, players.length, state.turnOrder.length, isTieBreaker]);
 
   // --- HAMLE SÜRESİ SAYACI ---
   useEffect(() => {

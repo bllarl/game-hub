@@ -113,9 +113,11 @@ export function BoxDuel({
       ? activePlayers.find((p) => p.uid === myAction.targetUid)?.name
       : null;
 
+  const actedCount = activePlayers.filter(
+    (p) => state.actions?.[p.uid] !== undefined
+  ).length;
   const allActed =
-    activePlayers.length > 0 &&
-    activePlayers.every((p) => state.actions?.[p.uid] !== undefined);
+    activePlayers.length > 0 && actedCount === activePlayers.length;
 
   const prevPhaseRef = useRef<string>(state.phase);
   const lastTickSecRef = useRef<number>(ACTION_DURATION);
@@ -139,6 +141,15 @@ export function BoxDuel({
     setSwapMode(false);
     busyRef.current = false;
   }, [state.currentRound, state.phase]);
+
+  // Aktif oyuncu sayısı 2'nin altına düşerse (rakip ayrıldıysa) oyunu kilitlemeden bitir
+  useEffect(() => {
+    if (!isHost || state.phase !== 'action' || activePlayers.length >= 2) return;
+    void updateGameState({
+      ...stateRef.current,
+      phase: 'finished',
+    });
+  }, [isHost, state.phase, activePlayers.length]);
 
   // --- ZAMANLAYICI ---
   useEffect(() => {
@@ -164,7 +175,7 @@ export function BoxDuel({
 
       if (remaining === 0 && isHost && autoResolveKeyRef.current !== roundKey) {
         autoResolveKeyRef.current = roundKey;
-        void handleResolveRound();
+        void handleResolveRound(true);
       }
     };
 
@@ -232,11 +243,17 @@ export function BoxDuel({
     await patchGameState(`actions.${uid}`, { ...action, actedAt: Date.now() });
   }
 
-  async function handleResolveRound() {
+  async function handleResolveRound(force = false) {
     const latestState = stateRef.current;
     const latestActivePlayers = activePlayersRef.current;
     const latestPlayers = playersRef.current;
     if (!isHost || latestState.phase !== 'action' || busyRef.current) return;
+
+    const everyoneActed =
+      latestActivePlayers.length > 0 &&
+      latestActivePlayers.every((p) => latestState.actions?.[p.uid] !== undefined);
+    if (!force && !everyoneActed) return;
+
     busyRef.current = true;
     autoResolveKeyRef.current = `round-${latestState.currentRound}-${latestState.phaseStartedAt}`;
 
@@ -343,6 +360,7 @@ export function BoxDuel({
       });
     } catch {
       busyRef.current = false;
+      autoResolveKeyRef.current = '';
     }
   }
 
@@ -407,6 +425,7 @@ export function BoxDuel({
       });
     } catch {
       busyRef.current = false;
+      autoResolveKeyRef.current = '';
     }
   }
 
@@ -692,11 +711,16 @@ export function BoxDuel({
           <div className="flex justify-end">
             {isHost && (
               <button
-                onClick={handleResolveRound}
+                type="button"
+                onClick={() => void handleResolveRound()}
                 disabled={!allActed}
-                className="px-6 py-2.5 rounded-full bg-amber-500 hover:bg-amber-400 disabled:opacity-40 disabled:cursor-not-allowed text-zinc-950 font-display font-extrabold text-sm shadow-[0_4px_0_#9a3412] bento-press transition cursor-pointer"
+                className={`px-6 py-2.5 rounded-full bg-amber-500 hover:bg-amber-400 disabled:opacity-40 disabled:cursor-not-allowed text-zinc-950 font-display font-extrabold text-sm shadow-[0_4px_0_#9a3412] bento-press transition cursor-pointer ${
+                  allActed ? 'ring-2 ring-amber-400/50 animate-pop-in' : ''
+                }`}
               >
-                {allActed ? 'Hamleleri Çöz! 💥' : 'Herkesin Hamlesi Bekleniyor...'}
+                {allActed
+                  ? '✨ Hamleleri Çöz! 💥'
+                  : `Tüm oyuncuların hamlesi bekleniyor (${actedCount}/${activePlayers.length})...`}
               </button>
             )}
           </div>

@@ -446,10 +446,10 @@ Sadece şu JSON formatında yanıt ver:
     if (!isHost || !latestQuestion || latest.phase !== 'question' || busyRef.current) return;
 
     const currentEligible = eligiblePlayersRef.current;
-    const currentAnsweredCount = currentEligible.filter(
-      (p) => latest.answers?.[p.uid] !== undefined
-    ).length;
-    if (!force && currentAnsweredCount === 0) return;
+    const everyoneAnswered =
+      currentEligible.length > 0 &&
+      currentEligible.every((p) => latest.answers?.[p.uid] !== undefined);
+    if (!force && !everyoneAnswered) return;
 
     busyRef.current = true;
     autoRevealedRef.current = latest.questionStartedAt;
@@ -471,6 +471,7 @@ Sadece şu JSON formatında yanıt ver:
       });
     } catch {
       busyRef.current = false;
+      autoRevealedRef.current = 0;
     }
   }
 
@@ -1101,16 +1102,14 @@ Sadece şu JSON formatında yanıt ver:
               <button
                 type="button"
                 onClick={() => void handleReveal()}
-                disabled={answeredCount === 0}
+                disabled={!allAnswered}
                 className={`px-6 py-2.5 rounded-full bg-amber-500 hover:bg-amber-400 disabled:opacity-40 disabled:cursor-not-allowed text-zinc-950 font-display font-extrabold text-sm shadow-[0_4px_0_#9a3412] bento-press transition cursor-pointer ${
                   allAnswered ? 'ring-2 ring-amber-400/50 animate-pop-in' : ''
                 }`}
               >
-                {answeredCount === 0
-                  ? 'Oyuncuların seçim yapması bekleniyor...'
-                  : allAnswered
+                {allAnswered
                   ? '✨ Cevabı Açıkla'
-                  : `Cevabı Açıkla (${answeredCount}/${eligiblePlayers.length})`}
+                  : `Tüm oyuncuların cevap vermesi bekleniyor (${answeredCount}/${eligiblePlayers.length})...`}
               </button>
             )}
 

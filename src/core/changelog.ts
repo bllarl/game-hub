@@ -8,6 +8,20 @@ export interface ReleaseNote {
 
 export const RELEASES: ReleaseNote[] = [
 {
+    version: '2.4.2',
+    date: '07.12.2026',
+    title: 'Tüm Oyunlarda Tam Katılım Kilidi & Anında Sonuçlanma İyileştirmeleri',
+    highlights: [
+      'Bayrak Bilmece, Konu Sende, Gerçek mi Blöf mü?, Tam İsabet ve Kutuna Bak & Kitle oyunlarında aktif oyuncuların tamamı seçimini göndermeden oda kurucusu cevabı erken açıklayamaz; herkes seçtiğinde "✨ Cevabı Açıkla" açılır, süre bitene kadar seçimler değiştirilebilir.',
+      '🔐 Şifre Avcısı — Ortak Kasa Yarışı modunda gizli şifreyi ilk kıran oyuncu oyunu anında kazanır ve tüm masa doğrudan podyuma geçer.',
+      '🔐 Şifre Avcısı — 2 kişilik Şifre Kur & Çöz düellosunda 2. turdaki oyuncu 1. tur liderinin puanını matematiksel olarak geçemeyecek duruma düşerse düello gereksiz uzamadan anında sonuçlanır.',
+    ],
+    fixes: [
+      'Mayına Bastın!, Eşini Bul!, Kutuna Bak & Kitle, İsim Şehir ve Şifre Avcısı oyunlarında sırası olmayan bir rakip odadan ayrılıp tek oyuncu kaldığında oyunun boşa devam etmesi engellendi.',
+      'Konu Sende, Gerçek mi Blöf mü?, Tam İsabet ve Kutuna Bak & Kitle oyunlarında zaman aşımı otomatik açılışında geçici ağ hatası sonrası yeniden deneme koruması eklendi.',
+    ],
+},
+{
     version: '2.4.1',
     date: '07.12.2026',
     title: '🔐 Şifre Avcısı Yayında, Erken Açıklama Kilidi & Vitrin YENİ Rozeti',
