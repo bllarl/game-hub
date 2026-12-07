@@ -14,18 +14,102 @@ self.addEventListener('message', (event) => {
   }
 });
 
-self.addEventListener('notificationclick', (event) => {
-  event.notification.close();
-  event.waitUntil(
-    self.clients.matchAll({ type: 'window', includeUncontrolled: true }).then((clientList) => {
-      for (const client of clientList) {
-        if ('focus' in client) {
-          return client.focus();
+self.addEventListener('push', (event) => {
+  let payload = {
+    title: '🎮 Game Hub',
+    body: 'Yeni bir bildirim var!',
+    url: '/',
+    tag: 'gamehub-push',
+  };
+
+  if (event.data) {
+    try {
+      const parsed = event.data.json();
+      if (parsed && typeof parsed === 'object') {
+        if (typeof parsed.title === 'string' && parsed.title.trim()) {
+          payload.title = parsed.title.trim();
+        }
+        if (typeof parsed.body === 'string' && parsed.body.trim()) {
+          payload.body = parsed.body.trim();
+        }
+        if (typeof parsed.url === 'string' && parsed.url.trim()) {
+          payload.url = parsed.url.trim();
+        }
+        if (typeof parsed.tag === 'string' && parsed.tag.trim()) {
+          payload.tag = parsed.tag.trim();
         }
       }
-      if (self.clients.openWindow) {
-        return self.clients.openWindow('/');
+    } catch {
+      try {
+        const text = event.data.text();
+        if (text && text.trim()) {
+          payload.body = text.trim();
+        }
+      } catch {
+        // Varsayılan payload ile devam et
       }
+    }
+  }
+
+  event.waitUntil(
+    self.registration.showNotification(payload.title, {
+      body: payload.body,
+      icon: '/icon-192.png',
+      badge: '/badge-96.png',
+      vibrate: [120, 60, 120],
+      tag: payload.tag,
+      renotify: true,
+      data: {
+        url: payload.url || '/',
+      },
     })
+  );
+});
+
+self.addEventListener('notificationclick', (event) => {
+  event.notification.close();
+
+  const rawUrl =
+    (event.notification &&
+      event.notification.data &&
+      typeof event.notification.data.url === 'string' &&
+      event.notification.data.url.trim()) ||
+    '/';
+
+  let targetUrl = self.location.origin + '/';
+  try {
+    const resolved = new URL(rawUrl, self.location.origin);
+    if (resolved.origin === self.location.origin) {
+      targetUrl = resolved.href;
+    }
+  } catch {
+    targetUrl = self.location.origin + '/';
+  }
+
+  event.waitUntil(
+    self.clients
+      .matchAll({ type: 'window', includeUncontrolled: true })
+      .then(async (clientList) => {
+        for (const client of clientList) {
+          if (!client.url || !client.url.startsWith(self.location.origin)) {
+            continue;
+          }
+          if ('focus' in client) {
+            await client.focus();
+          }
+          if ('navigate' in client && client.url !== targetUrl) {
+            try {
+              await client.navigate(targetUrl);
+            } catch {
+              // Yönlendirme desteklenmiyorsa mevcut pencerede kal
+            }
+          }
+          return client;
+        }
+        if (self.clients.openWindow) {
+          return self.clients.openWindow(targetUrl);
+        }
+        return undefined;
+      })
   );
 });

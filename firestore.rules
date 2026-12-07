@@ -87,6 +87,44 @@ rules_version = '2';
 //      - updatedAt: int (admin update only, > 0, epoch ms)
 //      - updatedBy: string (admin update only, <= 120 chars)
 //
+// 6. Collection: push_subscriptions/{subId}
+//    Document ID: push abonelik uç noktasının SHA-256 hex özeti (16..128 karakter)
+//    Access: Tekil okuma (`get`) yetkili yöneticilere (`isAdmin`) veya doküman sahibine (`resource == null`
+//            kontrolüyle deterministik `subId` varlık sorgusu dahil) açıktır;
+//            listeleme (`list`) yetkili yöneticilere veya kendi `uid` filtresiyle oturum açmış sahibine açıktır;
+//            oluşturma (`create`) oturum açmış kullanıcının kendi `uid` değeri ve geçerli şemayla mümkündür;
+//            güncelleme (`update`) doküman sahibine (`uid` ve `createdAt` değiştirilemez) veya aynı tarayıcıda
+//            anonim oturumdan Google yönetici oturumuna geçen yetkili yöneticiye (`uid == request.auth.uid` ile) açıktır;
+//            silme (`delete`) doküman sahibine veya yetkili yöneticiye (`isAdmin`) açıktır.
+//            NOT: `isAdminDevice: true` yalnızca yetkili yöneticiler (`isAdmin`) tarafından yazılabilir.
+//    Fields (yalnızca bu 9 anahtar):
+//      - uid: string (required, 1..128 chars, owner update'te immutable) - abonelik sahibi Firebase Auth UID
+//      - playerName: string (required, 0..80 chars) - oyuncunun görünen adı
+//      - endpoint: string (required, 10..2048 chars, `^https://.+`) - Web Push uç noktası URL'si
+//      - keys: map (required, yalnızca `p256dh` ve `auth`, her biri string 1..256 chars) - Web Push şifreleme anahtarları
+//      - platform: string (required, enum: 'android' | 'ios' | 'desktop') - istemci platformu
+//      - userAgentShort: string (optional, <= 120 chars) - kısaltılmış tarayıcı/cihaz bilgisi
+//      - isAdminDevice: bool (required; `true` değeri yalnızca `isAdmin()` için izinlidir) - yönetici cihazı işareti
+//      - createdAt: int (required, > 0, owner update'te immutable, epoch ms)
+//      - updatedAt: int (required, > 0, epoch ms)
+//
+// 7. Collection: push_logs/{logId}
+//    Document ID: otomatik Firestore ID
+//    Access: Okuma (`read`), oluşturma (`create`), güncelleme (`update`) ve silme (`delete`) yalnızca
+//            yetkili yöneticilere (`isAdmin`) açıktır.
+//    Fields (yalnızca bu 11 anahtar):
+//      - title: string (required, 1..120 chars) - bildirim başlığı
+//      - body: string (required, 1..500 chars) - bildirim içeriği
+//      - url: string (optional, <= 300 chars) - tıklama yönlendirme adresi
+//      - tag: string (optional, <= 80 chars) - bildirim gruplama etiketi
+//      - targetMode: string (required, enum: 'all' | 'selected' | 'test') - hedefleme modu
+//      - targetCount: int (required, 0..5000) - hedeflenen cihaz sayısı
+//      - sentCount: int (required, 0..5000) - başarıyla iletilen bildirim sayısı
+//      - failedCount: int (required, 0..5000) - başarısız olan iletim sayısı
+//      - expiredCleanedCount: int (optional, 0..5000) - temizlenen süresi dolmuş abonelik sayısı
+//      - senderEmail: string (required, 1..120 chars, immutable) - gönderen yönetici e-postası
+//      - createdAt: int (required, > 0, immutable, epoch ms)
+//
 // ===============================================================
 
 service cloud.firestore {
@@ -343,6 +381,114 @@ service cloud.firestore {
         && (!('updatedBy' in data) || (data.updatedBy is string && data.updatedBy.size() <= 120));
     }
 
+    function isValidPushKeys(pushKeys) {
+      return pushKeys is map
+        && pushKeys.keys().hasOnly(['p256dh', 'auth'])
+        && pushKeys.keys().hasAll(['p256dh', 'auth'])
+        && pushKeys.p256dh is string
+        && pushKeys.p256dh.size() >= 1
+        && pushKeys.p256dh.size() <= 256
+        && pushKeys.auth is string
+        && pushKeys.auth.size() >= 1
+        && pushKeys.auth.size() <= 256;
+    }
+
+    function isValidPushSubscription(data) {
+      return data is map
+        && hasOnlyAllowedFields(data, [
+          'uid',
+          'playerName',
+          'endpoint',
+          'keys',
+          'platform',
+          'userAgentShort',
+          'isAdminDevice',
+          'createdAt',
+          'updatedAt'
+        ])
+        && data.keys().hasAll([
+          'uid',
+          'playerName',
+          'endpoint',
+          'keys',
+          'platform',
+          'isAdminDevice',
+          'createdAt',
+          'updatedAt'
+        ])
+        && data.uid is string
+        && data.uid.size() >= 1
+        && data.uid.size() <= 128
+        && data.playerName is string
+        && data.playerName.size() <= 80
+        && data.endpoint is string
+        && data.endpoint.size() >= 10
+        && data.endpoint.size() <= 2048
+        && data.endpoint.matches('^https://.+')
+        && isValidPushKeys(data['keys'])
+        && data.platform is string
+        && data.platform in ['android', 'ios', 'desktop']
+        && (!('userAgentShort' in data) || (data.userAgentShort is string && data.userAgentShort.size() <= 120))
+        && data.isAdminDevice is bool
+        && (!data.isAdminDevice || isAdmin())
+        && data.createdAt is int
+        && data.createdAt > 0
+        && data.updatedAt is int
+        && data.updatedAt > 0;
+    }
+
+    function isValidPushLog(data) {
+      return data is map
+        && hasOnlyAllowedFields(data, [
+          'title',
+          'body',
+          'url',
+          'tag',
+          'targetMode',
+          'targetCount',
+          'sentCount',
+          'failedCount',
+          'expiredCleanedCount',
+          'senderEmail',
+          'createdAt'
+        ])
+        && data.keys().hasAll([
+          'title',
+          'body',
+          'targetMode',
+          'targetCount',
+          'sentCount',
+          'failedCount',
+          'senderEmail',
+          'createdAt'
+        ])
+        && data.title is string
+        && data.title.size() >= 1
+        && data.title.size() <= 120
+        && data.body is string
+        && data.body.size() >= 1
+        && data.body.size() <= 500
+        && (!('url' in data) || (data.url is string && data.url.size() <= 300))
+        && (!('tag' in data) || (data.tag is string && data.tag.size() <= 80))
+        && data.targetMode is string
+        && data.targetMode in ['all', 'selected', 'test']
+        && data.targetCount is int
+        && data.targetCount >= 0
+        && data.targetCount <= 5000
+        && data.sentCount is int
+        && data.sentCount >= 0
+        && data.sentCount <= 5000
+        && data.failedCount is int
+        && data.failedCount >= 0
+        && data.failedCount <= 5000
+        && (!('expiredCleanedCount' in data) || (data.expiredCleanedCount is int && data.expiredCleanedCount >= 0 && data.expiredCleanedCount <= 5000))
+        && data.senderEmail is string
+        && data.senderEmail.size() >= 1
+        && data.senderEmail.size() <= 120
+        && data.createdAt is int
+        && data.createdAt > 0;
+    }
+
     // ===============================================================
     // Canlı Sistem Yapılandırması (`config/global`)
     // ===============================================================
@@ -443,6 +589,59 @@ service cloud.firestore {
           'updatedAt',
           'updatedBy'
         ]);
+
+      allow delete: if isAdmin();
+    }
+
+    // ===============================================================
+    // Web Push Abonelikleri (`push_subscriptions/{subId}`)
+    // ===============================================================
+    // Her oyuncu yalnızca kendi push aboneliğini okuyabilir, oluşturabilir, güncelleyebilir ve silebilir.
+    // Yetkili yöneticiler (`isAdmin`) tüm abonelikleri okuyabilir/silebilir ve aynı tarayıcıda
+    // Google oturumuna geçerken cihaz aboneliğini kendi UID'si üzerine devralabilir.
+    // `isAdminDevice: true` yalnızca yetkili yöneticiler tarafından yazılabilir.
+    match /push_subscriptions/{subId} {
+      allow get: if isAdmin()
+        || (isAuthenticated() && (resource == null || resource.data.uid == request.auth.uid));
+
+      allow list: if isAdmin()
+        || (isAuthenticated() && resource.data.uid == request.auth.uid);
+
+      allow create: if isAuthenticated()
+        && subId.size() >= 16
+        && subId.size() <= 128
+        && isValidPushSubscription(request.resource.data)
+        && request.resource.data.uid == request.auth.uid;
+
+      allow update: if (
+          isAuthenticated()
+          && resource.data.uid == request.auth.uid
+          && request.resource.data.uid == request.auth.uid
+          && isValidPushSubscription(request.resource.data)
+          && areImmutableFieldsUnchanged(['uid', 'createdAt'])
+        ) || (
+          isAdmin()
+          && request.resource.data.uid == request.auth.uid
+          && isValidPushSubscription(request.resource.data)
+        );
+
+      allow delete: if isAdmin()
+        || (isAuthenticated() && resource.data.uid == request.auth.uid);
+    }
+
+    // ===============================================================
+    // Web Push Gönderim Kayıtları (`push_logs/{logId}`)
+    // ===============================================================
+    // Yalnızca yetkili yöneticiler (`isAdmin`) okuyabilir, oluşturabilir, güncelleyebilir ve silebilir.
+    match /push_logs/{logId} {
+      allow read: if isAdmin();
+
+      allow create: if isAdmin()
+        && isValidPushLog(request.resource.data);
+
+      allow update: if isAdmin()
+        && isValidPushLog(request.resource.data)
+        && areImmutableFieldsUnchanged(['createdAt', 'senderEmail']);
 
       allow delete: if isAdmin();
     }

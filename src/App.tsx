@@ -27,6 +27,11 @@ import { useAdminAuth } from './core/useAdminAuth';
 import { useAppConfig, type ResolvedGamePlugin } from './core/useAppConfig';
 import type { AnnouncementConfig } from './core/configSchema';
 import { useAppUpdate } from './core/useAppUpdate';
+import {
+  syncPushSubscriptionMeta,
+  usePushNotifications,
+} from './core/pushNotifications';
+import { PushNotificationControl } from './core/components/PushNotificationControl';
 import { WhatsNewModal } from './core/components/WhatsNewModal';
 import { useVoiceChat } from './core/useVoiceChat';
 import { useWakeLock } from './core/useWakeLock';
@@ -717,8 +722,6 @@ export default function App({
     dismissWhatsNew,
     updateAvailable,
     applyUpdate,
-    notifPermission,
-    requestNotificationPermission,
   } = useAppUpdate();
 
   const {
@@ -783,6 +786,11 @@ export default function App({
     applyTheme(theme);
   }, [theme]);
 
+  const push = usePushNotifications({
+    playerName,
+    isAdminDevice: adminAuth.isAdmin,
+  });
+
   useEffect(() => {
     try {
       localStorage.setItem(STORAGE_NAME_KEY, playerName);
@@ -790,6 +798,21 @@ export default function App({
       // ignore
     }
   }, [playerName]);
+
+  // Cihaz zaten push bildirimine aboneyse isim değişiminde veya odaya girişte kaydı sessizce güncelle
+  useEffect(() => {
+    if (!push.isSubscribed) return;
+    const roomPlayerName =
+      (uid && (room?.players?.[uid]?.name || room?.spectators?.[uid]?.name)) ||
+      playerName;
+    const timer = setTimeout(() => {
+      void syncPushSubscriptionMeta({
+        playerName: roomPlayerName,
+        isAdminDevice: adminAuth.isAdmin,
+      });
+    }, 900);
+    return () => clearTimeout(timer);
+  }, [push.isSubscribed, playerName, room?.roomCode, uid, adminAuth.isAdmin]);
 
   useEffect(() => {
     try {
@@ -1292,8 +1315,18 @@ export default function App({
       {showWhatsNew && (
         <WhatsNewModal
           onClose={dismissWhatsNew}
-          notifPermission={notifPermission}
-          onRequestNotifications={requestNotificationPermission}
+          notifPermission={
+            push.isSubscribed
+              ? 'granted'
+              : push.status === 'denied'
+              ? 'denied'
+              : push.status === 'unsubscribed'
+              ? 'default'
+              : 'unsupported'
+          }
+          onRequestNotifications={async () => {
+            await push.subscribe();
+          }}
         />
       )}
     </>
@@ -1335,6 +1368,15 @@ export default function App({
                   <span>Panel</span>
                 </button>
               )}
+              <PushNotificationControl
+                status={push.status}
+                busy={push.busy}
+                errorMessage={push.errorMessage}
+                onSubscribe={push.subscribe}
+                onUnsubscribe={push.unsubscribe}
+                onClearError={push.clearError}
+                compact
+              />
               <ThemeToggleButton theme={theme} onToggle={handleToggleTheme} />
             </div>
           </div>
@@ -1698,6 +1740,16 @@ export default function App({
                 <span>Panel</span>
               </button>
             )}
+
+            <PushNotificationControl
+              status={push.status}
+              busy={push.busy}
+              errorMessage={push.errorMessage}
+              onSubscribe={push.subscribe}
+              onUnsubscribe={push.unsubscribe}
+              onClearError={push.clearError}
+              compact
+            />
 
             <ThemeToggleButton theme={theme} onToggle={handleToggleTheme} />
 

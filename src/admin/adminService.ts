@@ -1,4 +1,5 @@
 import {
+  addDoc,
   collection,
   deleteDoc,
   deleteField,
@@ -17,7 +18,8 @@ import {
   mergeGlobalConfig,
   type GlobalAppConfig,
 } from '../core/configSchema';
-import { db } from '../core/firebase';
+import { db, getApiAuthHeaders } from '../core/firebase';
+import type { PushPlatform, PushSubscriptionDoc } from '../core/pushNotifications';
 import type { Room } from '../core/types';
 
 export type GameIdeaStatus = 'new' | 'reviewed' | 'planned' | 'archived';
@@ -399,4 +401,220 @@ export async function saveAdminsList(emails: string[], rootEmail: string): Promi
     updatedAt: Date.now(),
     updatedBy: rootEmail.trim().toLowerCase().slice(0, 120),
   });
+}
+
+// ===============================================================
+// Web Push Bildirim Merkezi (`push_subscriptions` & `push_logs`)
+// ===============================================================
+
+export type PushTargetMode = 'all' | 'selected' | 'test';
+
+export interface AdminPushLog {
+  id: string;
+  title: string;
+  body: string;
+  url: string;
+  tag: string;
+  targetMode: PushTargetMode;
+  targetCount: number;
+  sentCount: number;
+  failedCount: number;
+  expiredCleanedCount: number;
+  senderEmail: string;
+  createdAt: number;
+}
+
+export interface SendPushBatchResponse {
+  sentCount: number;
+  failedCount: number;
+  expiredIds: string[];
+  errors: Array<{ id: string; status: number; message: string }>;
+}
+
+function normalizePushPlatform(raw: unknown): PushPlatform {
+  if (raw === 'android' || raw === 'ios' || raw === 'desktop') return raw;
+  return 'desktop';
+}
+
+export function subscribePushSubscriptions(
+  onUpdate: (subs: PushSubscriptionDoc[]) => void,
+  onError?: (err: Error) => void
+): () => void {
+  const q = query(collection(db, 'push_subscriptions'), limit(300));
+  return onSnapshot(
+    q,
+    (snap) => {
+      const items: PushSubscriptionDoc[] = snap.docs
+        .map((docSnap) => {
+          const d = docSnap.data() as Record<string, unknown>;
+          const keysObj =
+            d.keys && typeof d.keys === 'object'
+              ? (d.keys as Record<string, unknown>)
+              : {};
+          return {
+            id: docSnap.id,
+            uid: typeof d.uid === 'string' ? d.uid : '',
+            playerName: typeof d.playerName === 'string' ? d.playerName : '',
+            endpoint: typeof d.endpoint === 'string' ? d.endpoint : '',
+            keys: {
+              p256dh: typeof keysObj.p256dh === 'string' ? keysObj.p256dh : '',
+              auth: typeof keysObj.auth === 'string' ? keysObj.auth : '',
+            },
+            platform: normalizePushPlatform(d.platform),
+            userAgentShort:
+              typeof d.userAgentShort === 'string' ? d.userAgentShort : '',
+            isAdminDevice: Boolean(d.isAdminDevice),
+            createdAt: typeof d.createdAt === 'number' ? d.createdAt : 0,
+            updatedAt: typeof d.updatedAt === 'number' ? d.updatedAt : 0,
+          };
+        })
+        .filter((s) => Boolean(s.endpoint && s.keys.p256dh && s.keys.auth))
+        .sort((a, b) => b.updatedAt - a.updatedAt);
+      onUpdate(items);
+    },
+    (err) => {
+      onError?.(err);
+    }
+  );
+}
+
+export async function deletePushSubscriptionAsAdmin(subId: string): Promise<void> {
+  await deleteDoc(doc(db, 'push_subscriptions', subId));
+}
+
+export async function deletePushSubscriptionsBatchAsAdmin(
+  subIds: string[]
+): Promise<number> {
+  const uniqueIds = Array.from(new Set(subIds.filter(Boolean)));
+  if (uniqueIds.length === 0) return 0;
+
+  let deleted = 0;
+  for (let i = 0; i < uniqueIds.length; i += 400) {
+    const chunk = uniqueIds.slice(i, i + 400);
+    const batch = writeBatch(db);
+    chunk.forEach((id) => {
+      batch.delete(doc(db, 'push_subscriptions', id));
+    });
+    await batch.commit();
+    deleted += chunk.length;
+  }
+  return deleted;
+}
+
+export function subscribePushLogs(
+  onUpdate: (logs: AdminPushLog[]) => void,
+  onError?: (err: Error) => void
+): () => void {
+  const q = query(collection(db, 'push_logs'), limit(40));
+  return onSnapshot(
+    q,
+    (snap) => {
+      const items: AdminPushLog[] = snap.docs
+        .map((docSnap) => {
+          const d = docSnap.data() as Record<string, unknown>;
+          const mode: PushTargetMode =
+            d.targetMode === 'selected' || d.targetMode === 'test'
+              ? d.targetMode
+              : 'all';
+          return {
+            id: docSnap.id,
+            title: typeof d.title === 'string' ? d.title : '',
+            body: typeof d.body === 'string' ? d.body : '',
+            url: typeof d.url === 'string' ? d.url : '/',
+            tag: typeof d.tag === 'string' ? d.tag : '',
+            targetMode: mode,
+            targetCount: typeof d.targetCount === 'number' ? d.targetCount : 0,
+            sentCount: typeof d.sentCount === 'number' ? d.sentCount : 0,
+            failedCount: typeof d.failedCount === 'number' ? d.failedCount : 0,
+            expiredCleanedCount:
+              typeof d.expiredCleanedCount === 'number' ? d.expiredCleanedCount : 0,
+            senderEmail: typeof d.senderEmail === 'string' ? d.senderEmail : '',
+            createdAt: typeof d.createdAt === 'number' ? d.createdAt : 0,
+          };
+        })
+        .sort((a, b) => b.createdAt - a.createdAt);
+      onUpdate(items);
+    },
+    (err) => {
+      onError?.(err);
+    }
+  );
+}
+
+export async function logPushSendAsAdmin(entry: {
+  title: string;
+  body: string;
+  url: string;
+  tag: string;
+  targetMode: PushTargetMode;
+  targetCount: number;
+  sentCount: number;
+  failedCount: number;
+  expiredCleanedCount: number;
+  senderEmail: string;
+}): Promise<void> {
+  const payload = stripUndefinedDeep({
+    title: entry.title.trim().slice(0, 120),
+    body: entry.body.trim().slice(0, 500),
+    url: (entry.url.trim() || '/').slice(0, 300),
+    tag: (entry.tag.trim() || 'gamehub-push').slice(0, 80),
+    targetMode: entry.targetMode,
+    targetCount: Math.max(0, Math.min(5000, Math.round(entry.targetCount))),
+    sentCount: Math.max(0, Math.min(5000, Math.round(entry.sentCount))),
+    failedCount: Math.max(0, Math.min(5000, Math.round(entry.failedCount))),
+    expiredCleanedCount: Math.max(
+      0,
+      Math.min(5000, Math.round(entry.expiredCleanedCount))
+    ),
+    senderEmail: entry.senderEmail.trim().toLowerCase().slice(0, 120) || 'admin',
+    createdAt: Date.now(),
+  });
+  await addDoc(collection(db, 'push_logs'), payload);
+}
+
+export async function sendPushBatchAsAdmin(params: {
+  title: string;
+  body: string;
+  url?: string;
+  tag?: string;
+  subscriptions: PushSubscriptionDoc[];
+}): Promise<SendPushBatchResponse> {
+  const headers = await getApiAuthHeaders();
+  const res = await fetch('/api/send-push', {
+    method: 'POST',
+    headers,
+    body: JSON.stringify({
+      title: params.title,
+      body: params.body,
+      url: params.url || '/',
+      tag: params.tag || `gamehub-${Date.now()}`,
+      subscriptions: params.subscriptions.map((s) => ({
+        id: s.id,
+        endpoint: s.endpoint,
+        keys: {
+          p256dh: s.keys.p256dh,
+          auth: s.keys.auth,
+        },
+      })),
+    }),
+  });
+
+  const data = (await res.json().catch(() => null)) as
+    | (Partial<SendPushBatchResponse> & { error?: string })
+    | null;
+
+  if (!res.ok) {
+    throw new Error(
+      data?.error || `Bildirim gönderilemedi (HTTP ${res.status}).`
+    );
+  }
+
+  return {
+    sentCount: typeof data?.sentCount === 'number' ? data.sentCount : 0,
+    failedCount: typeof data?.failedCount === 'number' ? data.failedCount : 0,
+    expiredIds: Array.isArray(data?.expiredIds)
+      ? data.expiredIds.filter((id): id is string => typeof id === 'string')
+      : [],
+    errors: Array.isArray(data?.errors) ? data.errors : [],
+  };
 }

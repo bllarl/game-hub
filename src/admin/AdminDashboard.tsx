@@ -10,16 +10,27 @@ import {
   subscribeAdminsList,
   subscribeGameIdeas,
   subscribeLiveRooms,
+  subscribePushLogs,
+  subscribePushSubscriptions,
   type AdminGameIdea,
+  type AdminPushLog,
   type LiveRoomSummary,
 } from './adminService';
+import type { PushSubscriptionDoc } from '../core/pushNotifications';
 import { AdminsBackupTab } from './components/AdminsBackupTab';
 import { GameStudioTab } from './components/GameStudioTab';
+import { NotificationsTab } from './components/NotificationsTab';
 import { RoomInspectorDrawer } from './components/RoomInspectorDrawer';
 import { RoomsAndIdeasTab } from './components/RoomsAndIdeasTab';
 import { SystemTab } from './components/SystemTab';
 
-type AdminTabId = 'overview' | 'games' | 'system' | 'rooms' | 'admins';
+type AdminTabId =
+  | 'overview'
+  | 'games'
+  | 'system'
+  | 'notifications'
+  | 'rooms'
+  | 'admins';
 
 interface ToastState {
   id: number;
@@ -54,6 +65,8 @@ export default function AdminDashboard({ onNavigateLobby }: AdminDashboardProps)
   const [rooms, setRooms] = useState<LiveRoomSummary[]>([]);
   const [ideas, setIdeas] = useState<AdminGameIdea[]>([]);
   const [adminEmails, setAdminEmails] = useState<string[]>([]);
+  const [pushSubscriptions, setPushSubscriptions] = useState<PushSubscriptionDoc[]>([]);
+  const [pushLogs, setPushLogs] = useState<AdminPushLog[]>([]);
   const [inspectedRoomCode, setInspectedRoomCode] = useState<string | null>(null);
 
   useEffect(() => {
@@ -67,23 +80,29 @@ export default function AdminDashboard({ onNavigateLobby }: AdminDashboardProps)
     }
   }, [liveConfig, configLoaded, hasLocalEdits]);
 
-  // Yalnızca doğrulanmış admin olduğunda odaları, fikirleri ve yetkili listesini canlı dinle
+  // Yalnızca doğrulanmış admin olduğunda odaları, fikirleri, yetkili listesini ve push abonelerini canlı dinle
   useEffect(() => {
     if (!authState.isAdmin) {
       setRooms([]);
       setIdeas([]);
       setAdminEmails([]);
+      setPushSubscriptions([]);
+      setPushLogs([]);
       return;
     }
 
     const unsubRooms = subscribeLiveRooms(setRooms);
     const unsubIdeas = subscribeGameIdeas(setIdeas);
     const unsubAdmins = subscribeAdminsList(setAdminEmails);
+    const unsubPushSubs = subscribePushSubscriptions(setPushSubscriptions);
+    const unsubPushLogs = subscribePushLogs(setPushLogs);
 
     return () => {
       unsubRooms();
       unsubIdeas();
       unsubAdmins();
+      unsubPushSubs();
+      unsubPushLogs();
     };
   }, [authState.isAdmin]);
 
@@ -277,6 +296,12 @@ export default function AdminDashboard({ onNavigateLobby }: AdminDashboardProps)
     { id: 'overview', icon: '📊', label: 'Genel Bakış' },
     { id: 'games', icon: '🎮', label: 'Oyun Stüdyosu' },
     { id: 'system', icon: '⚙️', label: 'Sistem & Duyuru' },
+    {
+      id: 'notifications',
+      icon: '📣',
+      label: 'Bildirimler',
+      badge: pushSubscriptions.length || undefined,
+    },
     { id: 'rooms', icon: '🏠', label: 'Odalar & Fikirler', badge: pendingIdeasCount || undefined },
     { id: 'admins', icon: '🛡️', label: 'Yetkililer & Yedek' },
   ];
@@ -447,7 +472,7 @@ export default function AdminDashboard({ onNavigateLobby }: AdminDashboardProps)
         <main className="flex-1 p-4 sm:p-6 pb-28">
           <div className="max-w-6xl mx-auto space-y-5">
             {/* CANLI ÖZET METRİK KARTLARI */}
-            <section className="grid grid-cols-2 lg:grid-cols-4 gap-3">
+            <section className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-5 gap-3">
               <div className="p-4 rounded-2xl bg-white dark:bg-[#141418] border border-zinc-200/90 dark:border-zinc-800 shadow-xs">
                 <div className="flex items-center justify-between text-xs font-bold text-zinc-500 dark:text-zinc-400">
                   <span>Aktif Odalar</span>
@@ -500,6 +525,23 @@ export default function AdminDashboard({ onNavigateLobby }: AdminDashboardProps)
                   Toplam {ideas.length} oyuncu önerisi
                 </div>
               </div>
+
+              <button
+                type="button"
+                onClick={() => setActiveTab('notifications')}
+                className="text-left p-4 rounded-2xl bg-white dark:bg-[#141418] hover:border-indigo-400/60 border border-zinc-200/90 dark:border-zinc-800 shadow-xs transition cursor-pointer col-span-2 sm:col-span-1"
+              >
+                <div className="flex items-center justify-between text-xs font-bold text-zinc-500 dark:text-zinc-400">
+                  <span>Bildirim Abonesi</span>
+                  <span>📣</span>
+                </div>
+                <div className="mt-1.5 text-2xl font-black font-mono text-indigo-600 dark:text-indigo-400">
+                  {pushSubscriptions.length}
+                </div>
+                <div className="text-[11px] text-zinc-500 dark:text-zinc-400 font-semibold mt-0.5">
+                  Bildirim Merkezini Aç →
+                </div>
+              </button>
             </section>
 
             {/* SEKME İÇERİKLERİ */}
@@ -695,6 +737,15 @@ export default function AdminDashboard({ onNavigateLobby }: AdminDashboardProps)
 
             {activeTab === 'system' && (
               <SystemTab draft={draft} onChangeDraft={handleChangeDraft} />
+            )}
+
+            {activeTab === 'notifications' && (
+              <NotificationsTab
+                subscriptions={pushSubscriptions}
+                logs={pushLogs}
+                adminEmail={authState.email || ''}
+                onNotify={notify}
+              />
             )}
 
             {activeTab === 'rooms' && (
