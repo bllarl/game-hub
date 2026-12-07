@@ -8,6 +8,20 @@ export interface ReleaseNote {
 
 export const RELEASES: ReleaseNote[] = [
 {
+    version: '2.4.1',
+    date: '07.12.2026',
+    title: '🔐 Şifre Avcısı Yayında, Erken Açıklama Kilidi & Vitrin YENİ Rozeti',
+    highlights: [
+      'Yeni Zekâ & Düello oyunu 🔐 Şifre Avcısı vitrinde aktif! 2–12 kişilik "🏁 Ortak Kasa Yarışı" veya 2 kişilik "⚔️ Şifre Kur & Çöz" düellosunda renk+şekil erişilebilir sembollerle gizli şifreyi çöz.',
+      'Oyun vitrinine en son eklenen 2 oyunda kategori veya kişi filtresi açıkken bile otomatik görünen ✨ YENİ rozeti eklendi.',
+      'Bayrak Bilmece, Konu Sende, Gerçek mi Blöf mü? ve Tam İsabet oyunlarında henüz hiç kimse seçim yapmamışken oda kurucusunun cevabı erken açıklaması engellendi; en az 1 seçim geldiğinde buton aktifleşir ve süre bitene kadar seçimler değiştirilebilir.',
+    ],
+    fixes: [
+      'Şifre Avcısı için canlı geri sayım ve süre dolumu yönetimi, düelloda rakip ayrılma kurtarma akışı, seyirci görünümü, atomik tahmin kaydı ve yüksek kontrast iyileştirmeleri tamamlandı.',
+      'Firestore gizli kasa yazım kuralları Şifre Avcısı düello modunda yalnızca şifre kurma aşamasına kısıtlanarak sıkılaştırıldı.',
+    ],
+},
+{
     version: '2.4.0',
     date: '07.12.2026',
     title: 'Tur Bazlı Sonradan Katılım (Drop-in) & 🏁 Bayrak Bilmece İyileştirmeleri',

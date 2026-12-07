@@ -57,6 +57,7 @@ const ALL_GAMES: GamePlugin[] = [
     marathonEligible: true,
     resultMode: 'ranked',
     supportsDropIn: true,
+    addedOrder: 1,
     minPlayers: 2,
     maxPlayers: 12,
     component: EverythingQuiz,
@@ -75,6 +76,7 @@ const ALL_GAMES: GamePlugin[] = [
     marathonEligible: true,
     resultMode: 'ranked',
     supportsDropIn: true,
+    addedOrder: 2,
     minPlayers: 2,
     maxPlayers: 12,
     component: ClosestGuess,
@@ -93,6 +95,7 @@ const ALL_GAMES: GamePlugin[] = [
     marathonEligible: true,
     resultMode: 'ranked',
     supportsDropIn: true,
+    addedOrder: 3,
     minPlayers: 2,
     maxPlayers: 12,
     component: TrueOrBluff,
@@ -110,6 +113,7 @@ const ALL_GAMES: GamePlugin[] = [
     pace: 'quick',
     marathonEligible: true,
     resultMode: 'ranked',
+    addedOrder: 4,
     minPlayers: 2,
     maxPlayers: 12,
     component: HotCold,
@@ -127,6 +131,7 @@ const ALL_GAMES: GamePlugin[] = [
     pace: 'quick',
     marathonEligible: true,
     resultMode: 'ranked',
+    addedOrder: 5,
     minPlayers: 3,
     maxPlayers: 12,
     component: BoxDuel,
@@ -144,6 +149,7 @@ const ALL_GAMES: GamePlugin[] = [
     pace: 'quick',
     marathonEligible: true,
     resultMode: 'ranked',
+    addedOrder: 6,
     minPlayers: 2,
     maxPlayers: 12,
     component: MemoryMatch,
@@ -162,6 +168,7 @@ const ALL_GAMES: GamePlugin[] = [
     marathonEligible: true,
     resultMode: 'ranked',
     supportsDropIn: true,
+    addedOrder: 7,
     minPlayers: 2,
     maxPlayers: 12,
     component: IsimSehir,
@@ -180,6 +187,7 @@ const ALL_GAMES: GamePlugin[] = [
     marathonEligible: true,
     resultMode: 'ranked',
     supportsDropIn: true,
+    addedOrder: 8,
     minPlayers: 2,
     maxPlayers: 12,
     component: FlagQuiz,
@@ -195,10 +203,10 @@ const ALL_GAMES: GamePlugin[] = [
     ],
     category: 'duel',
     pace: 'quick',
-    marathonEligible: false,
+    marathonEligible: true,
     resultMode: 'ranked',
     supportsDropIn: false,
-    disabled: true,
+    addedOrder: 9,
     minPlayers: 2,
     maxPlayers: 12,
     component: CodeBreaker,
@@ -213,4 +221,13 @@ export function getMarathonEligibleGames(): GamePlugin[] {
 
 export function getGameById(id: string): GamePlugin | undefined {
   return GAME_REGISTRY.find((g) => g.id === id);
+}
+
+export function getNewestGameIds(limit = 2): Set<string> {
+  return new Set(
+    [...GAME_REGISTRY]
+      .sort((a, b) => b.addedOrder - a.addedOrder)
+      .slice(0, limit)
+      .map((g) => g.id)
+  );
 }

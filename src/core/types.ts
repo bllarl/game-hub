@@ -147,6 +147,7 @@ export interface GamePlugin {
   resultMode?: GameResultMode;
   supportsDropIn?: boolean;
   disabled?: boolean;
+  addedOrder: number;
   minPlayers: number;
   maxPlayers: number;
   component: ComponentType<GameComponentProps>;

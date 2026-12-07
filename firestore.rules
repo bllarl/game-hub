@@ -1,7 +1,7 @@
 rules_version = '2';
 
 // ===============================================================
-// Assumed Data Model / Varsayılan Veri Modeli (Game Hub v2.4.0)
+// Assumed Data Model / Varsayılan Veri Modeli (Game Hub v2.4.1)
 // ===============================================================
 //
 // Auth: Firebase Anonymous Auth (PII saklanmaz; yalnızca takma ad ve avatar).
@@ -32,8 +32,9 @@ rules_version = '2';
 //            oluşturma ve güncelleme (`create`, `update`):
 //              - üst oda mevcutsa ve çağıran kişi aktif oda kurucusuysa (`hostId`), VEYA
 //              - üst oda mevcutsa, `status == 'PLAYING'`, `gameId == 'code-breaker'`,
+//                `gameState` haritasında `mode == 'duel'` ve `phase == 'setting'` ise,
 //                çağıran kişi ve hedef `uid` aktif oyunculardansa (`in room.players`) ve `uid != request.auth.uid` ise
-//                (Şifre Avcısı 2 kişilik düello modu için diğer oyuncunun gizli kasasına yazma).
+//                (Şifre Avcısı 2 kişilik düello modu şifre kurma fazı için diğer oyuncunun gizli kasasına yazma).
 //    Fields:
 //      - Dinamik gizli oyun yükü (rol, gizli kod, ipucu vb.; 1..40 alan)
 //      - updatedAt: int (optional, > 0, epoch ms)
@@ -111,8 +112,10 @@ service cloud.firestore {
     }
 
     // Tek oda okuması üzerinden gizli kasa yazma yetkisini kontrol eder:
-    // - Oda kurucusu (hostId) herhangi bir oyuncuya yazabilir
-    // - Aktif 'code-breaker' oyununda aktif bir oyuncu yalnızca başka bir aktif oyuncunun sırrını yazabilir
+    // - Oda kurucusu (hostId) herhangi bir oyuncuya yazabilir (race modu, düello fallback/zaman aşımı vb. dahil)
+    // - Aktif 'code-breaker' oyununda yalnızca düello modunun şifre kurma fazında
+    //   (`gameState.mode == 'duel'` ve `gameState.phase == 'setting'`)
+    //   aktif bir oyuncu başka bir aktif oyuncunun sırrını yazabilir
     function canWriteSecretForRoom(roomData, targetUid) {
       return isHostOfRoomData(roomData)
         || (
@@ -121,6 +124,12 @@ service cloud.firestore {
           && roomData.status == 'PLAYING'
           && 'gameId' in roomData
           && roomData.gameId == 'code-breaker'
+          && 'gameState' in roomData
+          && roomData.gameState is map
+          && 'mode' in roomData.gameState
+          && roomData.gameState.mode == 'duel'
+          && 'phase' in roomData.gameState
+          && roomData.gameState.phase == 'setting'
           && 'players' in roomData
           && roomData.players is map
           && request.auth.uid in roomData.players
@@ -250,7 +259,8 @@ service cloud.firestore {
       // Her oyuncu yalnızca kendi gizli dokümanını okuyabilir (`get`).
       // Host dahil hiç kimse başka oyuncunun sırrını okuyamaz veya koleksiyonu listeleyemez (`list: false`).
       // Silme yalnızca üst oda mevcutsa ve aktif oda kurucusu (`hostId`) ise izinlidir.
-      // Yazma (`create`, `update`) üst oda mevcutsa host'a veya aktif `code-breaker` oyunundaki
+      // Yazma (`create`, `update`) üst oda mevcutsa host'a veya aktif `code-breaker`
+      // düello şifre kurma fazında (`gameState.mode == 'duel'`, `gameState.phase == 'setting'`)
       // aktif bir oyuncunun yalnızca başka bir aktif oyuncunun kasasına yazmasına izinlidir.
       match /secrets/{uid} {
         allow get: if isOwner(uid);

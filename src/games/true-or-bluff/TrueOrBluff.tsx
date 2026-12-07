@@ -137,9 +137,11 @@ export function TrueOrBluff({
     : players;
   const canIAnswer = !isTieBreaker || state.tiedPlayerIds.includes(uid);
 
+  const answeredCount = eligiblePlayers.filter(
+    (p) => state.answers?.[p.uid] !== undefined
+  ).length;
   const allAnswered =
-    eligiblePlayers.length > 0 &&
-    eligiblePlayers.every((p) => state.answers?.[p.uid] !== undefined);
+    eligiblePlayers.length > 0 && answeredCount === eligiblePlayers.length;
 
   const prevPhaseRef = useRef<string>(state.phase);
   const lastTickSecRef = useRef<number>(QUESTION_DURATION);
@@ -219,7 +221,7 @@ export function TrueOrBluff({
 
       if (remaining === 0 && isHost && autoRevealedRef.current !== state.questionStartedAt) {
         autoRevealedRef.current = state.questionStartedAt;
-        void handleReveal();
+        void handleReveal(true);
       }
     };
 
@@ -367,10 +369,17 @@ Sadece şu JSON formatında yanıt ver:
     await patchGameState(`answers.${uid}`, choice);
   }
 
-  async function handleReveal() {
+  async function handleReveal(force = false) {
     const latest = stateRef.current;
     const latestItem = latest.items?.[latest.currentIndex];
     if (!isHost || !latestItem || latest.phase !== 'question' || busyRef.current) return;
+
+    const currentEligible = eligiblePlayersRef.current;
+    const currentAnsweredCount = currentEligible.filter(
+      (p) => latest.answers?.[p.uid] !== undefined
+    ).length;
+    if (!force && currentAnsweredCount === 0) return;
+
     busyRef.current = true;
     autoRevealedRef.current = latest.questionStartedAt;
 
@@ -1021,11 +1030,18 @@ Sadece şu JSON formatında yanıt ver:
           <div className="flex justify-end">
             {isHost && state.phase === 'question' && (
               <button
-                onClick={handleReveal}
-                disabled={!allAnswered}
-                className="px-6 py-2.5 rounded-full bg-amber-500 hover:bg-amber-400 disabled:opacity-40 disabled:cursor-not-allowed text-zinc-950 font-display font-extrabold text-sm shadow-[0_4px_0_#9a3412] bento-press transition cursor-pointer"
+                type="button"
+                onClick={() => void handleReveal()}
+                disabled={answeredCount === 0}
+                className={`px-6 py-2.5 rounded-full bg-amber-500 hover:bg-amber-400 disabled:opacity-40 disabled:cursor-not-allowed text-zinc-950 font-display font-extrabold text-sm shadow-[0_4px_0_#9a3412] bento-press transition cursor-pointer ${
+                  allAnswered ? 'ring-2 ring-amber-400/50 animate-pop-in' : ''
+                }`}
               >
-                {allAnswered ? 'Cevabı Açıkla' : 'Herkesin Kararı Bekleniyor...'}
+                {answeredCount === 0
+                  ? 'Oyuncuların seçim yapması bekleniyor...'
+                  : allAnswered
+                  ? '✨ Cevabı Açıkla'
+                  : `Cevabı Açıkla (${answeredCount}/${eligiblePlayers.length})`}
               </button>
             )}
 

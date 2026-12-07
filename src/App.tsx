@@ -24,7 +24,12 @@ import {
 } from './core/matchSummaryContext';
 import { RefereePersonaSelector } from './core/components/RefereePersonaSelector';
 import { getRoomCodeFromUrl, MAX_ROOM_PLAYERS, useRoom } from './core/useRoom';
-import { GAME_CATEGORIES, GAME_REGISTRY, getGameById } from './games/registry';
+import {
+  GAME_CATEGORIES,
+  GAME_REGISTRY,
+  getGameById,
+  getNewestGameIds,
+} from './games/registry';
 import { useAppUpdate } from './core/useAppUpdate';
 import { WhatsNewModal } from './core/components/WhatsNewModal';
 import { useVoiceChat } from './core/useVoiceChat';
@@ -816,6 +821,7 @@ export default function App() {
   );
 
   const activeGame = room?.status === 'PLAYING' ? getGameById(room.gameId) : undefined;
+  const newestGameIds = useMemo(() => getNewestGameIds(2), []);
 
   useEffect(() => {
     if (!room) {
@@ -2342,6 +2348,7 @@ export default function App() {
                   <div className="grid grid-cols-2 gap-2.5 sm:gap-4">
                     {filteredGames.map((game, index) => {
                       const meta = getGameMeta(game, index);
+                      const isNewGame = newestGameIds.has(game.id);
                       const canStart =
                         players.length >= game.minPlayers &&
                         players.length <= game.maxPlayers;
@@ -2351,7 +2358,11 @@ export default function App() {
                         <div
                           key={game.id}
                           style={{ animationDelay: `${index * 35}ms` }}
-                          className={`group relative overflow-hidden rounded-2xl sm:rounded-3xl bg-white/85 dark:bg-[#222227]/85 border border-zinc-200/90 dark:border-zinc-700/75 ${meta.glow} flex flex-col justify-between transition duration-200 animate-fade-in-up min-w-0`}
+                          className={`group relative overflow-hidden rounded-2xl sm:rounded-3xl bg-white/85 dark:bg-[#222227]/85 border ${
+                            isNewGame
+                              ? 'border-amber-400/75 dark:border-amber-400/55 ring-1 ring-amber-400/35 dark:ring-amber-400/25'
+                              : 'border-zinc-200/90 dark:border-zinc-700/75'
+                          } ${meta.glow} flex flex-col justify-between transition duration-200 animate-fade-in-up min-w-0`}
                         >
                           {/* Üst parlak tema şeridi */}
                           <div className={`h-1.5 w-full bg-gradient-to-r ${meta.accentBar}`} />
@@ -2366,11 +2377,16 @@ export default function App() {
 
                           <div className="relative z-10 p-3 sm:p-5 flex-1 flex flex-col justify-between gap-2.5 sm:gap-4 min-w-0">
                             <div className="space-y-1.5 sm:space-y-2.5 min-w-0">
-                              <div className="flex items-center justify-between gap-1.5 min-w-0">
+                              <div className="flex items-start justify-between gap-1.5 min-w-0">
                                 <span className="w-8 h-8 sm:w-9 sm:h-9 rounded-xl bg-zinc-100/95 dark:bg-zinc-800/90 border border-zinc-200/80 dark:border-zinc-700/80 flex items-center justify-center text-lg sm:text-xl shrink-0">
                                   {meta.icon}
                                 </span>
                                 <div className="flex flex-wrap items-center justify-end gap-1 text-[10px] sm:text-[11px] font-bold text-zinc-500 dark:text-zinc-400 min-w-0">
+                                  {isNewGame && (
+                                    <span className="inline-flex items-center gap-0.5 px-2 py-0.5 rounded-full text-[9px] sm:text-[10px] font-black tracking-wide uppercase bg-gradient-to-r from-amber-300 via-amber-400 to-orange-400 text-zinc-950 border border-amber-500/70 dark:border-amber-300/60 shadow-sm whitespace-nowrap">
+                                      ✨ YENİ
+                                    </span>
+                                  )}
                                   <span
                                     className={`hidden sm:inline-flex font-extrabold px-2 py-0.5 rounded-full border ${meta.badge}`}
                                   >
