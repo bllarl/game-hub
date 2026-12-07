@@ -3,6 +3,8 @@ import { AnimatedScoreBadge, GamePodium, SmartAILoading } from '../../core/compo
 import { getApiAuthHeaders } from '../../core/firebase';
 import { normalizeRefereePersona } from '../../core/referee';
 import { getMuted, setMuted, sound } from '../../core/sound';
+import { getNumParam } from '../../core/configSchema';
+import { useAppConfig, useGameParams } from '../../core/useAppConfig';
 import type { GameComponentProps, Player } from '../../core/types';
 
 type CategoryKey = 'isim' | 'sehir' | 'hayvan' | 'bitki' | 'esya' | 'unlu';
@@ -17,7 +19,7 @@ interface CategoryDef {
 interface CellResult {
   answer: string;
   valid: boolean;
-  points: 0 | 5 | 10;
+  points: number;
   reason: string;
   isDuplicate: boolean;
   normalizedKey?: string;
@@ -31,6 +33,7 @@ interface CellAppeal {
   proposedValid: boolean;
   openedBy: string;
   openedByName: string;
+  openedAt?: number;
   votes: Record<string, boolean>;
   status: 'open' | 'approved' | 'rejected';
 }
@@ -138,7 +141,9 @@ function startsWithLetterTr(text: string, letter: string, allowAnyWord = false):
 function recalculateRoundWithAppeals(
   latest: IsimSehirState,
   appealsMap: Record<string, CellAppeal>,
-  fallbackParticipants: Player[]
+  fallbackParticipants: Player[],
+  uniquePoints = 10,
+  duplicatePoints = 5
 ): {
   roundResults: Record<string, Record<CategoryKey, CellResult>>;
   roundTotals: Record<string, number>;
@@ -224,7 +229,7 @@ function recalculateRoundWithAppeals(
         const dupCount = key ? keyCountsByCat[c.key][key] || 0 : 0;
         const isDup = dupCount > 1;
         cell.isDuplicate = isDup;
-        cell.points = isDup ? 5 : 10;
+        cell.points = isDup ? duplicatePoints : uniquePoints;
 
         if (isDup) {
           cell.reason = 'Aynı cevap (yarı puan)';
@@ -257,22 +262,36 @@ export function IsimSehir({
   updateRoomStatus,
   promoteWaitingSpectators,
 }: GameComponentProps) {
+  const { buildGameSnapshot } = useAppConfig();
+  const gameParams = useGameParams('isim-sehir', room.gameState);
+  const defaultWritingDuration = getNumParam(gameParams, 'writingDurationSec', 60);
+  const hurryCountdownSec = getNumParam(gameParams, 'hurryCountdownSec', 10);
+  const defaultRounds = getNumParam(gameParams, 'defaultRounds', 5);
+  const uniqueWordPoints = getNumParam(gameParams, 'uniqueWordPoints', 10);
+  const duplicateWordPoints = getNumParam(gameParams, 'duplicateWordPoints', 5);
+  const appealVoteDurationSec = getNumParam(gameParams, 'appealVoteDurationSec', 0);
+
   const [localCustomRounds, setLocalCustomRounds] = useState<string>('8');
   const [draft, setDraft] = useState<Record<CategoryKey, string>>({ ...EMPTY_ANSWERS });
   const [slotIndex, setSlotIndex] = useState<number>(0);
   const [spinStepKey, setSpinStepKey] = useState<number>(0);
   const [spinLanded, setSpinLanded] = useState<boolean>(false);
-  const [timeLeft, setTimeLeft] = useState<number>(60);
+  const [timeLeft, setTimeLeft] = useState<number>(defaultWritingDuration);
   const [muted, setMutedState] = useState<boolean>(getMuted());
 
   const rawState = room.gameState as Partial<IsimSehirState> | undefined;
   const state: IsimSehirState = rawState?.phase
     ? { ...DEFAULT_STATE, ...(rawState as IsimSehirState) }
-    : { ...DEFAULT_STATE, ...(rawState || {}) };
+    : {
+        ...DEFAULT_STATE,
+        totalRounds: defaultRounds,
+        roundDuration: defaultWritingDuration,
+        ...(rawState || {}),
+      };
 
   const roundMode: 'preset' | 'custom' = state.setupRoundMode || 'preset';
-  const selectedRounds: number = state.totalRounds || 5;
-  const selectedDuration: number = state.roundDuration || 60;
+  const selectedRounds: number = state.totalRounds || defaultRounds;
+  const selectedDuration: number = state.roundDuration || defaultWritingDuration;
   const displayCustomRounds = isHost ? localCustomRounds : state.setupCustomRounds || '8';
 
   const players = Object.values(room.players || {});
@@ -541,7 +560,9 @@ export function IsimSehir({
       const recalculated = recalculateRoundWithAppeals(
         latest,
         nextAppeals,
-        activePlayersRef.current
+        activePlayersRef.current,
+        uniqueWordPoints,
+        duplicateWordPoints
       );
       if (anyApproved) {
         sound.correct(2);
@@ -562,7 +583,62 @@ export function IsimSehir({
 
     const fallbackTimer = setTimeout(commitResolution, 1200);
     return () => clearTimeout(fallbackTimer);
-  }, [state.phase, state.appeals, players.length, majorityNeeded, isHost]);
+  }, [state.phase, state.appeals, players.length, majorityNeeded, isHost, uniqueWordPoints, duplicateWordPoints]);
+
+  // İtiraz oylama süresi tanımlıysa süresi dolan açık itirazları host otomatik sonuçlandırır
+  useEffect(() => {
+    if (!isHost || appealVoteDurationSec <= 0 || state.phase !== 'round_result') return;
+    const openAppeals = Object.values(state.appeals || {}).filter(
+      (a) => a.status === 'open' && typeof a.openedAt === 'number' && a.openedAt > 0
+    );
+    if (openAppeals.length === 0) return;
+
+    const earliestEnd = Math.min(
+      ...openAppeals.map((a) => (a.openedAt || 0) + appealVoteDurationSec * 1000)
+    );
+    const waitMs = Math.max(50, earliestEnd - Date.now());
+
+    const timer = setTimeout(() => {
+      const latest = stateRef.current;
+      if (latest.phase !== 'round_result') return;
+      const now = Date.now();
+      const nextAppeals: Record<string, CellAppeal> = { ...(latest.appeals || {}) };
+      let changed = false;
+      Object.values(nextAppeals).forEach((appeal) => {
+        if (
+          appeal.status === 'open' &&
+          typeof appeal.openedAt === 'number' &&
+          now - appeal.openedAt >= appealVoteDurationSec * 1000 - 100
+        ) {
+          const votes = Object.values(appeal.votes || {});
+          const yes = votes.filter((v) => v === true).length;
+          const no = votes.filter((v) => v === false).length;
+          nextAppeals[appeal.id] = {
+            ...appeal,
+            status: yes > no ? 'approved' : 'rejected',
+          };
+          changed = true;
+        }
+      });
+      if (!changed) return;
+      const recalculated = recalculateRoundWithAppeals(
+        latest,
+        nextAppeals,
+        activePlayersRef.current,
+        uniqueWordPoints,
+        duplicateWordPoints
+      );
+      void updateGameState({
+        ...latest,
+        appeals: nextAppeals,
+        roundResults: recalculated.roundResults,
+        roundTotals: recalculated.roundTotals,
+        scores: recalculated.scores,
+      });
+    }, waitMs);
+
+    return () => clearTimeout(timer);
+  }, [isHost, appealVoteDurationSec, state.phase, state.appeals, uniqueWordPoints, duplicateWordPoints]);
 
   function cleanDraft(raw: Record<CategoryKey, string>): Record<CategoryKey, string> {
     const out = { ...EMPTY_ANSWERS };
@@ -619,6 +695,7 @@ export function IsimSehir({
       appeals: {},
       judgeMode: 'ai',
       tiedPlayerIds: [],
+      configSnapshot: buildGameSnapshot('isim-sehir'),
     });
   }
 
@@ -639,11 +716,12 @@ export function IsimSehir({
     const otherPending = activePlayers.some(
       (p) => p.uid !== uid && !state.submissions?.[p.uid]
     );
+    const hurryMs = hurryCountdownSec * 1000;
     const remainingMs = state.roundEndsAt - Date.now();
-    if (allSixValidStart && otherPending && !state.hurryBy && remainingMs > 10500) {
+    if (allSixValidStart && otherPending && !state.hurryBy && remainingMs > hurryMs + 500) {
       const myName = players.find((p) => p.uid === uid)?.name || 'Oyuncu';
       await patchGameState('hurryBy', myName);
-      await patchGameState('roundEndsAt', Date.now() + 10000);
+      await patchGameState('roundEndsAt', Date.now() + hurryMs);
     }
   }
 
@@ -825,7 +903,7 @@ export function IsimSehir({
           ? keyCountsByCat[item.cat][item.normalizedKey] || 0
           : 0;
       const isDuplicate = item.valid && dupCount > 1;
-      const points: 0 | 5 | 10 = !item.valid ? 0 : isDuplicate ? 5 : 10;
+      const points = !item.valid ? 0 : isDuplicate ? duplicateWordPoints : uniqueWordPoints;
 
       roundResults[item.uid][item.cat] = {
         answer: item.answer,
@@ -873,13 +951,20 @@ export function IsimSehir({
       proposedValid,
       openedBy: uid,
       openedByName: myName,
+      openedAt: Date.now(),
       votes: { [uid]: true },
       status: majorityNeeded <= 1 ? 'approved' : 'open',
     };
 
     if (majorityNeeded <= 1) {
       const nextAppeals = { ...(state.appeals || {}), [appealId]: newAppeal };
-      const recalculated = recalculateRoundWithAppeals(state, nextAppeals, activePlayers);
+      const recalculated = recalculateRoundWithAppeals(
+        state,
+        nextAppeals,
+        activePlayers,
+        uniqueWordPoints,
+        duplicateWordPoints
+      );
       sound.correct(2);
       await updateGameState({
         ...state,
@@ -1555,9 +1640,9 @@ export function IsimSehir({
                       );
 
                       const badgeClass =
-                        cell?.points === 10
+                        cell?.valid && !cell.isDuplicate
                           ? 'bg-emerald-100 dark:bg-emerald-500/20 text-emerald-800 dark:text-emerald-300'
-                          : cell?.points === 5
+                          : cell?.valid && cell.isDuplicate
                           ? 'bg-amber-100 dark:bg-amber-500/20 text-amber-800 dark:text-amber-300'
                           : 'bg-rose-100 dark:bg-rose-500/20 text-rose-700 dark:text-rose-300';
 
@@ -1572,7 +1657,7 @@ export function IsimSehir({
                             >
                               +{cell?.points ?? 0}
                             </span>
-                            {cell && (cell.points < 10 || cell.overriddenByVote) && (
+                            {cell && (cell.points < uniqueWordPoints || cell.overriddenByVote) && (
                               <span className="text-[10px] text-zinc-500 dark:text-zinc-400">
                                 {cell.reason}
                               </span>

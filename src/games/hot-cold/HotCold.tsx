@@ -1,6 +1,8 @@
 import { useEffect, useRef, useState } from 'react';
 import { AnimatedScoreBadge, GamePodium } from '../../core/components/GameUI';
 import { getMuted, setMuted, sound } from '../../core/sound';
+import { getNumParam } from '../../core/configSchema';
+import { useAppConfig, useGameParams } from '../../core/useAppConfig';
 import type { GameComponentProps } from '../../core/types';
 
 type MineMode = 'range' | 'grid';
@@ -150,7 +152,12 @@ function getHintColor(adjacent: number): string {
   return 'text-zinc-400 dark:text-zinc-500';
 }
 
-function buildRoundBoard(mode: MineMode, maxRange: number, mineCount: number) {
+function buildRoundBoard(
+  mode: MineMode,
+  maxRange: number,
+  mineCount: number,
+  minRange = 1
+) {
   if (mode === 'grid') {
     const safeMines = Math.max(1, Math.min(mineCount, maxRange - 2));
     return {
@@ -164,9 +171,10 @@ function buildRoundBoard(mode: MineMode, maxRange: number, mineCount: number) {
     };
   }
 
+  const safeMin = Math.max(1, Math.min(minRange, maxRange - 2));
   return {
-    mine: randomInt(1, maxRange),
-    minBound: 1,
+    mine: randomInt(safeMin, maxRange),
+    minBound: safeMin,
     maxBound: maxRange,
     mineCount: 1,
     gridCols: getGridCols(maxRange),
@@ -183,19 +191,36 @@ export function HotCold({
   patchGameState,
   updateRoomStatus,
 }: GameComponentProps) {
+  const { buildGameSnapshot } = useAppConfig();
+  const gameParams = useGameParams('hot-cold', room.gameState);
+  const turnDuration = getNumParam(gameParams, 'turnDurationSec', TURN_DURATION);
+  const defaultMinRange = getNumParam(gameParams, 'defaultMinRange', 1);
+  const defaultMaxRange = getNumParam(gameParams, 'defaultMaxRange', 100);
+  const defaultGridSize = getNumParam(gameParams, 'defaultGridSize', 25);
+  const survivalPoints = getNumParam(gameParams, 'survivalPoints', 100);
+  const boomPenalty = getNumParam(gameParams, 'boomPenalty', 0);
+
   const [localCustomRange, setLocalCustomRange] = useState<string>('');
   const [guessInput, setGuessInput] = useState<string>('');
   const [inputError, setInputError] = useState<string>('');
   const [muted, setMutedState] = useState<boolean>(getMuted());
-  const [timeLeft, setTimeLeft] = useState<number>(TURN_DURATION);
+  const [timeLeft, setTimeLeft] = useState<number>(turnDuration);
 
   const rawState = room.gameState as Partial<MineState> | undefined;
   const state: MineState = rawState?.phase
     ? { ...DEFAULT_STATE, ...(rawState as MineState) }
-    : { ...DEFAULT_STATE, ...(rawState || {}) };
+    : {
+        ...DEFAULT_STATE,
+        maxRange: defaultGridSize,
+        minBound: defaultMinRange,
+        maxBound: defaultGridSize,
+        gridCols: getGridCols(defaultGridSize),
+        ...(rawState || {}),
+      };
 
   const selectedMode: MineMode = state.mode || 'grid';
-  const selectedRange: number = state.maxRange || (selectedMode === 'grid' ? 25 : 100);
+  const selectedRange: number =
+    state.maxRange || (selectedMode === 'grid' ? defaultGridSize : defaultMaxRange);
   const selectedMineCount: number = state.mineCount ?? 2;
   const showHints: boolean = state.showHints ?? true;
   const selectedRounds: number = state.totalRounds || 5;
@@ -210,7 +235,7 @@ export function HotCold({
   const myPowers = state.powerUps?.[uid] || { reverse: 0, skip: 0 };
 
   const prevPhaseRef = useRef<string>(state.phase);
-  const lastTickSecRef = useRef<number>(TURN_DURATION);
+  const lastTickSecRef = useRef<number>(turnDuration);
   const autoBoomKeyRef = useRef<string>('');
   const actionLockRef = useRef<boolean>(false);
   const stateRef = useRef<MineState>(state);
@@ -244,7 +269,7 @@ export function HotCold({
     if (!isHost) return;
     sound.select();
     setLocalCustomRange('');
-    const nextRange = nextMode === 'grid' ? 25 : 100;
+    const nextRange = nextMode === 'grid' ? defaultGridSize : defaultMaxRange;
     void updateGameState({
       ...state,
       mode: nextMode,
@@ -270,7 +295,8 @@ export function HotCold({
       // Kalan tek oyuncu varsa oyunu/turu kilitlemeden temiz sonlandır
       const updatedScores = { ...state.scores };
       if (remainingOrder.length === 1) {
-        updatedScores[remainingOrder[0]] = (updatedScores[remainingOrder[0]] || 0) + 100;
+        updatedScores[remainingOrder[0]] =
+          (updatedScores[remainingOrder[0]] || 0) + survivalPoints;
       }
       void updateGameState({
         ...state,
@@ -299,16 +325,16 @@ export function HotCold({
   // --- HAMLE SAYACI (SÜRE DOLARSA MAYIN PATLAR) ---
   useEffect(() => {
     if (state.phase !== 'playing' || !state.turnStartedAt) {
-      setTimeLeft(TURN_DURATION);
+      setTimeLeft(turnDuration);
       return;
     }
 
-    lastTickSecRef.current = TURN_DURATION;
+    lastTickSecRef.current = turnDuration;
     const turnKey = `${state.currentRound}-${state.turnCount}-${state.turnStartedAt}`;
 
     const tick = () => {
       const elapsed = Math.floor((Date.now() - state.turnStartedAt) / 1000);
-      const remaining = Math.min(TURN_DURATION, Math.max(0, TURN_DURATION - elapsed));
+      const remaining = Math.min(turnDuration, Math.max(0, turnDuration - elapsed));
       setTimeLeft(remaining);
 
       if (remaining !== lastTickSecRef.current) {
@@ -394,7 +420,7 @@ export function HotCold({
     });
 
     autoBoomKeyRef.current = '';
-    const board = buildRoundBoard(mode, range, mineCnt);
+    const board = buildRoundBoard(mode, range, mineCnt, defaultMinRange);
 
     await updateGameState({
       phase: 'playing',
@@ -417,6 +443,7 @@ export function HotCold({
       powerUps: initialPowers,
       scores: initialScores,
       tiedPlayerIds: [],
+      configSnapshot: buildGameSnapshot('hot-cold'),
     });
   }
 
@@ -434,9 +461,12 @@ export function HotCold({
     const activeIds = new Set(latestState.turnOrder);
     latestPlayers.forEach((p) => {
       if (p.uid !== victimUid && activeIds.has(p.uid)) {
-        updatedScores[p.uid] = (updatedScores[p.uid] || 0) + 100;
+        updatedScores[p.uid] = (updatedScores[p.uid] || 0) + survivalPoints;
       }
     });
+    if (boomPenalty > 0 && activeIds.has(victimUid)) {
+      updatedScores[victimUid] = Math.max(0, (updatedScores[victimUid] || 0) - boomPenalty);
+    }
 
     const boomRecord: MoveRecord = {
       uid: victimUid,
@@ -497,7 +527,7 @@ export function HotCold({
         const activeIds = new Set(state.turnOrder);
         players.forEach((p) => {
           if (activeIds.has(p.uid)) {
-            updatedScores[p.uid] = (updatedScores[p.uid] || 0) + 100;
+            updatedScores[p.uid] = (updatedScores[p.uid] || 0) + survivalPoints;
           }
         });
 
@@ -641,7 +671,12 @@ export function HotCold({
         if (leaders.length > 1) {
           sound.tieBreaker();
           autoBoomKeyRef.current = '';
-          const board = buildRoundBoard(state.mode, state.maxRange, state.mineCount);
+          const board = buildRoundBoard(
+        state.mode,
+        state.maxRange,
+        state.mineCount,
+        defaultMinRange
+      );
           await updateGameState({
             ...state,
             phase: 'playing',
@@ -673,7 +708,12 @@ export function HotCold({
       const shift = state.currentRound % baseOrder.length;
       const rotatedOrder = [...baseOrder.slice(shift), ...baseOrder.slice(0, shift)];
       autoBoomKeyRef.current = '';
-      const board = buildRoundBoard(state.mode, state.maxRange, state.mineCount);
+      const board = buildRoundBoard(
+        state.mode,
+        state.maxRange,
+        state.mineCount,
+        defaultMinRange
+      );
 
       await updateGameState({
         ...state,

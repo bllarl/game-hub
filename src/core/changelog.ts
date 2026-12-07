@@ -8,6 +8,20 @@ export interface ReleaseNote {
 
 export const RELEASES: ReleaseNote[] = [
 {
+    version: '2.5.0',
+    date: '07.12.2026',
+    title: 'Oyun İçi Dengeleme, Kural Senkronizasyonu & Vitrin İyileştirmeleri',
+    highlights: [
+      'Tüm 9 oyunda tur süresi, puanlama, hız bonusu ve kurulum varsayılanları tek merkezden tutarlı ve maç içi bozulmaya karşı korumalı hale getirildi.',
+      'Devam eden maçlar kendi başlangıç kurallarıyla kesintisiz tamamlanırken yeni başlayan maçlar güncel oyun dengelerini anında alır.',
+      'Oyun Vitrini kategori sıralaması, dinamik etiketler ve etkinlik duyuru bandı altyapısıyla daha akıcı hale getirildi.',
+    ],
+    fixes: [
+      'Oda kapasitesi, otomatik kurucu devri ve seyirci terfisi akışları tüm ekranlarda ortak canlı yapılandırmayla senkronize edildi.',
+      'Parti Maratonu oyun havuzu ve ara tablo alternatif oyun seçimi güncel vitrin durumlarıyla tam uyumlu hale getirildi.',
+    ],
+},
+{
     version: '2.4.2',
     date: '07.12.2026',
     title: 'Tüm Oyunlarda Tam Katılım Kilidi & Anında Sonuçlanma İyileştirmeleri',

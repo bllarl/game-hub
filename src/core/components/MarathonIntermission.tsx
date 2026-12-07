@@ -1,8 +1,8 @@
 import { useEffect, useState } from 'react';
-import { getGameById, getMarathonEligibleGames } from '../../games/registry';
 import { sortMarathonTotals } from '../marathon';
 import { sound } from '../sound';
 import type { MarathonState, Player } from '../types';
+import { useAppConfig } from '../useAppConfig';
 
 interface MarathonIntermissionProps {
   marathon: MarathonState;
@@ -25,6 +25,7 @@ export function MarathonIntermission({
   onSkipUpcoming,
   onFinishEarly,
 }: MarathonIntermissionProps) {
+  const { getMarathonGames, getResolvedGame } = useAppConfig();
   const [swapOpen, setSwapOpen] = useState(false);
   const [confirmFinish, setConfirmFinish] = useState(false);
 
@@ -36,7 +37,7 @@ export function MarathonIntermission({
   const completedCount = results.length;
   const nextIndex = marathon.currentIndex + 1;
   const nextGameId = marathon.queue[nextIndex];
-  const nextGame = nextGameId ? getGameById(nextGameId) : undefined;
+  const nextGame = nextGameId ? getResolvedGame(nextGameId) : undefined;
 
   useEffect(() => {
     setSwapOpen(false);
@@ -44,10 +45,12 @@ export function MarathonIntermission({
   }, [nextGameId, marathon.currentIndex]);
 
   const playerCount = players.length;
-  const nextGameBlocked = Boolean(nextGame && playerCount < nextGame.minPlayers);
+  const nextGameBlocked = Boolean(
+    nextGame && (nextGame.status !== 'active' || playerCount < nextGame.minPlayers)
+  );
 
-  // Değiştirilebilecek alternatif oyunlar (maratona uygun, henüz kuyrukta olmayan ve oyuncu sayısı uyan)
-  const swapCandidates = getMarathonEligibleGames().filter(
+  // Değiştirilebilecek alternatif oyunlar (aktif, maratona uygun, henüz kuyrukta olmayan ve oyuncu sayısı uyan)
+  const swapCandidates = getMarathonGames().filter(
     (g) => !marathon.queue.includes(g.id) && playerCount >= g.minPlayers && playerCount <= g.maxPlayers
   );
 

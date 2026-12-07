@@ -15,6 +15,8 @@ import {
   stripCategoryPrefix,
 } from '../../core/randomTopics';
 import { getMuted, setMuted, sound } from '../../core/sound';
+import { getNumParam } from '../../core/configSchema';
+import { useAppConfig, useGameParams } from '../../core/useAppConfig';
 import type { GameComponentProps } from '../../core/types';
 
 interface BluffItem {
@@ -35,7 +37,9 @@ interface BluffState {
   roundEndIndex: number;
   currentIndex: number;
   questionStartedAt: number;
+  revealStartedAt?: number;
   answers: Record<string, boolean>;
+  answerTimes?: Record<string, number>;
   scores: Record<string, number>;
   tiedPlayerIds: string[];
   error?: string;
@@ -110,19 +114,27 @@ export function TrueOrBluff({
   updateRoomStatus,
   promoteWaitingSpectators,
 }: GameComponentProps) {
+  const { buildGameSnapshot } = useAppConfig();
+  const gameParams = useGameParams('true-or-bluff', room.gameState);
+  const questionDuration = getNumParam(gameParams, 'questionDurationSec', QUESTION_DURATION);
+  const defaultQuestionCount = getNumParam(gameParams, 'defaultQuestionCount', 10);
+  const baseCorrectPoints = getNumParam(gameParams, 'baseCorrectPoints', 100);
+  const speedBonusMax = getNumParam(gameParams, 'speedBonusMax', 0);
+  const revealDurationSec = getNumParam(gameParams, 'revealDurationSec', 0);
+
   const [localTopicInput, setLocalTopicInput] = useState('');
   const [localCustomCount, setLocalCustomCount] = useState<string>('');
   const [muted, setMutedState] = useState<boolean>(getMuted());
-  const [timeLeft, setTimeLeft] = useState<number>(QUESTION_DURATION);
+  const [timeLeft, setTimeLeft] = useState<number>(questionDuration);
 
   const rawState = room.gameState as Partial<BluffState> | undefined;
   const state: BluffState = rawState?.phase
     ? { ...DEFAULT_STATE, ...(rawState as BluffState) }
-    : { ...DEFAULT_STATE, ...(rawState || {}) };
+    : { ...DEFAULT_STATE, mainQuestionCount: defaultQuestionCount, roundEndIndex: defaultQuestionCount, ...(rawState || {}) };
 
   const topicMode: 'custom' | 'mixed' = state.setupTopicMode || 'custom';
   const difficulty: DifficultyLevel = state.difficulty || 'medium';
-  const questionCount: number = state.mainQuestionCount || 10;
+  const questionCount: number = state.mainQuestionCount || defaultQuestionCount;
   const displayTopicInput = isHost ? localTopicInput : state.setupTopic || '';
   const displayCustomCount = isHost ? localCustomCount : state.setupCustomCount || '';
 
@@ -144,8 +156,9 @@ export function TrueOrBluff({
     eligiblePlayers.length > 0 && answeredCount === eligiblePlayers.length;
 
   const prevPhaseRef = useRef<string>(state.phase);
-  const lastTickSecRef = useRef<number>(QUESTION_DURATION);
+  const lastTickSecRef = useRef<number>(questionDuration);
   const autoRevealedRef = useRef<number>(0);
+  const autoAdvancedRef = useRef<number>(0);
   const streakRef = useRef<number>(0);
   const busyRef = useRef<boolean>(false);
   const mountedRef = useRef<boolean>(true);
@@ -201,15 +214,15 @@ export function TrueOrBluff({
 
   useEffect(() => {
     if (state.phase !== 'question' || !state.questionStartedAt) {
-      setTimeLeft(QUESTION_DURATION);
+      setTimeLeft(questionDuration);
       return;
     }
 
-    lastTickSecRef.current = QUESTION_DURATION;
+    lastTickSecRef.current = questionDuration;
 
     const tick = () => {
       const elapsed = Math.floor((Date.now() - state.questionStartedAt) / 1000);
-      const remaining = Math.min(QUESTION_DURATION, Math.max(0, QUESTION_DURATION - elapsed));
+      const remaining = Math.min(questionDuration, Math.max(0, questionDuration - elapsed));
       setTimeLeft(remaining);
 
       if (remaining !== lastTickSecRef.current) {
@@ -229,7 +242,26 @@ export function TrueOrBluff({
     const interval = setInterval(tick, 250);
 
     return () => clearInterval(interval);
-  }, [state.phase, state.questionStartedAt, state.currentIndex, isHost]);
+  }, [state.phase, state.questionStartedAt, state.currentIndex, isHost, questionDuration]);
+
+  useEffect(() => {
+    if (
+      !isHost ||
+      revealDurationSec <= 0 ||
+      state.phase !== 'reveal' ||
+      !state.revealStartedAt
+    ) {
+      return;
+    }
+    const startedAt = state.revealStartedAt;
+    const waitMs = Math.max(0, revealDurationSec * 1000 - (Date.now() - startedAt));
+    const timer = setTimeout(() => {
+      if (autoAdvancedRef.current === startedAt) return;
+      autoAdvancedRef.current = startedAt;
+      void handleNext();
+    }, waitMs);
+    return () => clearTimeout(timer);
+  }, [isHost, revealDurationSec, state.phase, state.revealStartedAt, state.currentIndex]);
 
   useEffect(() => {
     const prev = prevPhaseRef.current;
@@ -280,6 +312,7 @@ export function TrueOrBluff({
       difficulty: chosenDifficulty,
       mainQuestionCount: targetCount,
       roundEndIndex: targetCount,
+      configSnapshot: buildGameSnapshot('true-or-bluff'),
     });
 
     try {
@@ -367,6 +400,9 @@ Sadece şu JSON formatında yanıt ver:
     if (state.phase !== 'question' || !canIAnswer || myAnswer === choice) return;
     sound.select();
     await patchGameState(`answers.${uid}`, choice);
+    if (speedBonusMax > 0) {
+      void patchGameState(`answerTimes.${uid}`, Date.now());
+    }
   }
 
   async function handleReveal(force = false) {
@@ -388,13 +424,22 @@ Sadece şu JSON formatında yanıt ver:
       const eligibleIds = new Set(eligiblePlayersRef.current.map((p) => p.uid));
       Object.entries(latest.answers || {}).forEach(([playerUid, ans]) => {
         if (eligibleIds.has(playerUid) && ans === latestItem.isTrue) {
-          updatedScores[playerUid] = (updatedScores[playerUid] || 0) + 100;
+          let speedBonus = 0;
+          if (speedBonusMax > 0 && latest.questionStartedAt) {
+            const ansAt = latest.answerTimes?.[playerUid] ?? Date.now();
+            const elapsedSec = Math.max(0, (ansAt - latest.questionStartedAt) / 1000);
+            const ratio = Math.max(0, Math.min(1, (questionDuration - elapsedSec) / questionDuration));
+            speedBonus = Math.round(ratio * speedBonusMax);
+          }
+          updatedScores[playerUid] =
+            (updatedScores[playerUid] || 0) + baseCorrectPoints + speedBonus;
         }
       });
 
       await updateGameState({
         ...latest,
         phase: 'reveal',
+        revealStartedAt: Date.now(),
         scores: updatedScores,
         error: '',
       });
@@ -824,7 +869,7 @@ Sadece şu JSON formatında yanıt ver:
   }
 
   if ((state.phase === 'question' || state.phase === 'reveal') && currentItem) {
-    const progressPct = (timeLeft / QUESTION_DURATION) * 100;
+    const progressPct = (timeLeft / Math.max(1, questionDuration)) * 100;
 
     return (
       <div key={state.currentIndex} className="space-y-5 animate-fade-in-up">

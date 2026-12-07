@@ -1,5 +1,6 @@
 import { getMarathonEligibleGames } from '../games/registry';
 import type {
+  GamePlugin,
   MarathonLegPlayerScore,
   MarathonLegResult,
   MarathonLength,
@@ -205,10 +206,11 @@ export function mergeMarathonTotals(
  */
 export function pickRandomMarathonQueue(
   length: MarathonLength,
-  playerCount: number
+  playerCount: number,
+  overrideEligibleGames?: GamePlugin[]
 ): string[] {
   const effectiveCount = Math.max(playerCount, 2);
-  const marathonGames = getMarathonEligibleGames();
+  const marathonGames = overrideEligibleGames ?? getMarathonEligibleGames();
   const eligible = marathonGames.filter(
     (g) => effectiveCount >= g.minPlayers && effectiveCount <= g.maxPlayers
   );

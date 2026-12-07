@@ -7,6 +7,7 @@ import { MatchSummaryContext } from '../matchSummaryContext';
 import type { ShareCardInput } from '../shareCard';
 import { sound } from '../sound';
 import type { MarathonLength, MarathonState } from '../types';
+import { useAppConfig } from '../useAppConfig';
 import { GamePodium } from './GameUI';
 import { ShareScorecardButton } from './ShareScorecardButton';
 
@@ -24,6 +25,7 @@ export function MarathonPodium({
   onReturnToLobby,
 }: MarathonPodiumProps) {
   const matchSummaryCtx = useContext(MatchSummaryContext);
+  const { config: appConfig } = useAppConfig();
   const standings = sortMarathonTotals(marathon.totals || {});
   const scoreMap = marathonTotalsToScoreMap(marathon.totals || {});
   const podiumPlayers = standings.map((s) => ({
@@ -100,7 +102,7 @@ export function MarathonPodium({
         )}
 
         {/* PAYLAŞILABİLİR MARATON KARNESİ BUTONU */}
-        {standings.length > 0 && (
+        {appConfig.features.shareCardEnabled && standings.length > 0 && (
           <ShareScorecardButton
             cardInput={marathonShareInput}
             summaryLoading={isSummaryLoading}

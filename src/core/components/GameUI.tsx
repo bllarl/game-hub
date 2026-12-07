@@ -2,6 +2,7 @@ import { useContext, useEffect, useRef, useState } from 'react';
 import { MatchSummaryContext } from '../matchSummaryContext';
 import type { ShareCardInput } from '../shareCard';
 import type { GameOutcome } from '../types';
+import { useAppConfig } from '../useAppConfig';
 import { MatchSummaryCard } from './MatchSummaryCard';
 import { ShareScorecardButton } from './ShareScorecardButton';
 
@@ -220,6 +221,7 @@ export function GamePodium({
   hideShareButton?: boolean;
 }) {
   const matchSummaryCtx = useContext(MatchSummaryContext);
+  const { config: appConfig } = useAppConfig();
   const resolvedOutcome = outcome ?? matchSummaryCtx.outcome ?? null;
   const isTeamOutcome = Boolean(
     resolvedOutcome &&
@@ -469,7 +471,7 @@ export function GamePodium({
       )}
 
       {/* PAYLAŞILABİLİR MAÇ KARNESİ BUTONU */}
-      {!hideShareButton && sorted.length > 0 && (
+      {!hideShareButton && appConfig.features.shareCardEnabled && sorted.length > 0 && (
         <div className="pt-1">
           <ShareScorecardButton
             cardInput={shareCardInput}

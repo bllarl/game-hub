@@ -15,6 +15,8 @@ import {
   stripCategoryPrefix,
 } from '../../core/randomTopics';
 import { getMuted, setMuted, sound } from '../../core/sound';
+import { getNumParam } from '../../core/configSchema';
+import { useAppConfig, useGameParams } from '../../core/useAppConfig';
 import type { GameComponentProps } from '../../core/types';
 
 interface NumericQuestion {
@@ -41,6 +43,7 @@ interface ClosestGuessState {
   roundEndIndex: number;
   currentIndex: number;
   questionStartedAt: number;
+  revealStartedAt?: number;
   answers: Record<string, PlayerGuess>;
   roundPoints: Record<string, number>;
   scores: Record<string, number>;
@@ -163,20 +166,29 @@ export function ClosestGuess({
   updateRoomStatus,
   promoteWaitingSpectators,
 }: GameComponentProps) {
+  const { buildGameSnapshot } = useAppConfig();
+  const gameParams = useGameParams('closest-guess', room.gameState);
+  const questionDuration = getNumParam(gameParams, 'questionDurationSec', QUESTION_DURATION);
+  const defaultQuestionCount = getNumParam(gameParams, 'defaultQuestionCount', 10);
+  const winnerPoints = getNumParam(gameParams, 'winnerPoints', 10);
+  const tiePoints = getNumParam(gameParams, 'tiePoints', 7);
+  const exactHitPoints = getNumParam(gameParams, 'exactHitPoints', 20);
+  const revealDurationSec = getNumParam(gameParams, 'revealDurationSec', 0);
+
   const [localTopicInput, setLocalTopicInput] = useState('');
   const [localCustomCount, setLocalCustomCount] = useState<string>('');
   const [guessInput, setGuessInput] = useState<string>('');
   const [muted, setMutedState] = useState<boolean>(getMuted());
-  const [timeLeft, setTimeLeft] = useState<number>(QUESTION_DURATION);
+  const [timeLeft, setTimeLeft] = useState<number>(questionDuration);
 
   const rawState = room.gameState as Partial<ClosestGuessState> | undefined;
   const state: ClosestGuessState = rawState?.phase
     ? { ...DEFAULT_STATE, ...(rawState as ClosestGuessState) }
-    : { ...DEFAULT_STATE, ...(rawState || {}) };
+    : { ...DEFAULT_STATE, mainQuestionCount: defaultQuestionCount, roundEndIndex: defaultQuestionCount, ...(rawState || {}) };
 
   const topicMode: 'custom' | 'mixed' = state.setupTopicMode || 'custom';
   const difficulty: DifficultyLevel = state.difficulty || 'medium';
-  const questionCount: number = state.mainQuestionCount || 10;
+  const questionCount: number = state.mainQuestionCount || defaultQuestionCount;
   const displayTopicInput = isHost ? localTopicInput : state.setupTopic || '';
   const displayCustomCount = isHost ? localCustomCount : state.setupCustomCount || '';
 
@@ -198,8 +210,9 @@ export function ClosestGuess({
     eligiblePlayers.length > 0 && answeredCount === eligiblePlayers.length;
 
   const prevPhaseRef = useRef<string>(state.phase);
-  const lastTickSecRef = useRef<number>(QUESTION_DURATION);
+  const lastTickSecRef = useRef<number>(questionDuration);
   const autoRevealedRef = useRef<number>(0);
+  const autoAdvancedRef = useRef<number>(0);
   const streakRef = useRef<number>(0);
   const busyRef = useRef<boolean>(false);
   const mountedRef = useRef<boolean>(true);
@@ -259,15 +272,15 @@ export function ClosestGuess({
 
   useEffect(() => {
     if (state.phase !== 'question' || !state.questionStartedAt) {
-      setTimeLeft(QUESTION_DURATION);
+      setTimeLeft(questionDuration);
       return;
     }
 
-    lastTickSecRef.current = QUESTION_DURATION;
+    lastTickSecRef.current = questionDuration;
 
     const tick = () => {
       const elapsed = Math.floor((Date.now() - state.questionStartedAt) / 1000);
-      const remaining = Math.min(QUESTION_DURATION, Math.max(0, QUESTION_DURATION - elapsed));
+      const remaining = Math.min(questionDuration, Math.max(0, questionDuration - elapsed));
       setTimeLeft(remaining);
 
       if (remaining !== lastTickSecRef.current) {
@@ -287,7 +300,26 @@ export function ClosestGuess({
     const interval = setInterval(tick, 250);
 
     return () => clearInterval(interval);
-  }, [state.phase, state.questionStartedAt, state.currentIndex, isHost]);
+  }, [state.phase, state.questionStartedAt, state.currentIndex, isHost, questionDuration]);
+
+  useEffect(() => {
+    if (
+      !isHost ||
+      revealDurationSec <= 0 ||
+      state.phase !== 'reveal' ||
+      !state.revealStartedAt
+    ) {
+      return;
+    }
+    const startedAt = state.revealStartedAt;
+    const waitMs = Math.max(0, revealDurationSec * 1000 - (Date.now() - startedAt));
+    const timer = setTimeout(() => {
+      if (autoAdvancedRef.current === startedAt) return;
+      autoAdvancedRef.current = startedAt;
+      void handleNext();
+    }, waitMs);
+    return () => clearTimeout(timer);
+  }, [isHost, revealDurationSec, state.phase, state.revealStartedAt, state.currentIndex]);
 
   useEffect(() => {
     const prev = prevPhaseRef.current;
@@ -410,6 +442,7 @@ Sadece şu JSON formatında yanıt ver:
         scores: initialScores,
         tiedPlayerIds: [],
         error: '',
+        configSnapshot: buildGameSnapshot('closest-guess'),
       });
     } catch (err) {
       if (!mountedRef.current || controller.signal.aborted) return;
@@ -483,21 +516,23 @@ Sadece şu JSON formatında yanıt ver:
         const fastestTime = winners[0]?.submittedAt ?? 0;
 
         if (minDiff < 1e-9) {
-          // Tam isabet: en hızlı (ve aynı ms eşitler) +20, diğer tam isabetler +15
+          // Tam isabet: en hızlı (ve aynı ms eşitler) exactHitPoints, diğer tam isabetler %75
+          const secondaryExact = Math.max(winnerPoints, Math.round(exactHitPoints * 0.75));
           winners.forEach((w) => {
-            const pts = w.submittedAt === fastestTime ? 20 : 15;
+            const pts = w.submittedAt === fastestTime ? exactHitPoints : secondaryExact;
             roundPoints[w.playerUid] = pts;
             updatedScores[w.playerUid] = (updatedScores[w.playerUid] || 0) + pts;
           });
         } else if (winners.length === 1) {
-          // Tek başına en yakın: +10
+          // Tek başına en yakın: winnerPoints
           const w = winners[0];
-          roundPoints[w.playerUid] = 10;
-          updatedScores[w.playerUid] = (updatedScores[w.playerUid] || 0) + 10;
+          roundPoints[w.playerUid] = winnerPoints;
+          updatedScores[w.playerUid] = (updatedScores[w.playerUid] || 0) + winnerPoints;
         } else {
-          // Eşit yakınlık: en hızlı (ve aynı ms eşitler) +10, diğer eşitler +7 (tek kazanandan fazla değil)
+          // Eşit yakınlık: en hızlı winnerPoints, diğer eşitler tiePoints
+          const safeTiePts = Math.min(winnerPoints, tiePoints);
           winners.forEach((w) => {
-            const pts = w.submittedAt === fastestTime ? 10 : 7;
+            const pts = w.submittedAt === fastestTime ? winnerPoints : safeTiePts;
             roundPoints[w.playerUid] = pts;
             updatedScores[w.playerUid] = (updatedScores[w.playerUid] || 0) + pts;
           });
@@ -507,6 +542,7 @@ Sadece şu JSON formatında yanıt ver:
       await updateGameState({
         ...latest,
         phase: 'reveal',
+        revealStartedAt: Date.now(),
         roundPoints,
         scores: updatedScores,
         error: '',
@@ -939,7 +975,7 @@ Sadece şu JSON formatında yanıt ver:
   }
 
   if ((state.phase === 'question' || state.phase === 'reveal') && currentQuestion) {
-    const progressPct = (timeLeft / QUESTION_DURATION) * 100;
+    const progressPct = (timeLeft / Math.max(1, questionDuration)) * 100;
     const myEarned = state.roundPoints?.[uid] || 0;
 
     const revealRows = eligiblePlayers

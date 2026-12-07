@@ -6,6 +6,8 @@ import {
   type DifficultyLevel,
 } from '../../core/difficulty';
 import { getMuted, setMuted, sound } from '../../core/sound';
+import { getNumParam, getStrParam } from '../../core/configSchema';
+import { useAppConfig, useGameParams } from '../../core/useAppConfig';
 import type { GameComponentProps } from '../../core/types';
 import {
   buildFlagQuestions,
@@ -42,6 +44,7 @@ interface FlagQuizState {
   currentIndex: number;
   questions: GeneratedFlagQuestion[];
   questionStartedAt: number;
+  revealStartedAt?: number;
   answers: Record<string, PlayerFlagAnswer>;
   lastRoundGains: Record<string, RoundGain>;
   scores: Record<string, number>;
@@ -74,11 +77,17 @@ const DEFAULT_STATE: FlagQuizState = {
   tiedPlayerIds: [],
 };
 
-function computeSpeedBonus(questionStartedAt: number, answeredAt: number): number {
+function computeSpeedBonus(
+  questionStartedAt: number,
+  answeredAt: number,
+  durationSec = QUESTION_DURATION,
+  maxBonus = 3
+): number {
+  if (maxBonus <= 0) return 0;
   const elapsedSec = Math.max(0, (answeredAt - questionStartedAt) / 1000);
-  const remainingSec = Math.max(0, QUESTION_DURATION - elapsedSec);
-  const bonus = Math.ceil((remainingSec / QUESTION_DURATION) * 3);
-  return Math.min(3, Math.max(1, bonus));
+  const remainingSec = Math.max(0, durationSec - elapsedSec);
+  const bonus = Math.ceil((remainingSec / Math.max(1, durationSec)) * maxBonus);
+  return Math.min(maxBonus, Math.max(1, bonus));
 }
 
 function FlagImage({
@@ -189,8 +198,19 @@ export function FlagQuiz({
   updateRoomStatus,
   promoteWaitingSpectators,
 }: GameComponentProps) {
+  const { buildGameSnapshot } = useAppConfig();
+  const gameParams = useGameParams('flag-quiz', room.gameState);
+  const questionDuration = getNumParam(gameParams, 'questionDurationSec', QUESTION_DURATION);
+  const defaultQuestionCount = getNumParam(gameParams, 'defaultQuestionCount', 10);
+  const rawDefaultDiff = getStrParam(gameParams, 'defaultDifficulty', 'medium');
+  const defaultDifficulty: DifficultyLevel =
+    rawDefaultDiff === 'easy' || rawDefaultDiff === 'hard' ? rawDefaultDiff : 'medium';
+  const baseCorrectPoints = getNumParam(gameParams, 'baseCorrectPoints', BASE_CORRECT_POINTS);
+  const speedBonusMax = getNumParam(gameParams, 'speedBonusMax', 3);
+  const revealDurationSec = getNumParam(gameParams, 'revealDurationSec', 0);
+
   const [muted, setMutedState] = useState<boolean>(getMuted());
-  const [timeLeft, setTimeLeft] = useState<number>(QUESTION_DURATION);
+  const [timeLeft, setTimeLeft] = useState<number>(questionDuration);
   const [preloadedFlags, setPreloadedFlags] = useState<Record<string, FlagPreloadStatus>>({});
 
   const rawState = room.gameState as Partial<FlagQuizState> | undefined;
@@ -207,16 +227,19 @@ export function FlagQuiz({
 
   const state: FlagQuizState = {
     ...DEFAULT_STATE,
+    difficulty: defaultDifficulty,
+    mainQuestionCount: defaultQuestionCount,
+    roundEndIndex: defaultQuestionCount,
     ...(rawState || {}),
     phase: normalizedPhase,
   };
 
-  const difficulty: DifficultyLevel = state.difficulty || 'medium';
+  const difficulty: DifficultyLevel = state.difficulty || defaultDifficulty;
   const roundCount: number = ROUND_COUNT_OPTIONS.includes(
     state.mainQuestionCount as (typeof ROUND_COUNT_OPTIONS)[number]
   )
     ? state.mainQuestionCount
-    : 10;
+    : defaultQuestionCount;
 
   const players = Object.values(room.players || {});
   const currentQuestion = state.questions?.[state.currentIndex];
@@ -237,8 +260,9 @@ export function FlagQuiz({
     eligiblePlayers.length > 0 && answeredCount === eligiblePlayers.length;
 
   const prevPhaseRef = useRef<string>(state.phase);
-  const lastTickSecRef = useRef<number>(QUESTION_DURATION);
+  const lastTickSecRef = useRef<number>(questionDuration);
   const autoRevealedRef = useRef<number>(0);
+  const autoAdvancedRef = useRef<number>(0);
   const streakRef = useRef<number>(0);
   const busyRef = useRef<boolean>(false);
   const mountedRef = useRef<boolean>(true);
@@ -347,15 +371,15 @@ export function FlagQuiz({
   // 20 sn soru sayacı — otomatik geçiş yalnızca süre dolduğunda (timeLeft <= 0)
   useEffect(() => {
     if (state.phase !== 'question' || !state.questionStartedAt) {
-      setTimeLeft(QUESTION_DURATION);
+      setTimeLeft(questionDuration);
       return;
     }
 
-    lastTickSecRef.current = QUESTION_DURATION;
+    lastTickSecRef.current = questionDuration;
 
     const tick = () => {
       const elapsed = Math.floor((Date.now() - state.questionStartedAt) / 1000);
-      const remaining = Math.min(QUESTION_DURATION, Math.max(0, QUESTION_DURATION - elapsed));
+      const remaining = Math.min(questionDuration, Math.max(0, questionDuration - elapsed));
       setTimeLeft(remaining);
 
       if (remaining !== lastTickSecRef.current) {
@@ -374,7 +398,26 @@ export function FlagQuiz({
     tick();
     const interval = setInterval(tick, 200);
     return () => clearInterval(interval);
-  }, [state.phase, state.questionStartedAt, state.currentIndex, isHost]);
+  }, [state.phase, state.questionStartedAt, state.currentIndex, isHost, questionDuration]);
+
+  useEffect(() => {
+    if (
+      !isHost ||
+      revealDurationSec <= 0 ||
+      state.phase !== 'reveal' ||
+      !state.revealStartedAt
+    ) {
+      return;
+    }
+    const startedAt = state.revealStartedAt;
+    const waitMs = Math.max(0, revealDurationSec * 1000 - (Date.now() - startedAt));
+    const timer = setTimeout(() => {
+      if (autoAdvancedRef.current === startedAt) return;
+      autoAdvancedRef.current = startedAt;
+      void handleNext();
+    }, waitMs);
+    return () => clearTimeout(timer);
+  }, [isHost, revealDurationSec, state.phase, state.revealStartedAt, state.currentIndex]);
 
   // Ses efektleri
   useEffect(() => {
@@ -431,6 +474,7 @@ export function FlagQuiz({
         scores: initialScores,
         tiedPlayerIds: [],
         briefingPassed: true,
+        configSnapshot: buildGameSnapshot('flag-quiz'),
       });
     } finally {
       busyRef.current = false;
@@ -477,11 +521,16 @@ export function FlagQuiz({
         if (ans.optionIndex === latestQuestion.correctIndex) {
           const answeredAt =
             ans.answeredAt ?? ans.submittedAt ?? latest.questionStartedAt;
-          const speedBonus = computeSpeedBonus(latest.questionStartedAt, answeredAt);
-          const total = BASE_CORRECT_POINTS + speedBonus;
+          const speedBonus = computeSpeedBonus(
+            latest.questionStartedAt,
+            answeredAt,
+            questionDuration,
+            speedBonusMax
+          );
+          const total = baseCorrectPoints + speedBonus;
           updatedScores[playerUid] = (updatedScores[playerUid] || 0) + total;
           gains[playerUid] = {
-            base: BASE_CORRECT_POINTS,
+            base: baseCorrectPoints,
             speedBonus,
             total,
           };
@@ -491,6 +540,7 @@ export function FlagQuiz({
       await updateGameState({
         ...latest,
         phase: 'reveal',
+        revealStartedAt: Date.now(),
         scores: updatedScores,
         lastRoundGains: gains,
       });
@@ -725,7 +775,7 @@ export function FlagQuiz({
 
   // --- 2. AKTİF TUR & CEVAP GÖSTERİMİ (QUESTION / REVEAL) ---
   if ((state.phase === 'question' || state.phase === 'reveal') && currentQuestion) {
-    const progressPct = (timeLeft / QUESTION_DURATION) * 100;
+    const progressPct = (timeLeft / Math.max(1, questionDuration)) * 100;
     const isReveal = state.phase === 'reveal';
     const myGain = state.lastRoundGains?.[uid];
     const currentCodeKey = currentQuestion.code.toLowerCase();
@@ -937,7 +987,7 @@ export function FlagQuiz({
                     </span>
                     {hasAnswered ? (
                       <span className="font-mono font-black">
-                        {letter} {isCorrect ? `✓ +${gain?.total || BASE_CORRECT_POINTS}` : '✕'}
+                        {letter} {isCorrect ? `✓ +${gain?.total || baseCorrectPoints}` : '✕'}
                       </span>
                     ) : (
                       <span className="font-normal opacity-80">• Boş</span>

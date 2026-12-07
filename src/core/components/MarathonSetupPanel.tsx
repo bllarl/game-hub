@@ -1,7 +1,7 @@
-import { getGameById, getMarathonEligibleGames } from '../../games/registry';
 import { pickRandomMarathonQueue } from '../marathon';
 import { sound } from '../sound';
 import type { MarathonLength, MarathonState, RefereePersona } from '../types';
+import { useAppConfig } from '../useAppConfig';
 import { RefereePersonaSelector } from './RefereePersonaSelector';
 
 interface MarathonSetupPanelProps {
@@ -25,14 +25,26 @@ export function MarathonSetupPanel({
   onCancel,
   onStart,
 }: MarathonSetupPanelProps) {
+  const { config: appConfig, getMarathonGames, getResolvedGame } = useAppConfig();
   const targetLength = marathon.length;
   const queue = Array.isArray(marathon.queue) ? marathon.queue : [];
 
-  const marathonGames = getMarathonEligibleGames();
+  const marathonGames = getMarathonGames();
+  const availablePresets = (
+    appConfig.room.marathonPresets.filter((n): n is MarathonLength => n === 3 || n === 5)
+  );
+  const presetsToShow: MarathonLength[] =
+    availablePresets.length > 0 ? availablePresets : [3, 5];
 
   const ineligibleSelected = queue.filter((id) => {
-    const g = getGameById(id);
-    return !g || g.marathonEligible === false || playerCount < g.minPlayers || playerCount > g.maxPlayers;
+    const g = getResolvedGame(id);
+    return (
+      !g ||
+      g.status !== 'active' ||
+      g.marathonEligible === false ||
+      playerCount < g.minPlayers ||
+      playerCount > g.maxPlayers
+    );
   });
 
   const canStart =
@@ -60,13 +72,13 @@ export function MarathonSetupPanel({
   function handleRandomPick() {
     if (!isHost) return;
     sound.swoosh();
-    const randomQueue = pickRandomMarathonQueue(targetLength, playerCount);
+    const randomQueue = pickRandomMarathonQueue(targetLength, playerCount, marathonGames);
     onUpdateDraft(targetLength, randomQueue);
   }
 
   function handleToggleGame(gameId: string) {
     if (!isHost) return;
-    const game = getGameById(gameId);
+    const game = getResolvedGame(gameId);
     if (!game) return;
 
     if (queue.includes(gameId)) {
@@ -146,8 +158,8 @@ export function MarathonSetupPanel({
           <label className="block text-xs font-bold uppercase tracking-wider text-zinc-600 dark:text-zinc-400">
             Maraton Uzunluğu
           </label>
-          <div className="grid grid-cols-2 gap-2.5">
-            {([3, 5] as MarathonLength[]).map((len) => {
+          <div className={`grid gap-2.5 ${presetsToShow.length === 1 ? 'grid-cols-1' : 'grid-cols-2'}`}>
+            {presetsToShow.map((len) => {
               const active = targetLength === len;
               return (
                 <button
@@ -204,7 +216,7 @@ export function MarathonSetupPanel({
           <div className="space-y-2">
             {Array.from({ length: targetLength }, (_, slotIdx) => {
               const gameId = queue[slotIdx];
-              const game = gameId ? getGameById(gameId) : undefined;
+              const game = gameId ? getResolvedGame(gameId) : undefined;
               const notEnoughPlayers = Boolean(game && playerCount < game.minPlayers);
 
               if (!game) {

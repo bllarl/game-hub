@@ -23,13 +23,10 @@ import {
   type MatchSummaryContextValue,
 } from './core/matchSummaryContext';
 import { RefereePersonaSelector } from './core/components/RefereePersonaSelector';
-import { getRoomCodeFromUrl, MAX_ROOM_PLAYERS, useRoom } from './core/useRoom';
-import {
-  GAME_CATEGORIES,
-  GAME_REGISTRY,
-  getGameById,
-  getNewestGameIds,
-} from './games/registry';
+import { getRoomCodeFromUrl, useRoom } from './core/useRoom';
+import { useAdminAuth } from './core/useAdminAuth';
+import { useAppConfig, type ResolvedGamePlugin } from './core/useAppConfig';
+import type { AnnouncementConfig } from './core/configSchema';
 import { useAppUpdate } from './core/useAppUpdate';
 import { WhatsNewModal } from './core/components/WhatsNewModal';
 import { useVoiceChat } from './core/useVoiceChat';
@@ -247,7 +244,17 @@ const FALLBACK_THEMES: GameVisualMeta[] = [
   },
 ];
 
-function getGameMeta(game?: GamePlugin, fallbackIndex = 0): GameVisualMeta {
+function getGameMeta(
+  game?: GamePlugin | ResolvedGamePlugin,
+  fallbackIndex = 0
+): GameVisualMeta {
+  const resolved = game as ResolvedGamePlugin | undefined;
+  const applyOverrides = (meta: GameVisualMeta): GameVisualMeta => ({
+    ...meta,
+    icon: resolved?.icon || meta.icon,
+    tag: resolved?.tagLabel || meta.tag,
+  });
+
   if (!game) {
     return {
       ...FALLBACK_THEMES[0],
@@ -259,34 +266,34 @@ function getGameMeta(game?: GamePlugin, fallbackIndex = 0): GameVisualMeta {
   const key = `${game.id} ${game.name}`.toLocaleLowerCase('tr-TR');
 
   if (key.includes('everything') || key.includes('konu sende') || key.includes('🎯')) {
-    return {
+    return applyOverrides({
       ...FALLBACK_THEMES[0],
       tag: 'Bilgi Yarışması',
       duration: '~5 dk',
       icon: '🎯',
-    };
+    });
   }
 
   if (key.includes('closest') || key.includes('tam isabet') || key.includes('📏')) {
-    return {
+    return applyOverrides({
       ...FALLBACK_THEMES[1],
       tag: 'Sayısal Tahmin',
       duration: '~5 dk',
       icon: '📏',
-    };
+    });
   }
 
   if (key.includes('bluff') || key.includes('blöf') || key.includes('🎭')) {
-    return {
+    return applyOverrides({
       ...FALLBACK_THEMES[2],
       tag: 'Sezgi & Blöf',
       duration: '~4 dk',
       icon: '🎭',
-    };
+    });
   }
 
   if (key.includes('isim-sehir') || key.includes('isim şehir') || key.includes('📝')) {
-    return {
+    return applyOverrides({
       tag: 'Kelime Yarışı',
       duration: '~6 dk',
       icon: '📝',
@@ -296,11 +303,11 @@ function getGameMeta(game?: GamePlugin, fallbackIndex = 0): GameVisualMeta {
       btn: 'bg-amber-500 hover:bg-amber-400 text-zinc-950 shadow-[0_4px_0_#9a3412]',
       ambientTop: 'bg-amber-400/25 dark:bg-amber-500/20',
       ambientBottom: 'bg-orange-400/20 dark:bg-orange-600/18',
-    };
+    });
   }
 
   if (key.includes('mayın') || key.includes('mine') || key.includes('💣')) {
-    return {
+    return applyOverrides({
       tag: 'Sabotaj',
       duration: '~3 dk',
       icon: '💣',
@@ -310,20 +317,20 @@ function getGameMeta(game?: GamePlugin, fallbackIndex = 0): GameVisualMeta {
       btn: 'bg-rose-500 hover:bg-rose-400 text-white shadow-[0_4px_0_#881337]',
       ambientTop: 'bg-rose-500/20 dark:bg-rose-600/20',
       ambientBottom: 'bg-orange-400/20 dark:bg-amber-600/15',
-    };
+    });
   }
 
   if (key.includes('kutu') || key.includes('box') || key.includes('👀')) {
-    return {
+    return applyOverrides({
       ...FALLBACK_THEMES[4],
       tag: 'Blöf & Strateji',
       duration: '~5 dk',
       icon: '👀',
-    };
+    });
   }
 
   if (key.includes('flag') || key.includes('bayrak') || key.includes('🏁')) {
-    return {
+    return applyOverrides({
       tag: 'Bayrak Yarışı',
       duration: '~4 dk',
       icon: '🏁',
@@ -333,11 +340,11 @@ function getGameMeta(game?: GamePlugin, fallbackIndex = 0): GameVisualMeta {
       btn: 'bg-sky-500 hover:bg-sky-400 text-zinc-950 shadow-[0_4px_0_#0369a1]',
       ambientTop: 'bg-sky-500/20 dark:bg-sky-500/20',
       ambientBottom: 'bg-emerald-400/20 dark:bg-cyan-500/18',
-    };
+    });
   }
 
   if (key.includes('code-breaker') || key.includes('şifre avcısı') || key.includes('🔐')) {
-    return {
+    return applyOverrides({
       tag: 'Mantık & Şifre',
       duration: '~4 dk',
       icon: '🔐',
@@ -347,24 +354,78 @@ function getGameMeta(game?: GamePlugin, fallbackIndex = 0): GameVisualMeta {
       btn: 'bg-violet-600 hover:bg-violet-500 dark:bg-violet-500 dark:hover:bg-violet-400 text-white shadow-[0_4px_0_#4c1d95]',
       ambientTop: 'bg-violet-500/20 dark:bg-violet-500/20',
       ambientBottom: 'bg-cyan-400/20 dark:bg-emerald-500/18',
-    };
+    });
   }
 
   if (key.includes('eşini') || key.includes('memory') || key.includes('🃏')) {
-    return {
+    return applyOverrides({
       ...FALLBACK_THEMES[3],
       tag: 'Hafıza',
       duration: '~4 dk',
       icon: '🃏',
-    };
+    });
   }
 
   const base = FALLBACK_THEMES[fallbackIndex % FALLBACK_THEMES.length];
   const leadingToken = game.name.trim().split(/\s+/)[0];
-  return {
+  return applyOverrides({
     ...base,
     icon: leadingToken && leadingToken.length <= 4 ? leadingToken : base.icon,
+  });
+}
+
+function AnnouncementBanner({
+  announcement,
+  dismissedKey,
+  onDismiss,
+}: {
+  announcement: AnnouncementConfig;
+  dismissedKey: string;
+  onDismiss: (key: string) => void;
+}) {
+  const cleanText = announcement.text.trim();
+  const key = `${announcement.type}:${cleanText}`;
+  if (!announcement.enabled || !cleanText || dismissedKey === key) return null;
+
+  const styleMap = {
+    info: {
+      icon: '📢',
+      cls: 'bg-indigo-100/95 dark:bg-indigo-500/15 border-indigo-300 dark:border-indigo-400/45 text-indigo-950 dark:text-indigo-100',
+    },
+    warning: {
+      icon: '⚠️',
+      cls: 'bg-amber-100/95 dark:bg-amber-500/15 border-amber-400/70 dark:border-amber-400/45 text-amber-950 dark:text-amber-100',
+    },
+    event: {
+      icon: '🎉',
+      cls: 'bg-gradient-to-r from-fuchsia-500/15 via-indigo-500/15 to-emerald-500/15 border-fuchsia-400/60 dark:border-fuchsia-400/45 text-zinc-900 dark:text-white',
+    },
   };
+  const meta = styleMap[announcement.type] || styleMap.info;
+
+  return (
+    <div
+      className={`p-3 sm:px-4 rounded-2xl border backdrop-blur-md text-xs sm:text-sm font-bold flex items-center justify-between gap-2.5 animate-pop-in ${meta.cls}`}
+    >
+      <span className="flex items-center gap-2 min-w-0">
+        <span className="shrink-0">{meta.icon}</span>
+        <span className="min-w-0 leading-snug">{cleanText}</span>
+      </span>
+      {announcement.dismissible && (
+        <button
+          type="button"
+          onClick={() => {
+            sound.select();
+            onDismiss(key);
+          }}
+          aria-label="Duyuruyu kapat"
+          className="px-2 py-0.5 rounded-full bg-black/10 dark:bg-white/10 hover:bg-black/15 dark:hover:bg-white/20 text-xs font-black cursor-pointer shrink-0"
+        >
+          ✕
+        </button>
+      )}
+    </div>
+  );
 }
 
 interface FloatingBubble extends ReactionEvent {
@@ -592,7 +653,24 @@ function ReactionDock({
   );
 }
 
-export default function App() {
+export default function App({
+  onOpenAdminPanel,
+}: {
+  onOpenAdminPanel?: () => void;
+}) {
+  const {
+    config: appConfig,
+    resolvedGames,
+    visibleCategories,
+    getResolvedGame,
+    buildGameSnapshot,
+    getNewestGameIds,
+    getMarathonGames,
+  } = useAppConfig();
+  const adminAuth = useAdminAuth(false);
+  const maxRoomPlayers = appConfig.room.maxPlayersPerRoom;
+  const marathonGames = useMemo(() => getMarathonGames(), [getMarathonGames]);
+
   const {
     room,
     uid,
@@ -627,7 +705,12 @@ export default function App() {
     finishMarathonEarly,
     setRefereePersona,
     setMarathonMatchSummary,
-  } = useRoom();
+  } = useRoom({
+    maxPlayersPerRoom: maxRoomPlayers,
+    hostTimeoutSec: appConfig.room.hostTimeoutSec,
+    buildGameSnapshot,
+    marathonEligibleGames: marathonGames,
+  });
 
   const {
     currentVersion,
@@ -684,6 +767,8 @@ export default function App() {
   const [marathonRetryTick, setMarathonRetryTick] = useState(0);
   const [selectedCategory, setSelectedCategory] = useState<'all' | GameCategory>('all');
   const [groupFitOnly, setGroupFitOnly] = useState(false);
+  const [showDraftGames, setShowDraftGames] = useState(false);
+  const [dismissedAnnouncementKey, setDismissedAnnouncementKey] = useState('');
 
   const seenReactionIdsRef = useRef<Set<string>>(new Set());
   const reactionInitializedRef = useRef<boolean>(false);
@@ -820,8 +905,8 @@ export default function App() {
       gs.tiedPlayerIds.length > 0
   );
 
-  const activeGame = room?.status === 'PLAYING' ? getGameById(room.gameId) : undefined;
-  const newestGameIds = useMemo(() => getNewestGameIds(2), []);
+  const activeGame = room?.status === 'PLAYING' ? getResolvedGame(room.gameId) : undefined;
+  const newestGameIds = useMemo(() => getNewestGameIds(), [getNewestGameIds]);
 
   useEffect(() => {
     if (!room) {
@@ -1093,6 +1178,7 @@ export default function App() {
   }
 
   useEffect(() => {
+    if (!appConfig.features.matchSummaryEnabled) return;
     if (!room || !uid || room.hostId !== uid) return;
     if (!currentMatchSummaryKey) {
       summaryRequestedRef.current = '';
@@ -1225,12 +1311,33 @@ export default function App() {
           bottomClass={activeAmbient.ambientBottom}
         />
 
-        <div className="relative z-10 w-full max-w-md game-surface border border-zinc-200/90 dark:border-zinc-800/90 rounded-3xl p-7 space-y-5 animate-fade-in-up">
-          <div className="flex items-center justify-between">
+        <div className="relative z-10 w-full max-w-md space-y-3 animate-fade-in-up">
+          <AnnouncementBanner
+            announcement={appConfig.announcement}
+            dismissedKey={dismissedAnnouncementKey}
+            onDismiss={setDismissedAnnouncementKey}
+          />
+        <div className="w-full game-surface border border-zinc-200/90 dark:border-zinc-800/90 rounded-3xl p-7 space-y-5">
+          <div className="flex items-center justify-between gap-2">
             <span className="inline-flex items-center gap-1.5 text-[11px] font-extrabold uppercase tracking-wider px-2.5 py-1 rounded-full bg-indigo-500/10 dark:bg-indigo-500/15 text-indigo-700 dark:text-indigo-300 border border-indigo-400/30">
               ● Parti Platformu
             </span>
-            <ThemeToggleButton theme={theme} onToggle={handleToggleTheme} />
+            <div className="flex items-center gap-1.5">
+              {adminAuth.isAdmin && onOpenAdminPanel && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    sound.select();
+                    onOpenAdminPanel();
+                  }}
+                  className="inline-flex items-center gap-1 px-3 py-1.5 rounded-full bg-indigo-600/15 hover:bg-indigo-600/25 border border-indigo-500/40 text-indigo-700 dark:text-indigo-200 text-xs font-extrabold transition cursor-pointer"
+                >
+                  <span>🛡️</span>
+                  <span>Panel</span>
+                </button>
+              )}
+              <ThemeToggleButton theme={theme} onToggle={handleToggleTheme} />
+            </div>
           </div>
 
           <div className="text-center space-y-1.5 pt-1">
@@ -1333,6 +1440,7 @@ export default function App() {
             </button>
           </div>
         </div>
+        </div>
 
         <PoweredByBadge
           version={currentVersion}
@@ -1407,7 +1515,8 @@ export default function App() {
 
   const matchSummaryContextValue: MatchSummaryContextValue = {
     enabled: Boolean(
-      isMarathonFinished || (isFinished && !isMarathonActive)
+      appConfig.features.matchSummaryEnabled &&
+        (isMarathonFinished || (isFinished && !isMarathonActive))
     ),
     summary: activeMatchSummary,
     persona: activeRefereePersona,
@@ -1443,22 +1552,24 @@ export default function App() {
       <ConfettiOverlay active={showConfetti} />
 
       {/* YUKARI SÜZÜLEN ANLIK TEPKİ BALONLARI */}
-      <div className="fixed inset-x-0 bottom-16 pointer-events-none z-50 h-52 overflow-hidden">
-        {bubbles.map((b) => (
-          <div
-            key={b.id}
-            style={{ left: `${b.leftPct}%` }}
-            className="absolute bottom-0 -translate-x-1/2 animate-reaction-float flex items-center gap-1.5 px-3 py-1.5 rounded-full bg-white/95 dark:bg-zinc-900/95 border border-zinc-200 dark:border-zinc-700 shadow-lg max-w-[85vw]"
-          >
-            <span className="text-2xl leading-none flex items-center justify-center shrink-0">
-              <ReactionGlyph emoji={b.emoji} size="lg" />
-            </span>
-            <span className="text-[11px] font-extrabold text-zinc-800 dark:text-zinc-200 truncate max-w-[140px]">
-              {b.senderAvatar} {b.senderName}
-            </span>
-          </div>
-        ))}
-      </div>
+      {appConfig.features.reactionsEnabled && (
+        <div className="fixed inset-x-0 bottom-16 pointer-events-none z-50 h-52 overflow-hidden">
+          {bubbles.map((b) => (
+            <div
+              key={b.id}
+              style={{ left: `${b.leftPct}%` }}
+              className="absolute bottom-0 -translate-x-1/2 animate-reaction-float flex items-center gap-1.5 px-3 py-1.5 rounded-full bg-white/95 dark:bg-zinc-900/95 border border-zinc-200 dark:border-zinc-700 shadow-lg max-w-[85vw]"
+            >
+              <span className="text-2xl leading-none flex items-center justify-center shrink-0">
+                <ReactionGlyph emoji={b.emoji} size="lg" />
+              </span>
+              <span className="text-[11px] font-extrabold text-zinc-800 dark:text-zinc-200 truncate max-w-[140px]">
+                {b.senderAvatar} {b.senderName}
+              </span>
+            </div>
+          ))}
+        </div>
+      )}
 
       <div className="relative z-10 w-full max-w-3xl space-y-5">
         {/* ÜST MENÜ */}
@@ -1518,7 +1629,7 @@ export default function App() {
 
           {/* 2. SATIR (Mobilde tam genişlik bar, masaüstünde sağ taraf): Ses Odası + Tema */}
           <div className="flex items-center justify-between sm:justify-end gap-1.5 sm:gap-2 pt-1.5 sm:pt-0 border-t border-zinc-200/70 dark:border-zinc-800/80 sm:border-t-0">
-            {!inVoice ? (
+            {(appConfig.features.voiceChatEnabled || inVoice) && (!inVoice ? (
               <button
                 type="button"
                 disabled={joiningVoice}
@@ -1573,6 +1684,20 @@ export default function App() {
                   ✕
                 </button>
               </div>
+            ))}
+
+            {adminAuth.isAdmin && onOpenAdminPanel && (
+              <button
+                type="button"
+                onClick={() => {
+                  sound.select();
+                  onOpenAdminPanel();
+                }}
+                className="inline-flex items-center gap-1 px-3 py-1.5 rounded-full bg-indigo-600/15 hover:bg-indigo-600/25 border border-indigo-500/40 text-indigo-700 dark:text-indigo-200 text-xs font-extrabold transition cursor-pointer shrink-0"
+              >
+                <span>🛡️</span>
+                <span>Panel</span>
+              </button>
             )}
 
             <ThemeToggleButton theme={theme} onToggle={handleToggleTheme} />
@@ -1605,6 +1730,13 @@ export default function App() {
             </button>
           </div>
         </header>
+
+        {/* CANLI DUYURU BANDI */}
+        <AnnouncementBanner
+          announcement={appConfig.announcement}
+          dismissedKey={dismissedAnnouncementKey}
+          onDismiss={setDismissedAnnouncementKey}
+        />
 
         {/* OTOMATİK HOST DEVRİ BİLDİRİMİ */}
         {hostMigrationNotice && (
@@ -1662,14 +1794,14 @@ export default function App() {
             room.status === 'PLAYING' &&
             Boolean(activeGame?.supportsDropIn) &&
             !isFinished &&
-            players.length < MAX_ROOM_PLAYERS;
+            players.length < maxRoomPlayers;
           const myWantsToJoin = Boolean(room.spectators?.[uid]?.wantsToJoin);
 
           return (
             <div className="p-3.5 rounded-2xl bg-sky-100/90 dark:bg-sky-500/15 backdrop-blur-md border border-sky-300 dark:border-sky-400/40 text-sky-900 dark:text-sky-200 text-xs sm:text-sm font-bold flex flex-wrap items-center justify-between gap-2.5 animate-pop-in">
               <span className="flex-1 min-w-[200px]">
-                {players.length >= MAX_ROOM_PLAYERS
-                  ? `🍿 Oda şu an dolu (${MAX_ROOM_PLAYERS}/${MAX_ROOM_PLAYERS}) — Seyirci Modundasın; yer açılınca otomatik katılacaksın! Sol alttan tepki gönderebilirsin.`
+                {players.length >= maxRoomPlayers
+                  ? `🍿 Oda şu an dolu (${maxRoomPlayers}/${maxRoomPlayers}) — Seyirci Modundasın; yer açılınca otomatik katılacaksın!`
                   : canDropIn && myWantsToJoin
                   ? '🎮 Sıraya girdin! Yeni tur başlar başlamaz otomatik olarak oyuna katılacaksın.'
                   : canDropIn
@@ -1933,11 +2065,11 @@ export default function App() {
               <div className="flex items-center justify-between gap-2">
                 <div className="flex items-center gap-2">
                   <h2 className="text-xs font-bold text-zinc-600 dark:text-zinc-400 uppercase tracking-wider">
-                    Odadaki Oyuncular ({players.length}/{MAX_ROOM_PLAYERS})
+                    Odadaki Oyuncular ({players.length}/{maxRoomPlayers})
                   </h2>
-                  {players.length >= MAX_ROOM_PLAYERS && (
+                  {players.length >= maxRoomPlayers && (
                     <span className="text-[10px] font-extrabold px-2 py-0.5 rounded-full bg-amber-100 dark:bg-amber-500/20 text-amber-800 dark:text-amber-300 border border-amber-300 dark:border-amber-500/40">
-                      Oda dolu ({MAX_ROOM_PLAYERS}/{MAX_ROOM_PLAYERS})
+                      Oda dolu ({maxRoomPlayers}/{maxRoomPlayers})
                     </span>
                   )}
                 </div>
@@ -2015,7 +2147,7 @@ export default function App() {
                         </span>
                       )}
 
-                      {!isMe && (
+                      {appConfig.features.lobbyPresenceEnabled && !isMe && (
                         <span
                           title={`Durum: ${presence.label}`}
                           className={`text-[10px] sm:text-[11px] font-bold px-2 py-0.5 rounded-full border ${presence.badgeClass}`}
@@ -2048,7 +2180,7 @@ export default function App() {
                         </span>
                       )}
 
-                      {isMe && (
+                      {appConfig.features.lobbyPresenceEnabled && isMe && (
                         <div
                           role="group"
                           aria-label="Lobi durumun"
@@ -2142,44 +2274,48 @@ export default function App() {
               </div>
 
               {/* PARTİ MARATONU ÖNE ÇIKAN BANNER */}
-              <div className="relative overflow-hidden rounded-3xl border border-amber-400/55 dark:border-amber-500/40 bg-gradient-to-r from-amber-500/12 via-orange-500/10 to-indigo-500/12 p-4 sm:p-5 flex flex-col sm:flex-row sm:items-center justify-between gap-3.5">
-                <div className="flex items-start sm:items-center gap-3.5 min-w-0">
-                  <div className="w-12 h-12 rounded-2xl bg-amber-500/20 border border-amber-400/50 flex items-center justify-center text-2xl shrink-0">
-                    🏆
-                  </div>
-                  <div className="space-y-0.5 min-w-0">
-                    <div className="flex flex-wrap items-center gap-2">
-                      <h3 className="text-base sm:text-lg font-black text-zinc-900 dark:text-white">
-                        Parti Maratonu
-                      </h3>
-                      <span className="text-[10px] font-extrabold uppercase tracking-wider px-2 py-0.5 rounded-full bg-amber-500 text-zinc-950">
-                        3 veya 5 Oyun
-                      </span>
+              {appConfig.features.marathonEnabled && marathonGames.length >= 3 && (
+                <div className="relative overflow-hidden rounded-3xl border border-amber-400/55 dark:border-amber-500/40 bg-gradient-to-r from-amber-500/12 via-orange-500/10 to-indigo-500/12 p-4 sm:p-5 flex flex-col sm:flex-row sm:items-center justify-between gap-3.5">
+                  <div className="flex items-start sm:items-center gap-3.5 min-w-0">
+                    <div className="w-12 h-12 rounded-2xl bg-amber-500/20 border border-amber-400/50 flex items-center justify-center text-2xl shrink-0">
+                      🏆
                     </div>
-                    <p className="text-xs text-zinc-700 dark:text-zinc-300 leading-relaxed">
-                      Art arda 3 veya 5 benzersiz oyun seç, normalize puanlarla yarış ve finalde <b>+2 🏆</b> şampiyonluk kupasını kap!
-                    </p>
+                    <div className="space-y-0.5 min-w-0">
+                      <div className="flex flex-wrap items-center gap-2">
+                        <h3 className="text-base sm:text-lg font-black text-zinc-900 dark:text-white">
+                          Parti Maratonu
+                        </h3>
+                        <span className="text-[10px] font-extrabold uppercase tracking-wider px-2 py-0.5 rounded-full bg-amber-500 text-zinc-950">
+                          {appConfig.room.marathonPresets.join(' veya ')} Oyun
+                        </span>
+                      </div>
+                      <p className="text-xs text-zinc-700 dark:text-zinc-300 leading-relaxed">
+                        Art arda {appConfig.room.marathonPresets.join(' veya ')} benzersiz oyun seç, normalize puanlarla yarış ve finalde <b>+2 🏆</b> şampiyonluk kupasını kap!
+                      </p>
+                    </div>
                   </div>
-                </div>
 
-                {isHost ? (
-                  <button
-                    type="button"
-                    disabled={players.length < 2}
-                    onClick={() => {
-                      sound.swoosh();
-                      void openMarathonSetup(3);
-                    }}
-                    className="self-end sm:self-center shrink-0 px-5 py-2.5 rounded-full bg-amber-500 hover:bg-amber-400 disabled:opacity-45 disabled:cursor-not-allowed text-zinc-950 font-display font-extrabold text-xs shadow-[0_4px_0_#9a3412] disabled:shadow-none bento-press transition cursor-pointer"
-                  >
-                    {players.length < 2 ? 'En az 2 kişi gerekli' : 'Maraton Kur →'}
-                  </button>
-                ) : (
-                  <span className="self-start sm:self-center shrink-0 text-[11px] font-bold px-3 py-1 rounded-full bg-white/75 dark:bg-zinc-900/75 border border-amber-400/40 text-amber-900 dark:text-amber-200">
-                    Turnuva Modu
-                  </span>
-                )}
-              </div>
+                  {isHost ? (
+                    <button
+                      type="button"
+                      disabled={players.length < 2}
+                      onClick={() => {
+                        sound.swoosh();
+                        const initialLen =
+                          appConfig.room.marathonPresets[0] === 5 ? 5 : 3;
+                        void openMarathonSetup(initialLen);
+                      }}
+                      className="self-end sm:self-center shrink-0 px-5 py-2.5 rounded-full bg-amber-500 hover:bg-amber-400 disabled:opacity-45 disabled:cursor-not-allowed text-zinc-950 font-display font-extrabold text-xs shadow-[0_4px_0_#9a3412] disabled:shadow-none bento-press transition cursor-pointer"
+                    >
+                      {players.length < 2 ? 'En az 2 kişi gerekli' : 'Maraton Kur →'}
+                    </button>
+                  ) : (
+                    <span className="self-start sm:self-center shrink-0 text-[11px] font-bold px-3 py-1 rounded-full bg-white/75 dark:bg-zinc-900/75 border border-amber-400/40 text-amber-900 dark:text-amber-200">
+                      Turnuva Modu
+                    </span>
+                  )}
+                </div>
+              )}
 
               <div className="flex flex-wrap justify-between items-center gap-2">
                 <div className="min-w-0">
@@ -2190,11 +2326,29 @@ export default function App() {
                     Modu seç, kuralları gör ve herkes hazır olunca başla
                   </p>
                 </div>
-                <div className="flex items-center gap-2 shrink-0">
+                <div className="flex flex-wrap items-center gap-2 shrink-0">
                   {!isHost && (
                     <span className="hidden sm:inline-flex text-xs font-semibold px-3 py-1.5 rounded-full bg-zinc-100 dark:bg-zinc-800 border border-zinc-200 dark:border-zinc-700 text-zinc-700 dark:text-zinc-300 animate-pulse">
                       Host'un oyun seçmesi bekleniyor...
                     </span>
+                  )}
+                  {adminAuth.isAdmin && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        sound.select();
+                        setShowDraftGames((prev) => !prev);
+                      }}
+                      aria-pressed={showDraftGames}
+                      className={`shrink-0 inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full text-xs font-extrabold border transition cursor-pointer whitespace-nowrap bento-press ${
+                        showDraftGames
+                          ? 'bg-indigo-600 text-white border-indigo-600 shadow-sm'
+                          : 'bg-white/90 dark:bg-[#222227]/90 text-indigo-700 dark:text-indigo-300 border-indigo-400/50 hover:border-indigo-500'
+                      }`}
+                    >
+                      <span>👁️</span>
+                      <span>Taslakları Göster</span>
+                    </button>
                   )}
                   <button
                     type="button"
@@ -2242,7 +2396,7 @@ export default function App() {
                   <span>Tümü</span>
                 </button>
 
-                {GAME_CATEGORIES.map((cat) => {
+                {visibleCategories.map((cat) => {
                   const active = selectedCategory === cat.id;
                   return (
                     <button
@@ -2266,10 +2420,20 @@ export default function App() {
               </div>
 
               {(() => {
+                const visibleCatSet = new Set(visibleCategories.map((c) => c.id));
+                const showcaseGames = resolvedGames.filter((g) => {
+                  if (g.status === 'hidden' && !(adminAuth.isAdmin && showDraftGames)) {
+                    return false;
+                  }
+                  if (!visibleCatSet.has(g.category) && !(adminAuth.isAdmin && showDraftGames)) {
+                    return false;
+                  }
+                  return true;
+                });
                 const categoryGames =
                   selectedCategory === 'all'
-                    ? GAME_REGISTRY
-                    : GAME_REGISTRY.filter((g) => g.category === selectedCategory);
+                    ? showcaseGames
+                    : showcaseGames.filter((g) => g.category === selectedCategory);
                 const filteredGames = groupFitOnly
                   ? categoryGames.filter(
                       (g) =>
@@ -2348,8 +2512,11 @@ export default function App() {
                   <div className="grid grid-cols-2 gap-2.5 sm:gap-4">
                     {filteredGames.map((game, index) => {
                       const meta = getGameMeta(game, index);
-                      const isNewGame = newestGameIds.has(game.id);
+                      const isMaintenance = game.status === 'maintenance';
+                      const isHiddenPreview = game.status === 'hidden';
+                      const isNewGame = !isMaintenance && !isHiddenPreview && newestGameIds.has(game.id);
                       const canStart =
+                        !isMaintenance &&
                         players.length >= game.minPlayers &&
                         players.length <= game.maxPlayers;
                       const displayTitle = getDisplayGameTitle(game.name);
@@ -2359,10 +2526,14 @@ export default function App() {
                           key={game.id}
                           style={{ animationDelay: `${index * 35}ms` }}
                           className={`group relative overflow-hidden rounded-2xl sm:rounded-3xl bg-white/85 dark:bg-[#222227]/85 border ${
-                            isNewGame
+                            isMaintenance
+                              ? 'border-amber-400/65 dark:border-amber-500/45 opacity-85'
+                              : isHiddenPreview
+                              ? 'border-dashed border-indigo-400/75 dark:border-indigo-500/60 opacity-85'
+                              : isNewGame
                               ? 'border-amber-400/75 dark:border-amber-400/55 ring-1 ring-amber-400/35 dark:ring-amber-400/25'
                               : 'border-zinc-200/90 dark:border-zinc-700/75'
-                          } ${meta.glow} flex flex-col justify-between transition duration-200 animate-fade-in-up min-w-0`}
+                          } ${isMaintenance ? '' : meta.glow} flex flex-col justify-between transition duration-200 animate-fade-in-up min-w-0`}
                         >
                           {/* Üst parlak tema şeridi */}
                           <div className={`h-1.5 w-full bg-gradient-to-r ${meta.accentBar}`} />
@@ -2382,6 +2553,16 @@ export default function App() {
                                   {meta.icon}
                                 </span>
                                 <div className="flex flex-wrap items-center justify-end gap-1 text-[10px] sm:text-[11px] font-bold text-zinc-500 dark:text-zinc-400 min-w-0">
+                                  {isMaintenance && (
+                                    <span className="inline-flex items-center gap-0.5 px-2 py-0.5 rounded-full text-[9px] sm:text-[10px] font-black tracking-wide uppercase bg-amber-400 text-zinc-950 border border-amber-500/70 shadow-sm whitespace-nowrap">
+                                      🛠️ Bakımda
+                                    </span>
+                                  )}
+                                  {isHiddenPreview && (
+                                    <span className="inline-flex items-center gap-0.5 px-2 py-0.5 rounded-full text-[9px] sm:text-[10px] font-black tracking-wide uppercase bg-indigo-600 text-white shadow-sm whitespace-nowrap">
+                                      🙈 Gizli
+                                    </span>
+                                  )}
                                   {isNewGame && (
                                     <span className="inline-flex items-center gap-0.5 px-2 py-0.5 rounded-full text-[9px] sm:text-[10px] font-black tracking-wide uppercase bg-gradient-to-r from-amber-300 via-amber-400 to-orange-400 text-zinc-950 border border-amber-500/70 dark:border-amber-300/60 shadow-sm whitespace-nowrap">
                                       ✨ YENİ
@@ -2401,21 +2582,30 @@ export default function App() {
                               <h3 className="text-sm sm:text-xl font-black text-zinc-900 dark:text-white tracking-tight leading-snug truncate">
                                 {displayTitle}
                               </h3>
-                              <p className="text-[11px] sm:text-xs text-zinc-600 dark:text-zinc-300/90 leading-snug sm:leading-relaxed line-clamp-1 sm:line-clamp-2">
-                                {game.description}
+                              <p
+                                className={`text-[11px] sm:text-xs leading-snug sm:leading-relaxed line-clamp-2 ${
+                                  isMaintenance
+                                    ? 'font-bold text-amber-800 dark:text-amber-300'
+                                    : 'text-zinc-600 dark:text-zinc-300/90 line-clamp-1 sm:line-clamp-2'
+                                }`}
+                              >
+                                {isMaintenance ? game.maintenanceMessage : game.description}
                               </p>
                             </div>
 
                             {isHost && (
                               <button
                                 onClick={() => {
+                                  if (!canStart) return;
                                   sound.swoosh();
                                   startGame(game.id);
                                 }}
                                 disabled={!canStart}
                                 className={`w-full py-2 sm:py-2.5 px-2.5 sm:px-4 rounded-full font-display font-extrabold text-[11px] sm:text-xs tracking-wide transition bento-press cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed disabled:shadow-none ${meta.btn}`}
                               >
-                                {!canStart ? (
+                                {isMaintenance ? (
+                                  <span>🛠️ Bakımda</span>
+                                ) : !canStart ? (
                                   <>
                                     <span className="sm:hidden">Min {game.minPlayers} kişi</span>
                                     <span className="hidden sm:inline">
@@ -2437,53 +2627,57 @@ export default function App() {
                   </div>
                 );
               })()}
-              {/* OYUN ÖNERİSİ & AI TASARIM ATÖLYESİ KARTI */}
-              <div className="pt-2">
-                <button
-                  type="button"
-                  onClick={() => {
-                    sound.select();
-                    setIdeaModalOpen(true);
-                  }}
-                  className="group w-full text-left p-4 sm:p-5 rounded-3xl border-2 border-dashed border-indigo-400/55 dark:border-indigo-500/40 bg-gradient-to-r from-indigo-500/8 via-violet-500/8 to-amber-500/8 hover:from-indigo-500/15 hover:to-amber-500/15 hover:border-indigo-500 transition flex flex-col sm:flex-row items-start sm:items-center justify-between gap-3 bento-press cursor-pointer"
-                >
-                  <div className="flex items-start sm:items-center gap-3.5">
-                    <div className="w-11 h-11 rounded-2xl bg-indigo-500/15 border border-indigo-400/35 flex items-center justify-center text-2xl shrink-0 group-hover:scale-110 transition-transform">
-                      💡
-                    </div>
-                    <div className="space-y-0.5">
-                      <div className="flex items-center gap-2">
-                        <h3 className="text-base sm:text-lg font-black text-zinc-900 dark:text-white">
-                          Aradığın bir oyun mu var?
-                        </h3>
-                        <span className="text-[10px] font-extrabold uppercase tracking-wider px-2 py-0.5 rounded-full bg-indigo-500/15 text-indigo-700 dark:text-indigo-300">
-                          Oyun Fikri
-                        </span>
+              {/* OYUN ÖNERİSİ & TASARIM ATÖLYESİ KARTI */}
+              {appConfig.features.gameIdeasEnabled && (
+                <div className="pt-2">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      sound.select();
+                      setIdeaModalOpen(true);
+                    }}
+                    className="group w-full text-left p-4 sm:p-5 rounded-3xl border-2 border-dashed border-indigo-400/55 dark:border-indigo-500/40 bg-gradient-to-r from-indigo-500/8 via-violet-500/8 to-amber-500/8 hover:from-indigo-500/15 hover:to-amber-500/15 hover:border-indigo-500 transition flex flex-col sm:flex-row items-start sm:items-center justify-between gap-3 bento-press cursor-pointer"
+                  >
+                    <div className="flex items-start sm:items-center gap-3.5">
+                      <div className="w-11 h-11 rounded-2xl bg-indigo-500/15 border border-indigo-400/35 flex items-center justify-center text-2xl shrink-0 group-hover:scale-110 transition-transform">
+                        💡
                       </div>
-                      <p className="text-xs text-zinc-600 dark:text-zinc-300">
-                        Aklındaki oyunu anlat, birkaç soruyla birlikte şekillendirip doğrudan bize gönder!
-                      </p>
+                      <div className="space-y-0.5">
+                        <div className="flex items-center gap-2">
+                          <h3 className="text-base sm:text-lg font-black text-zinc-900 dark:text-white">
+                            Aradığın bir oyun mu var?
+                          </h3>
+                          <span className="text-[10px] font-extrabold uppercase tracking-wider px-2 py-0.5 rounded-full bg-indigo-500/15 text-indigo-700 dark:text-indigo-300">
+                            Oyun Fikri
+                          </span>
+                        </div>
+                        <p className="text-xs text-zinc-600 dark:text-zinc-300">
+                          Aklındaki oyunu anlat, birkaç soruyla birlikte şekillendirip doğrudan bize gönder!
+                        </p>
+                      </div>
                     </div>
-                  </div>
 
-                  <span className="self-end sm:self-center shrink-0 px-4 py-2 rounded-full bg-indigo-600 group-hover:bg-indigo-500 text-white font-display font-extrabold text-xs shadow-[0_3px_0_#312e81] transition">
-                    Fikrini Anlat →
-                  </span>
-                </button>
-              </div>
+                    <span className="self-end sm:self-center shrink-0 px-4 py-2 rounded-full bg-indigo-600 group-hover:bg-indigo-500 text-white font-display font-extrabold text-xs shadow-[0_3px_0_#312e81] transition">
+                      Fikrini Anlat →
+                    </span>
+                  </button>
+                </div>
+              )}
             </section>
             )}
           </main>
         )}
       </div>
 
-      <ReactionDock onReact={handleSendReaction} cooldown={reactionCooldown} />
+      {appConfig.features.reactionsEnabled && (
+        <ReactionDock onReact={handleSendReaction} cooldown={reactionCooldown} />
+      )}
       <PoweredByBadge
         version={currentVersion}
         updateAvailable={updateAvailable}
         onOpenWhatsNew={openWhatsNew}
       />
-      {ideaModalOpen && (
+      {ideaModalOpen && appConfig.features.gameIdeasEnabled && (
         <GameIdeaModal
           onClose={() => setIdeaModalOpen(false)}
           senderName={

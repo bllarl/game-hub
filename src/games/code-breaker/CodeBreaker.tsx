@@ -1,6 +1,8 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { AnimatedScoreBadge, GamePodium } from '../../core/components/GameUI';
 import { getMuted, setMuted, sound } from '../../core/sound';
+import { getBoolParam, getNumParam } from '../../core/configSchema';
+import { useAppConfig, useGameParams } from '../../core/useAppConfig';
 import type { GameComponentProps } from '../../core/types';
 import { usePrivateSecret } from '../../core/usePrivateSecret';
 
@@ -226,15 +228,29 @@ function isBetterHit(
   return misplacedA > misplacedB;
 }
 
+interface CrackScoreConfig {
+  crackBasePoints: number;
+  remainingAttemptBonus: number;
+  speedBonusMax: number;
+}
+
 function computeCrackBreakdown(
   maxAttempts: number,
   attemptsCount: number,
-  elapsedSec: number
+  elapsedSec: number,
+  cfg: CrackScoreConfig = {
+    crackBasePoints: 100,
+    remainingAttemptBonus: 15,
+    speedBonusMax: 25,
+  }
 ): ScoreBreakdown {
-  const base = 100;
+  const base = cfg.crackBasePoints;
   const remainingAttempts = Math.max(0, maxAttempts - attemptsCount);
-  const remainingBonus = remainingAttempts * 15;
-  const speedBonus = Math.max(1, Math.min(25, Math.round(25 - elapsedSec / 5)));
+  const remainingBonus = remainingAttempts * cfg.remainingAttemptBonus;
+  const speedBonus =
+    cfg.speedBonusMax <= 0
+      ? 0
+      : Math.max(1, Math.min(cfg.speedBonusMax, Math.round(cfg.speedBonusMax - elapsedSec / 5)));
   return {
     base,
     remainingBonus,
@@ -322,6 +338,19 @@ export function CodeBreaker({
   writePlayerSecret,
   clearPlayerSecrets,
 }: GameComponentProps) {
+  const { buildGameSnapshot } = useAppConfig();
+  const gameParams = useGameParams('code-breaker', room.gameState);
+  const defaultCodeLength: 4 | 5 =
+    getNumParam(gameParams, 'defaultCodeLength', 4) === 5 ? 5 : 4;
+  const defaultMaxAttempts: 8 | 10 =
+    getNumParam(gameParams, 'defaultMaxAttempts', 8) === 10 ? 10 : 8;
+  const defaultAllowRepeats = getBoolParam(gameParams, 'defaultAllowRepeats', false);
+  const crackScoreCfg: CrackScoreConfig = {
+    crackBasePoints: getNumParam(gameParams, 'crackBasePoints', 100),
+    remainingAttemptBonus: getNumParam(gameParams, 'remainingAttemptBonus', 15),
+    speedBonusMax: getNumParam(gameParams, 'speedBonusMax', 25),
+  };
+
   const [muted, setMutedState] = useState<boolean>(getMuted());
   const [draft, setDraft] = useState<number[]>([]);
   const [attempts, setAttempts] = useState<LocalAttempt[]>([]);
@@ -333,7 +362,13 @@ export function CodeBreaker({
   const rawState = room.gameState as Partial<CodeBreakerState> | undefined;
   const state: CodeBreakerState = rawState?.phase
     ? { ...DEFAULT_STATE, ...(rawState as CodeBreakerState) }
-    : { ...DEFAULT_STATE, ...(rawState || {}) };
+    : {
+        ...DEFAULT_STATE,
+        codeLength: defaultCodeLength,
+        allowRepeats: defaultAllowRepeats,
+        maxAttempts: defaultMaxAttempts,
+        ...(rawState || {}),
+      };
 
   const mode: CodeBreakerMode = state.mode === 'duel' ? 'duel' : 'race';
   const codeLength: 4 | 5 = state.codeLength === 5 ? 5 : 4;
@@ -583,7 +618,7 @@ export function CodeBreaker({
 
     summaries.forEach((s) => {
       const bd = s.cracked
-        ? computeCrackBreakdown(targetMaxAttempts, s.attemptsCount, s.elapsedSec)
+        ? computeCrackBreakdown(targetMaxAttempts, s.attemptsCount, s.elapsedSec, crackScoreCfg)
         : !anyCracked && s.attemptsCount > 0
         ? computePartialBreakdown(s.bestExact, s.bestMisplaced)
         : {
@@ -681,6 +716,7 @@ export function CodeBreaker({
           winnerUid: '',
           finishReason: '',
           briefingPassed: true,
+          configSnapshot: buildGameSnapshot('code-breaker'),
         });
       } else {
         const duelOrder = [...activePlayers]
@@ -715,6 +751,7 @@ export function CodeBreaker({
           winnerUid: '',
           finishReason: '',
           briefingPassed: true,
+          configSnapshot: buildGameSnapshot('code-breaker'),
         });
       }
     } catch (err) {
@@ -924,7 +961,8 @@ export function CodeBreaker({
           const winnerBreakdown = computeCrackBreakdown(
             maxAttempts,
             attemptsCount,
-            roundElapsedSec
+            roundElapsedSec,
+            crackScoreCfg
           );
           const finalScores: Record<string, number> = {};
           const breakdowns: Record<string, ScoreBreakdown> = {};
@@ -973,12 +1011,14 @@ export function CodeBreaker({
           const firstTurnScore = computeCrackBreakdown(
             maxAttempts,
             firstTurn.attemptsCount,
-            firstTurn.elapsedSec
+            firstTurn.elapsedSec,
+            crackScoreCfg
           ).total;
           const maxFutureTurn2Score = computeCrackBreakdown(
             maxAttempts,
             attemptsCount + 1,
-            roundElapsedSec
+            roundElapsedSec,
+            crackScoreCfg
           ).total;
           if (maxFutureTurn2Score < firstTurnScore) {
             mathematicallyLostTurn2 = true;
@@ -1290,7 +1330,12 @@ export function CodeBreaker({
           const sec = latest.roundStartedAt
             ? Math.max(0, Math.round((endTs - latest.roundStartedAt) / 1000))
             : 0;
-          const bd = computeCrackBreakdown(targetMaxAttempts, prog.attemptsCount, sec);
+          const bd = computeCrackBreakdown(
+            targetMaxAttempts,
+            prog.attemptsCount,
+            sec,
+            crackScoreCfg
+          );
           finalScores[p.uid] = bd.total;
           breakdowns[p.uid] = bd;
         } else if (!anyCracked) {

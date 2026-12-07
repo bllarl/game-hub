@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
-import { onAuthStateChanged, signInAnonymously } from 'firebase/auth';
+import { onAuthStateChanged } from 'firebase/auth';
 import {
   collection,
   deleteDoc,
@@ -25,7 +25,8 @@ import {
   toServerTimestamps,
   toServerTimestampValue,
 } from './clock';
-import { auth, db } from './firebase';
+import type { GameConfigSnapshot } from './configSchema';
+import { auth, db, ensureAuth } from './firebase';
 import {
   computeMarathonLegScores,
   getMarathonChampions,
@@ -34,6 +35,7 @@ import {
 } from './marathon';
 import type {
   GameOutcome,
+  GamePlugin,
   MarathonLegResult,
   MarathonLength,
   MarathonState,
@@ -45,6 +47,13 @@ import type {
   Room,
   RoomStatus,
 } from './types';
+
+export interface UseRoomOptions {
+  maxPlayersPerRoom?: number;
+  hostTimeoutSec?: number;
+  buildGameSnapshot?: (gameId: string) => GameConfigSnapshot;
+  marathonEligibleGames?: GamePlugin[];
+}
 
 const STORAGE_ROOM_KEY = 'gamehub_active_room';
 const CODE_CHARS = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
@@ -86,7 +95,8 @@ function buildSpectatorPromotionUpdates(
   spectatorsMap: Record<string, Player> | undefined,
   now: number,
   excludePlayerUid?: string,
-  resetPresence = false
+  resetPresence = false,
+  maxRoomPlayers = MAX_ROOM_PLAYERS
 ): Record<string, unknown> {
   const specs = Object.values(spectatorsMap || {}).sort(
     (a, b) => (a.joinedAt || 0) - (b.joinedAt || 0)
@@ -94,7 +104,7 @@ function buildSpectatorPromotionUpdates(
   if (specs.length === 0) return {};
 
   const activeCount = Object.keys(playersMap || {}).filter((id) => id !== excludePlayerUid).length;
-  const availableSlots = Math.max(0, MAX_ROOM_PLAYERS - activeCount);
+  const availableSlots = Math.max(0, maxRoomPlayers - activeCount);
   if (availableSlots === 0) return {};
 
   const updates: Record<string, unknown> = {};
@@ -161,13 +171,14 @@ function normalizePlayerName(name: string): string {
 function pickNextHostCandidate(
   playersMap: Record<string, Player>,
   excludeUid: string,
-  nowMs: number
+  nowMs: number,
+  hostTimeoutMs = HOST_TIMEOUT_MS
 ): Player | null {
   const others = Object.values(playersMap || {}).filter((p) => p && p.uid !== excludeUid);
   if (others.length === 0) return null;
 
   const activeOthers = others.filter(
-    (p) => typeof p.lastSeen === 'number' && nowMs - p.lastSeen <= HOST_TIMEOUT_MS
+    (p) => typeof p.lastSeen === 'number' && nowMs - p.lastSeen <= hostTimeoutMs
   );
   const pool = activeOthers.length > 0 ? activeOthers : others;
 
@@ -230,7 +241,7 @@ function setRoomCodeInUrl(code: string | null) {
   window.history.replaceState({}, '', url.pathname + url.search);
 }
 
-export function useRoom() {
+export function useRoom(options?: UseRoomOptions) {
   const [uid, setUid] = useState<string | null>(null);
   const [roomCode, setRoomCode] = useState<string | null>(null);
   const [room, setRoom] = useState<Room | null>(null);
@@ -243,6 +254,17 @@ export function useRoom() {
   const roomRefLatest = useRef<Room | null>(null);
   const prevHostRef = useRef<{ roomCode: string; hostId: string } | null>(null);
   const migrationInFlightRef = useRef<boolean>(false);
+  const optionsRef = useRef<UseRoomOptions | undefined>(options);
+  optionsRef.current = options;
+
+  const getMaxPlayers = () =>
+    Math.min(20, Math.max(4, optionsRef.current?.maxPlayersPerRoom ?? MAX_ROOM_PLAYERS));
+  const getHostTimeoutMs = () =>
+    Math.min(60000, Math.max(8000, (optionsRef.current?.hostTimeoutSec ?? 18) * 1000));
+  const buildSnapshotState = (gameId: string): Record<string, unknown> => {
+    const snap = optionsRef.current?.buildGameSnapshot?.(gameId);
+    return snap ? { configSnapshot: snap } : {};
+  };
 
   roomRefLatest.current = room;
 
@@ -251,14 +273,14 @@ export function useRoom() {
     syncServerClock();
   }, []);
 
-  // 1. Anonim oturum açma ve UID takibi
+  // 1. Oturum takibi (aktif Google oturumu korunur, yoksa anonim oturum açılır)
   useEffect(() => {
     const unsubscribe = onAuthStateChanged(auth, (user) => {
       if (user) {
         setUid(user.uid);
       } else {
-        signInAnonymously(auth).catch((err) => {
-          console.error('Anonymous auth error:', err);
+        ensureAuth().catch((err) => {
+          console.error('Auth error:', err);
           setError('Sunucuya bağlanılamadı. Lütfen sayfayı yenile.');
         });
       }
@@ -461,22 +483,28 @@ export function useRoom() {
       if (!currentRoom.players?.[uid]) return;
 
       const now = syncedNow();
+      const hostTimeoutMs = getHostTimeoutMs();
       const hostPlayer = currentRoom.players?.[currentRoom.hostId];
       const hostMissing = !hostPlayer;
       const hostTimedOut =
         Boolean(hostPlayer) &&
         typeof hostPlayer.lastSeen === 'number' &&
-        now - hostPlayer.lastSeen > HOST_TIMEOUT_MS;
+        now - hostPlayer.lastSeen > hostTimeoutMs;
 
       if (!hostMissing && !hostTimedOut) return;
 
-      const nextHost = pickNextHostCandidate(currentRoom.players, currentRoom.hostId, now);
+      const nextHost = pickNextHostCandidate(
+        currentRoom.players,
+        currentRoom.hostId,
+        now,
+        hostTimeoutMs
+      );
       if (!nextHost) return;
 
       // Öncelik 1. adayda; eğer 1. aday da 4sn içinde devralmazsa 2. aday devreye girer
-      const staleDuration = hostPlayer?.lastSeen ? now - hostPlayer.lastSeen : HOST_TIMEOUT_MS + 5000;
+      const staleDuration = hostPlayer?.lastSeen ? now - hostPlayer.lastSeen : hostTimeoutMs + 5000;
       const isPrimaryCandidate = nextHost.uid === uid;
-      if (!isPrimaryCandidate && staleDuration < HOST_TIMEOUT_MS + 4000) return;
+      if (!isPrimaryCandidate && staleDuration < hostTimeoutMs + 4000) return;
 
       migrationInFlightRef.current = true;
       try {
@@ -495,11 +523,16 @@ export function useRoom() {
           const stillTimedOut =
             Boolean(latestHost) &&
             typeof latestHost.lastSeen === 'number' &&
-            txNow - latestHost.lastSeen > HOST_TIMEOUT_MS;
+            txNow - latestHost.lastSeen > hostTimeoutMs;
 
           if (!stillMissing && !stillTimedOut) return;
 
-          const chosenHost = pickNextHostCandidate(latest.players, latest.hostId, txNow);
+          const chosenHost = pickNextHostCandidate(
+            latest.players,
+            latest.hostId,
+            txNow,
+            hostTimeoutMs
+          );
           const targetHostId = chosenHost ? chosenHost.uid : uid;
 
           tx.update(roomDocRef, {
@@ -632,10 +665,12 @@ export function useRoom() {
         }
 
         const now = syncedNow();
+        const maxPlayers = getMaxPlayers();
+        const hostTimeoutMs = getHostTimeoutMs();
         const existingPlayer = data.players?.[uid];
         const existingSpectator = data.spectators?.[uid];
         const activePlayerCount = Object.keys(data.players || {}).length;
-        const isRoomFull = activePlayerCount >= MAX_ROOM_PLAYERS && !existingPlayer;
+        const isRoomFull = activePlayerCount >= maxPlayers && !existingPlayer;
         const joinAsSpectator = (data.status === 'PLAYING' || isRoomFull) && !existingPlayer;
         const targetBucket = joinAsSpectator ? 'spectators' : 'players';
         const playerObj: Player = {
@@ -667,7 +702,7 @@ export function useRoom() {
           !joinAsSpectator &&
           (!currentHost ||
             (typeof currentHost.lastSeen === 'number' &&
-              now - currentHost.lastSeen > HOST_TIMEOUT_MS))
+              now - currentHost.lastSeen > hostTimeoutMs))
         ) {
           updates.hostId = uid;
         }
@@ -754,7 +789,14 @@ export function useRoom() {
           if (room.status === 'LOBBY' && remainingSpectatorIds.length > 0) {
             Object.assign(
               updates,
-              buildSpectatorPromotionUpdates(room.players, room.spectators, now, uid)
+              buildSpectatorPromotionUpdates(
+                room.players,
+                room.spectators,
+                now,
+                uid,
+                false,
+                getMaxPlayers()
+              )
             );
           }
         } else if (remainingSpectatorIds.length > 0) {
@@ -772,7 +814,14 @@ export function useRoom() {
       } else if (room.status === 'LOBBY' && remainingSpectatorIds.length > 0) {
         Object.assign(
           updates,
-          buildSpectatorPromotionUpdates(room.players, room.spectators, syncedNow(), uid)
+          buildSpectatorPromotionUpdates(
+            room.players,
+            room.spectators,
+            syncedNow(),
+            uid,
+            false,
+            getMaxPlayers()
+          )
         );
       }
 
@@ -803,7 +852,14 @@ export function useRoom() {
       if (room.status === 'LOBBY') {
         Object.assign(
           updates,
-          buildSpectatorPromotionUpdates(room.players, room.spectators, syncedNow(), targetUid)
+          buildSpectatorPromotionUpdates(
+            room.players,
+            room.spectators,
+            syncedNow(),
+            targetUid,
+            false,
+            getMaxPlayers()
+          )
         );
       }
     }
@@ -889,7 +945,7 @@ export function useRoom() {
       if (waitingSpecs.length === 0) return;
 
       const activeCount = Object.keys(latest.players || {}).length;
-      const availableSlots = Math.max(0, MAX_ROOM_PLAYERS - activeCount);
+      const availableSlots = Math.max(0, getMaxPlayers() - activeCount);
       if (availableSlots === 0) return;
 
       const now = syncedNow();
@@ -1019,18 +1075,25 @@ export function useRoom() {
     });
   }
 
-  // 10. Oyun seç ve bilgilendirme/hazır ekranına geç
+  // 10. Oyun seç ve bilgilendirme/hazır ekranına geç (aktif maç parametrelerini configSnapshot olarak dondur)
   async function startGame(gameId: string) {
     if (!room) return;
     const roomDocRef = doc(db, 'rooms', room.roomCode);
     const updates: Record<string, unknown> = {
       gameId,
       status: 'PLAYING',
-      gameState: {},
+      gameState: buildSnapshotState(gameId),
       expiresAt: nextRoomExpiryDate(),
       ...buildRoomHygieneCleanup(room),
       ...buildPresenceResetUpdates(room.players),
-      ...buildSpectatorPromotionUpdates(room.players, room.spectators, syncedNow(), undefined, true),
+      ...buildSpectatorPromotionUpdates(
+        room.players,
+        room.spectators,
+        syncedNow(),
+        undefined,
+        true,
+        getMaxPlayers()
+      ),
     };
 
     await updateDoc(roomDocRef, updates);
@@ -1039,12 +1102,17 @@ export function useRoom() {
     }
   }
 
-  // 11. Tüm gameState nesnesini güncelle
+  // 11. Tüm gameState nesnesini güncelle (mevcut configSnapshot otomatik korunur)
   async function updateGameState(newState: Record<string, unknown>) {
     if (!room) return;
     const roomDocRef = doc(db, 'rooms', room.roomCode);
+    const existingSnapshot = roomRefLatest.current?.gameState?.configSnapshot;
+    const mergedState =
+      newState.configSnapshot === undefined && existingSnapshot !== undefined
+        ? { ...newState, configSnapshot: existingSnapshot }
+        : newState;
     await updateDoc(roomDocRef, {
-      gameState: toServerTimestamps(newState),
+      gameState: toServerTimestamps(stripUndefinedDeep(mergedState)),
     });
   }
 
@@ -1072,7 +1140,14 @@ export function useRoom() {
       Object.assign(payload, buildRoomHygieneCleanup(room));
       Object.assign(
         payload,
-        buildSpectatorPromotionUpdates(room.players, room.spectators, syncedNow())
+        buildSpectatorPromotionUpdates(
+          room.players,
+          room.spectators,
+          syncedNow(),
+          undefined,
+          false,
+          getMaxPlayers()
+        )
       );
     }
 
@@ -1087,10 +1162,14 @@ export function useRoom() {
     if (!room || !uid || room.hostId !== uid) return;
     const roomDocRef = doc(db, 'rooms', room.roomCode);
     const totalPlayerCount = Math.min(
-      MAX_ROOM_PLAYERS,
+      getMaxPlayers(),
       Object.keys(room.players || {}).length + Object.keys(room.spectators || {}).length
     );
-    const queue = pickRandomMarathonQueue(length, totalPlayerCount);
+    const queue = pickRandomMarathonQueue(
+      length,
+      totalPlayerCount,
+      optionsRef.current?.marathonEligibleGames
+    );
 
     const draft: MarathonState = {
       id: `mar-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
@@ -1111,7 +1190,14 @@ export function useRoom() {
       gameState: {},
       marathon: draft,
       expiresAt: nextRoomExpiryDate(),
-      ...buildSpectatorPromotionUpdates(room.players, room.spectators, syncedNow()),
+      ...buildSpectatorPromotionUpdates(
+        room.players,
+        room.spectators,
+        syncedNow(),
+        undefined,
+        false,
+        getMaxPlayers()
+      ),
     };
 
     await updateDoc(roomDocRef, payload);
@@ -1165,11 +1251,18 @@ export function useRoom() {
     const updates: Record<string, unknown> = {
       status: 'PLAYING',
       gameId: uniqueQueue[0],
-      gameState: {},
+      gameState: buildSnapshotState(uniqueQueue[0]),
       marathon: nextMarathon,
       expiresAt: nextRoomExpiryDate(),
       ...buildPresenceResetUpdates(room.players),
-      ...buildSpectatorPromotionUpdates(room.players, room.spectators, syncedNow(), undefined, true),
+      ...buildSpectatorPromotionUpdates(
+        room.players,
+        room.spectators,
+        syncedNow(),
+        undefined,
+        true,
+        getMaxPlayers()
+      ),
     };
 
     await updateDoc(roomDocRef, updates);
@@ -1232,7 +1325,14 @@ export function useRoom() {
       // Bekleyen seyircileri yer varsa (maks. 12) bir sonraki oyun / podyum için aktif oyunculara terfi ettir
       Object.assign(
         updates,
-        buildSpectatorPromotionUpdates(latest.players, latest.spectators, syncedNow())
+        buildSpectatorPromotionUpdates(
+          latest.players,
+          latest.spectators,
+          syncedNow(),
+          undefined,
+          false,
+          getMaxPlayers()
+        )
       );
 
       if (isFinalLeg) {
@@ -1301,7 +1401,14 @@ export function useRoom() {
 
       Object.assign(
         updates,
-        buildSpectatorPromotionUpdates(latest.players, latest.spectators, syncedNow())
+        buildSpectatorPromotionUpdates(
+          latest.players,
+          latest.spectators,
+          syncedNow(),
+          undefined,
+          false,
+          getMaxPlayers()
+        )
       );
 
       if (nextIndex >= (m.queue || []).length) {
@@ -1327,9 +1434,10 @@ export function useRoom() {
           });
         }
       } else {
+        const nextGameId = m.queue[nextIndex];
         updates.status = 'PLAYING';
-        updates.gameId = m.queue[nextIndex];
-        updates.gameState = {};
+        updates.gameId = nextGameId;
+        updates.gameState = buildSnapshotState(nextGameId);
         updates['marathon.currentIndex'] = nextIndex;
       }
 
@@ -1387,7 +1495,14 @@ export function useRoom() {
 
       Object.assign(
         updates,
-        buildSpectatorPromotionUpdates(latest.players, latest.spectators, syncedNow())
+        buildSpectatorPromotionUpdates(
+          latest.players,
+          latest.spectators,
+          syncedNow(),
+          undefined,
+          false,
+          getMaxPlayers()
+        )
       );
 
       if (!hasAnyNext) {
@@ -1422,9 +1537,10 @@ export function useRoom() {
       } else if (latest.status === 'SCORING') {
         updates['marathon.queue'] = nextQueue;
       } else {
+        const nextGameId = nextQueue[m.currentIndex];
         updates.status = 'PLAYING';
-        updates.gameId = nextQueue[m.currentIndex];
-        updates.gameState = {};
+        updates.gameId = nextGameId;
+        updates.gameState = buildSnapshotState(nextGameId);
         updates['marathon.queue'] = nextQueue;
       }
 
@@ -1455,7 +1571,14 @@ export function useRoom() {
 
       Object.assign(
         updates,
-        buildSpectatorPromotionUpdates(latest.players, latest.spectators, syncedNow())
+        buildSpectatorPromotionUpdates(
+          latest.players,
+          latest.spectators,
+          syncedNow(),
+          undefined,
+          false,
+          getMaxPlayers()
+        )
       );
 
       if (existingResults.length > 0) {

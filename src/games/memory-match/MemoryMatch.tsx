@@ -1,6 +1,8 @@
 import { useEffect, useRef, useState } from 'react';
 import { AnimatedScoreBadge, GamePodium } from '../../core/components/GameUI';
 import { getMuted, setMuted, sound } from '../../core/sound';
+import { getNumParam, getStrParam } from '../../core/configSchema';
+import { useAppConfig, useGameParams } from '../../core/useAppConfig';
 import type { GameComponentProps } from '../../core/types';
 
 type ThemeId = 'distinct' | 'animals' | 'food' | 'space';
@@ -143,19 +145,30 @@ export function MemoryMatch({
   patchGameState,
   updateRoomStatus,
 }: GameComponentProps) {
+  const { buildGameSnapshot } = useAppConfig();
+  const gameParams = useGameParams('memory-match', room.gameState);
+  const turnDuration = getNumParam(gameParams, 'turnDurationSec', TURN_DURATION);
+  const mismatchDelayMs = getNumParam(gameParams, 'mismatchDelayMs', MISMATCH_DELAY_MS);
+  const defaultGridSize = getStrParam(gameParams, 'defaultGridSize', '4x4');
+  const matchPoints = getNumParam(gameParams, 'matchPoints', 100);
+  const streakBonus = getNumParam(gameParams, 'streakBonus', 50);
+
+  const [defRows, defCols] =
+    defaultGridSize === '4x5' ? [4, 5] : defaultGridSize === '6x6' ? [6, 6] : [4, 4];
+
   const [localCustomRows, setLocalCustomRows] = useState<string>('4');
   const [localCustomCols, setLocalCustomCols] = useState<string>('6');
   const [muted, setMutedState] = useState<boolean>(getMuted());
-  const [timeLeft, setTimeLeft] = useState<number>(TURN_DURATION);
+  const [timeLeft, setTimeLeft] = useState<number>(turnDuration);
 
   const rawState = room.gameState as Partial<MemoryState> | undefined;
   const state: MemoryState = rawState?.phase
     ? { ...DEFAULT_STATE, ...(rawState as MemoryState) }
-    : { ...DEFAULT_STATE, ...(rawState || {}) };
+    : { ...DEFAULT_STATE, rows: defRows, cols: defCols, ...(rawState || {}) };
 
   const gridMode: 'preset' | 'custom' = state.setupGridMode || 'preset';
-  const selectedRows: number = state.rows || 4;
-  const selectedCols: number = state.cols || 4;
+  const selectedRows: number = state.rows || defRows;
+  const selectedCols: number = state.cols || defCols;
   const selectedTheme: ThemeId = state.themeId || 'distinct';
   const displayCustomRows = isHost ? localCustomRows : state.setupCustomRows || '4';
   const displayCustomCols = isHost ? localCustomCols : state.setupCustomCols || '6';
@@ -173,7 +186,7 @@ export function MemoryMatch({
   const prevPhaseRef = useRef<string>(state.phase);
   const prevMatchedRef = useRef<number>(matchedCount);
   const prevLockedRef = useRef<boolean>(state.isLocked);
-  const lastTickSecRef = useRef<number>(TURN_DURATION);
+  const lastTickSecRef = useRef<number>(turnDuration);
   const autoTimeoutKeyRef = useRef<string>('');
   const stateRef = useRef<MemoryState>(state);
   stateRef.current = state;
@@ -258,10 +271,10 @@ export function MemoryMatch({
         turnCount: latest.turnCount + 1,
         turnStartedAt: Date.now(),
       });
-    }, MISMATCH_DELAY_MS);
+    }, mismatchDelayMs);
 
     return () => clearTimeout(timer);
-  }, [isHost, state.phase, state.isLocked, state.turnCount]);
+  }, [isHost, state.phase, state.isLocked, state.turnCount, mismatchDelayMs]);
 
   // --- HOST: ODADAN ÇIKAN OYUNCUYU SIRADAN OTOMATİK DÜŞ (SIRASI OLMAYAN ÇIKSA BİLE) ---
   useEffect(() => {
@@ -313,17 +326,17 @@ export function MemoryMatch({
   // --- HAMLE SÜRESİ SAYACI ---
   useEffect(() => {
     if (state.phase !== 'playing' || !state.turnStartedAt || state.isLocked) {
-      if (state.phase !== 'playing') setTimeLeft(TURN_DURATION);
+      if (state.phase !== 'playing') setTimeLeft(turnDuration);
       return;
     }
 
-    lastTickSecRef.current = TURN_DURATION;
+    lastTickSecRef.current = turnDuration;
     const turnKey = `${state.tieBreakerRound}-${state.turnCount}-${state.turnStartedAt}`;
 
     const tick = () => {
       const elapsedMs = Date.now() - state.turnStartedAt;
       const elapsed = Math.floor(elapsedMs / 1000);
-      const remaining = Math.min(TURN_DURATION, Math.max(0, TURN_DURATION - elapsed));
+      const remaining = Math.min(turnDuration, Math.max(0, turnDuration - elapsed));
       setTimeLeft(remaining);
 
       if (remaining !== lastTickSecRef.current) {
@@ -335,7 +348,7 @@ export function MemoryMatch({
 
       // 650ms tolerans: son milisaniyedeki misafir kart eşleştirmesiyle çakışmayı önler
       if (
-        elapsedMs >= TURN_DURATION * 1000 + 650 &&
+        elapsedMs >= turnDuration * 1000 + 650 &&
         isHost &&
         autoTimeoutKeyRef.current !== turnKey
       ) {
@@ -444,6 +457,7 @@ export function MemoryMatch({
       lastEventTone: 'neutral',
       tiedPlayerIds: [],
       tieBreakerRound: 0,
+      configSnapshot: buildGameSnapshot('memory-match'),
     });
   }
 
@@ -513,7 +527,7 @@ export function MemoryMatch({
 
       if (firstCard.icon === card.icon) {
         const nextStreak = (state.streak || 0) + 1;
-        const gained = 100 + (nextStreak - 1) * 50;
+        const gained = matchPoints + (nextStreak - 1) * streakBonus;
 
         const nextCards = state.cards.map((c, idx) =>
           idx === firstIndex || idx === cardIndex ? { ...c, matchedBy: uid } : c
@@ -840,7 +854,7 @@ export function MemoryMatch({
 
   // --- EKRAN 2: AKTİF OYUN MASASI ---
   if (state.phase === 'playing') {
-    const progressPct = (timeLeft / TURN_DURATION) * 100;
+    const progressPct = (timeLeft / Math.max(1, turnDuration)) * 100;
     const iconSizeClass =
       state.cols <= 4
         ? 'text-3xl sm:text-4xl'

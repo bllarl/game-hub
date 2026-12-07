@@ -1,6 +1,8 @@
 import { useEffect, useRef, useState } from 'react';
 import { AnimatedScoreBadge, GamePodium } from '../../core/components/GameUI';
 import { getMuted, setMuted, sound } from '../../core/sound';
+import { getNumParam } from '../../core/configSchema';
+import { useAppConfig, useGameParams } from '../../core/useAppConfig';
 import type { GameComponentProps } from '../../core/types';
 
 type BoxType = 'jackpot' | 'gold' | 'coin' | 'bomb' | 'empty';
@@ -54,19 +56,23 @@ const DEFAULT_STATE: BoxDuelState = {
   tiedPlayerIds: [],
 };
 
-const BOX_POOL: PlayerBox[] = [
-  { type: 'jackpot', icon: '💎', label: '+200 Elmas', points: 200 },
-  { type: 'gold', icon: '🪙', label: '+100 Altın', points: 100 },
-  { type: 'coin', icon: '✨', label: '+50 Gümüş', points: 50 },
-  { type: 'bomb', icon: '💣', label: '-100 Bomba', points: -100 },
-  { type: 'empty', icon: '💨', label: '0 Boş Kutu', points: 0 },
-];
+function buildBoxPool(bombPenalty = 100): PlayerBox[] {
+  const safePenalty = Math.abs(bombPenalty);
+  return [
+    { type: 'jackpot', icon: '💎', label: '+200 Elmas', points: 200 },
+    { type: 'gold', icon: '🪙', label: '+100 Altın', points: 100 },
+    { type: 'coin', icon: '✨', label: '+50 Gümüş', points: 50 },
+    { type: 'bomb', icon: '💣', label: `-${safePenalty} Bomba`, points: -safePenalty },
+    { type: 'empty', icon: '💨', label: '0 Boş Kutu', points: 0 },
+  ];
+}
 
-function dealBoxes(playerUids: string[]): Record<string, PlayerBox> {
+function dealBoxes(playerUids: string[], bombPenalty = 100): Record<string, PlayerBox> {
+  const pool = buildBoxPool(bombPenalty);
   const deck: PlayerBox[] = [];
-  deck.push(BOX_POOL[0], BOX_POOL[3]);
+  deck.push(pool[0], pool[3]);
   while (deck.length < playerUids.length) {
-    deck.push(BOX_POOL[Math.floor(Math.random() * BOX_POOL.length)]);
+    deck.push(pool[Math.floor(Math.random() * pool.length)]);
   }
   for (let i = deck.length - 1; i > 0; i--) {
     const j = Math.floor(Math.random() * (i + 1));
@@ -87,16 +93,25 @@ export function BoxDuel({
   patchGameState,
   updateRoomStatus,
 }: GameComponentProps) {
+  const { buildGameSnapshot } = useAppConfig();
+  const gameParams = useGameParams('box-duel', room.gameState);
+  const actionDuration = getNumParam(gameParams, 'actionDurationSec', ACTION_DURATION);
+  const defaultRounds = getNumParam(gameParams, 'defaultRounds', 5);
+  const initialShieldsCount = getNumParam(gameParams, 'initialShields', INITIAL_SHIELDS);
+  const peaceBonus = getNumParam(gameParams, 'peaceBonus', 50);
+  const bombPenalty = getNumParam(gameParams, 'bombPenalty', 100);
+  const tieExtraShields = getNumParam(gameParams, 'tieExtraShields', 1);
+
   const [swapMode, setSwapMode] = useState<boolean>(false);
   const [muted, setMutedState] = useState<boolean>(getMuted());
-  const [timeLeft, setTimeLeft] = useState<number>(ACTION_DURATION);
+  const [timeLeft, setTimeLeft] = useState<number>(actionDuration);
 
   const rawState = room.gameState as Partial<BoxDuelState> | undefined;
   const state: BoxDuelState = rawState?.phase
     ? { ...DEFAULT_STATE, ...(rawState as BoxDuelState) }
-    : { ...DEFAULT_STATE, ...(rawState || {}) };
+    : { ...DEFAULT_STATE, totalRounds: defaultRounds, ...(rawState || {}) };
 
-  const selectedRounds = state.totalRounds || 5;
+  const selectedRounds = state.totalRounds || defaultRounds;
 
   const players = Object.values(room.players || {});
   const isTieBreaker = (state.tiedPlayerIds?.length || 0) > 0;
@@ -107,7 +122,7 @@ export function BoxDuel({
 
   const myBox = state.boxes?.[uid];
   const myAction = state.actions?.[uid];
-  const myShields = state.shieldsLeft?.[uid] ?? INITIAL_SHIELDS;
+  const myShields = state.shieldsLeft?.[uid] ?? initialShieldsCount;
   const selectedTargetName =
     myAction?.type === 'swap' && myAction.targetUid
       ? activePlayers.find((p) => p.uid === myAction.targetUid)?.name
@@ -120,7 +135,7 @@ export function BoxDuel({
     activePlayers.length > 0 && actedCount === activePlayers.length;
 
   const prevPhaseRef = useRef<string>(state.phase);
-  const lastTickSecRef = useRef<number>(ACTION_DURATION);
+  const lastTickSecRef = useRef<number>(actionDuration);
   const autoResolveKeyRef = useRef<string>('');
   const busyRef = useRef<boolean>(false);
   const stateRef = useRef<BoxDuelState>(state);
@@ -154,16 +169,16 @@ export function BoxDuel({
   // --- ZAMANLAYICI ---
   useEffect(() => {
     if (state.phase !== 'action' || !state.phaseStartedAt) {
-      setTimeLeft(ACTION_DURATION);
+      setTimeLeft(actionDuration);
       return;
     }
 
-    lastTickSecRef.current = ACTION_DURATION;
+    lastTickSecRef.current = actionDuration;
     const roundKey = `round-${state.currentRound}-${state.phaseStartedAt}`;
 
     const tick = () => {
       const elapsed = Math.floor((Date.now() - state.phaseStartedAt) / 1000);
-      const remaining = Math.min(ACTION_DURATION, Math.max(0, ACTION_DURATION - elapsed));
+      const remaining = Math.min(actionDuration, Math.max(0, actionDuration - elapsed));
       setTimeLeft(remaining);
 
       if (remaining !== lastTickSecRef.current) {
@@ -215,7 +230,7 @@ export function BoxDuel({
     const initialShields: Record<string, number> = {};
     uids.forEach((id) => {
       initialScores[id] = 0;
-      initialShields[id] = INITIAL_SHIELDS;
+      initialShields[id] = initialShieldsCount;
     });
 
     autoResolveKeyRef.current = '';
@@ -225,12 +240,13 @@ export function BoxDuel({
       totalRounds: rounds,
       currentRound: 1,
       phaseStartedAt: Date.now(),
-      boxes: dealBoxes(uids),
+      boxes: dealBoxes(uids, bombPenalty),
       actions: {},
       shieldsLeft: initialShields,
       scores: initialScores,
       roundLogs: [],
       tiedPlayerIds: [],
+      configSnapshot: buildGameSnapshot('box-duel'),
     });
   }
 
@@ -338,9 +354,9 @@ export function BoxDuel({
 
         // +50 cesaret bonusu yalnızca bilinçli olarak 'peace' seçenlere verilir (AFK'ya değil)
         if (act?.type === 'peace' && !touchedPlayers.has(p.uid)) {
-          delta += 50;
+          delta += peaceBonus;
           logs.push({
-            text: `🤝 ${p.name} barışçıl kaldı ve kimse dokunmadığı için +50 cesaret bonusu aldı!`,
+            text: `🤝 ${p.name} barışçıl kaldı ve kimse dokunmadığı için +${peaceBonus} cesaret bonusu aldı!`,
             tone: 'good',
           });
         }
@@ -385,7 +401,7 @@ export function BoxDuel({
           const nextShields = { ...state.shieldsLeft };
           leaderIds.forEach((id) => {
             if ((nextShields[id] || 0) <= 0) {
-              nextShields[id] = 1;
+              nextShields[id] = tieExtraShields;
             }
           });
 
@@ -394,7 +410,7 @@ export function BoxDuel({
             phase: 'action',
             currentRound: state.currentRound + 1,
             phaseStartedAt: Date.now(),
-            boxes: dealBoxes(leaderIds),
+            boxes: dealBoxes(leaderIds, bombPenalty),
             actions: {},
             shieldsLeft: nextShields,
             roundLogs: [],
@@ -418,7 +434,7 @@ export function BoxDuel({
         phase: 'action',
         currentRound: state.currentRound + 1,
         phaseStartedAt: Date.now(),
-        boxes: dealBoxes(players.map((p) => p.uid)),
+        boxes: dealBoxes(players.map((p) => p.uid), bombPenalty),
         actions: {},
         roundLogs: [],
         tiedPlayerIds: [],
@@ -527,7 +543,7 @@ export function BoxDuel({
 
   // --- EKRAN 2: GİZLİ KUTU & HAMLE SEÇİMİ ---
   if (state.phase === 'action') {
-    const progressPct = (timeLeft / ACTION_DURATION) * 100;
+    const progressPct = (timeLeft / Math.max(1, actionDuration)) * 100;
     const otherPlayers = activePlayers.filter((p) => p.uid !== uid);
 
     return (
@@ -641,7 +657,7 @@ export function BoxDuel({
                   🤝 Barışçıl Kal
                 </div>
                 <p className="text-xs text-zinc-600 dark:text-zinc-400">
-                  Dokunulmazsan +50 cesaret bonusu!
+                  Dokunulmazsan +{peaceBonus} cesaret bonusu!
                 </p>
               </button>
             </div>

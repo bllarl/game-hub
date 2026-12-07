@@ -1,13 +1,42 @@
 rules_version = '2';
 
 // ===============================================================
-// Assumed Data Model / Varsayılan Veri Modeli (Game Hub v2.4.1)
+// Assumed Data Model / Varsayılan Veri Modeli (Game Hub v2.5.0)
 // ===============================================================
 //
-// Auth: Firebase Anonymous Auth (PII saklanmaz; yalnızca takma ad ve avatar).
+// Auth:
+//   - Oyuncular: Firebase Anonymous Auth (PII saklanmaz; yalnızca takma ad ve avatar).
+//   - Yöneticiler: Doğrulanmış Google Auth (`email_verified == true`).
+//     - Kök Yönetici (`isRootAdmin`): `bllarl54@gmail.com`
+//     - Yetkili Yöneticiler (`isAdmin`): Kök yönetici veya `config/admins.emails` listesinde yer alan
+//       doğrulanmış e-posta sahipleri.
 //
-// 1. Collection: rooms/{roomCode}
+// 1. Document: config/global
+//    Access: Herkes okuyabilir (`allow read: if true`, oturum açılmadan önce bile canlı ayarlar yüklenir).
+//            Oluşturma, güncelleme ve silme yalnızca yetkili yöneticilere (`isAdmin`) açıktır.
+//            NOT: Herkese açık okunduğu için bu belgede kişisel veri (PII) saklanmamalıdır.
+//    Fields (yalnızca bu 8 anahtar):
+//      - announcement: map | null (optional, <= 20 keys) - canlı duyuru bandı ayarları
+//      - features: map (optional, <= 100 keys) - özellik bayrakları
+//      - room: map (optional, <= 50 keys) - oda varsayılanları ve limitleri
+//      - categories: map | list (optional, <= 50 entries) - kategori sırası/görünürlüğü
+//      - games: map (optional, <= 200 keys) - oyun bazlı canlı ayar/görünürlük geçersiz kılmaları
+//      - schemaVersion: int (optional, 1..1000)
+//      - updatedAt: int (optional, > 0, epoch ms)
+//      - updatedBy: string (optional, <= 120 chars)
+//
+// 2. Document: config/admins
+//    Access: Okuma yalnızca yetkili yöneticilere (`isAdmin`),
+//            oluşturma, güncelleme ve silme yalnızca kök yöneticiye (`isRootAdmin`) açıktır.
+//    Fields (yalnızca bu 3 anahtar):
+//      - emails: list (required, <= 50 items) - küçük harfli yetkili yönetici e-posta listesi
+//      - updatedAt: int (optional, > 0, epoch ms)
+//      - updatedBy: string (optional, <= 120 chars)
+//
+// 3. Collection: rooms/{roomCode}
 //    Document ID: 4 karakterlik büyük harf/rakam oda kodu
+//    Access: Oturum açmış istemciler ve yöneticiler okuyabilir/güncelleyebilir (şema doğrulamasıyla);
+//            silme odadaki üye/seyirci, 24 saatten eski süresi dolmuş oda veya yetkili yönetici (`isAdmin`) için izinlidir.
 //    Fields:
 //      - roomCode: string (required, size == 4, immutable, == document ID)
 //      - hostId: string (required, 1..128 chars) - aktif oda kurucusu UID
@@ -22,13 +51,15 @@ rules_version = '2';
 //      - voicePeers: map (optional) - uid -> VoicePeerState
 //      - voiceSignals: map (optional) - pairKey -> VoiceSignalPayload
 //      - marathon: map (optional) - MarathonState
-//      - gameState: map (required) - aktif oyunun açık masa durumu
+//      - gameState: map (required) - aktif oyunun açık masa durumu (opsiyonel iç içe `configSnapshot` dahil)
 //
-// 2. Subcollection: rooms/{roomCode}/secrets/{uid}
+// 4. Subcollection: rooms/{roomCode}/secrets/{uid}
 //    Document ID: oyuncunun Firebase Auth UID'si
-//    Access: Yalnızca ilgili oyuncu kendi dokümanını okuyabilir (`get`);
-//            listeleme (`list`) herkes için (host dahil) kapalıdır;
-//            silme (`delete`) yalnızca üst oda mevcutsa ve çağıran kişi aktif oda kurucusuysa (`hostId`) izinlidir;
+//    Access: İlgili oyuncu yalnızca kendi dokümanını okuyabilir (`get`);
+//            yetkili yöneticiler (`isAdmin`) Canlı Oda Denetçisi için tekil okuma (`get`) ve
+//            koleksiyon listeleme (`list`) yapabilir;
+//            yönetici olmayan oyuncular (oda kurucusu dahil) başka oyuncunun sırrını okuyamaz ve `list` yapamaz;
+//            silme (`delete`) üst oda mevcutsa aktif oda kurucusu (`hostId`) veya yetkili yönetici (`isAdmin`) için izinlidir;
 //            oluşturma ve güncelleme (`create`, `update`):
 //              - üst oda mevcutsa ve çağıran kişi aktif oda kurucusuysa (`hostId`), VEYA
 //              - üst oda mevcutsa, `status == 'PLAYING'`, `gameId == 'code-breaker'`,
@@ -39,19 +70,22 @@ rules_version = '2';
 //      - Dinamik gizli oyun yükü (rol, gizli kod, ipucu vb.; 1..40 alan)
 //      - updatedAt: int (optional, > 0, epoch ms)
 //
-// 3. Collection: game_ideas/{ideaId}
+// 5. Collection: game_ideas/{ideaId}
 //    Document ID: otomatik Firestore ID
-//    Access: Yalnızca oturum açmış kullanıcı kendi UID'siyle oluşturabilir;
-//            okuma, güncelleme ve silme kapalıdır.
+//    Access: Oturum açmış herhangi bir kullanıcı kendi UID'siyle oluşturabilir (`create`, `status == 'new'`);
+//            okuma (`read`), durum/not güncelleme (`update`) ve silme (`delete`) yalnızca yetkili yöneticilere (`isAdmin`) açıktır.
 //    Fields:
-//      - senderName: string (<= 80 chars)
-//      - senderUid: string (== request.auth.uid)
-//      - roomCode: string (<= 16 chars)
-//      - summary: map
-//      - transcript: list (<= 100 items)
-//      - status: string ('new')
-//      - createdAt: int (> 0)
-//      - createdAtIso: string (<= 40 chars)
+//      - senderName: string (optional, <= 80 chars)
+//      - senderUid: string (required on create, == request.auth.uid, immutable)
+//      - roomCode: string (optional, <= 16 chars)
+//      - summary: map (optional)
+//      - transcript: list (optional, <= 100 items)
+//      - status: string (optional, create: 'new', admin update: 'new' | 'reviewed' | 'planned' | 'archived')
+//      - createdAt: int (optional, > 0, immutable, epoch ms)
+//      - createdAtIso: string (optional, <= 40 chars)
+//      - adminNote: string (admin update only, <= 2000 chars)
+//      - updatedAt: int (admin update only, > 0, epoch ms)
+//      - updatedBy: string (admin update only, <= 120 chars)
 //
 // ===============================================================
 
@@ -68,6 +102,37 @@ service cloud.firestore {
 
     function isOwner(userId) {
       return isAuthenticated() && request.auth.uid == userId;
+    }
+
+    function hasVerifiedEmail() {
+      return isAuthenticated()
+        && 'email_verified' in request.auth.token
+        && request.auth.token.email_verified == true
+        && 'email' in request.auth.token
+        && request.auth.token.email is string;
+    }
+
+    function isRootAdmin() {
+      return hasVerifiedEmail()
+        && request.auth.token.email.lower() == 'bllarl54@gmail.com';
+    }
+
+    function isEmailInAdminsData(adminsData) {
+      return adminsData is map
+        && 'emails' in adminsData
+        && adminsData.emails is list
+        && request.auth.token.email.lower() in adminsData.emails;
+    }
+
+    function isListedAdmin() {
+      let adminsPath = /databases/$(database)/documents/config/admins;
+      return hasVerifiedEmail()
+        && exists(adminsPath)
+        && isEmailInAdminsData(get(adminsPath).data);
+    }
+
+    function isAdmin() {
+      return isRootAdmin() || isListedAdmin();
     }
 
     function hasOnlyAllowedFields(data, allowedFields) {
@@ -148,6 +213,38 @@ service cloud.firestore {
     // Alan Doğrulayıcılar / Domain Validators (create + update ortak)
     // ===============================================================
 
+    function isValidGlobalConfig(data) {
+      return data is map
+        && hasOnlyAllowedFields(data, [
+          'announcement',
+          'features',
+          'room',
+          'categories',
+          'games',
+          'schemaVersion',
+          'updatedAt',
+          'updatedBy'
+        ])
+        && (!('announcement' in data) || data.announcement == null || (data.announcement is map && data.announcement.size() <= 20))
+        && (!('features' in data) || (data.features is map && data.features.size() <= 100))
+        && (!('room' in data) || (data.room is map && data.room.size() <= 50))
+        && (!('categories' in data) || (data.categories is map && data.categories.size() <= 50) || (data.categories is list && data.categories.size() <= 50))
+        && (!('games' in data) || (data.games is map && data.games.size() <= 200))
+        && (!('schemaVersion' in data) || (data.schemaVersion is int && data.schemaVersion >= 1 && data.schemaVersion <= 1000))
+        && (!('updatedAt' in data) || (data.updatedAt is int && data.updatedAt > 0))
+        && (!('updatedBy' in data) || (data.updatedBy is string && data.updatedBy.size() <= 120));
+    }
+
+    function isValidAdminsConfig(data) {
+      return data is map
+        && hasOnlyAllowedFields(data, ['emails', 'updatedAt', 'updatedBy'])
+        && 'emails' in data
+        && data.emails is list
+        && data.emails.size() <= 50
+        && (!('updatedAt' in data) || (data.updatedAt is int && data.updatedAt > 0))
+        && (!('updatedBy' in data) || (data.updatedBy is string && data.updatedBy.size() <= 120));
+    }
+
     function isValidRoom(data, roomCode) {
       return hasOnlyAllowedFields(data, [
           'roomCode',
@@ -219,13 +316,60 @@ service cloud.firestore {
         && (!('createdAtIso' in data) || (data.createdAtIso is string && data.createdAtIso.size() <= 40));
     }
 
+    function isValidGameIdeaUpdate(data) {
+      return hasOnlyAllowedFields(data, [
+          'senderName',
+          'senderUid',
+          'roomCode',
+          'summary',
+          'transcript',
+          'status',
+          'createdAt',
+          'createdAtIso',
+          'adminNote',
+          'updatedAt',
+          'updatedBy'
+        ])
+        && (!('senderName' in data) || (data.senderName is string && data.senderName.size() <= 80))
+        && (!('senderUid' in data) || (data.senderUid is string && data.senderUid.size() <= 128))
+        && (!('roomCode' in data) || (data.roomCode is string && data.roomCode.size() <= 16))
+        && (!('summary' in data) || data.summary is map)
+        && (!('transcript' in data) || (data.transcript is list && data.transcript.size() <= 100))
+        && (!('status' in data) || data.status in ['new', 'reviewed', 'planned', 'archived'])
+        && (!('createdAt' in data) || (data.createdAt is int && data.createdAt > 0))
+        && (!('createdAtIso' in data) || (data.createdAtIso is string && data.createdAtIso.size() <= 40))
+        && (!('adminNote' in data) || (data.adminNote is string && data.adminNote.size() <= 2000))
+        && (!('updatedAt' in data) || (data.updatedAt is int && data.updatedAt > 0))
+        && (!('updatedBy' in data) || (data.updatedBy is string && data.updatedBy.size() <= 120));
+    }
+
+    // ===============================================================
+    // Canlı Sistem Yapılandırması (`config/global`)
+    // ===============================================================
+    // Herkes okuyabilir (oturum açılmadan önce dahi); yalnızca yetkili yöneticiler yazabilir/silebilir.
+    match /config/global {
+      allow read: if true;
+      allow create, update: if isAdmin() && isValidGlobalConfig(request.resource.data);
+      allow delete: if isAdmin();
+    }
+
+    // ===============================================================
+    // Yetkili Yönetici Listesi (`config/admins`)
+    // ===============================================================
+    // Yalnızca yetkili yöneticiler okuyabilir; yalnızca kök yönetici (`isRootAdmin`) düzenleyebilir/silebilir.
+    match /config/admins {
+      allow read: if isAdmin();
+      allow create, update: if isRootAdmin() && isValidAdminsConfig(request.resource.data);
+      allow delete: if isRootAdmin();
+    }
+
     // ===============================================================
     // Game Hub — Aktif Oyun Odaları (`rooms/{roomCode}`)
     // ===============================================================
     match /rooms/{roomCode} {
-      // Yalnızca Firebase Anonymous Auth ile oturum açmış istemciler okuyabilir
-      // (oda bağlantısı + süresi dolmuş oda temizleme sorgularıyla uyumlu)
-      allow read: if isAuthenticated();
+      // Oturum açmış istemciler (anonim oyuncular + Google yönetici oturumları) okuyabilir
+      // (oda bağlantısı, süresi dolmuş oda temizleme sorguları ve admin oda denetimiyle uyumlu)
+      allow read: if isAuthenticated() || isAdmin();
 
       // Yeni oda kurulumu: 4 karakterlik kod, kurucu kendi UID'si olmalı,
       // players haritasında yalnızca kurucunun kendisi bulunmalı ve presenceStatus geçerli olmalı
@@ -237,34 +381,38 @@ service cloud.firestore {
         && request.resource.data.players.keys().hasOnly([request.auth.uid])
         && (!('spectators' in request.resource.data) || request.resource.data.spectators.size() == 0);
 
-      // Oyun içi gerçek zamanlı güncellemeler:
+      // Oyun içi gerçek zamanlı güncellemeler ve yönetici müdahaleleri:
       // - roomCode ve createdAt değiştirilemez
       // - joinRoom, heartbeat, presenceStatus, wantsToJoin (drop-in seyirci katılım isteği & host terfisi),
-      //   gameState, voicePeers/voiceSignals, otomatik host devri ve host maraton/puanlama/sıfırlama akışlarıyla uyumlu
-      allow update: if isAuthenticated()
+      //   gameState (configSnapshot dahil), voicePeers/voiceSignals, otomatik host devri,
+      //   host maraton/puanlama/sıfırlama ve yetkili yönetici oda müdahalesi akışlarıyla uyumlu
+      allow update: if (isAuthenticated() || isAdmin())
         && isValidRoom(request.resource.data, roomCode)
         && areImmutableFieldsUnchanged(['roomCode', 'createdAt']);
 
-      // Oda silme: Yalnızca odadaki aktif üye/seyirci veya 24 saatten eski süresi dolmuş oda
+      // Oda silme: Odadaki aktif üye/seyirci, 24 saatten eski süresi dolmuş oda veya yetkili yönetici
       allow delete: if isAuthenticated()
         && (
           ('players' in resource.data && resource.data.players is map && request.auth.uid in resource.data.players)
           || ('spectators' in resource.data && resource.data.spectators is map && request.auth.uid in resource.data.spectators)
           || ('createdAt' in resource.data && resource.data.createdAt is int && resource.data.createdAt < request.time.toMillis() - 86400000)
+          || isAdmin()
         );
 
       // ===============================================================
       // Gizli Oyuncu Kasası (`rooms/{roomCode}/secrets/{uid}`)
       // ===============================================================
-      // Her oyuncu yalnızca kendi gizli dokümanını okuyabilir (`get`).
-      // Host dahil hiç kimse başka oyuncunun sırrını okuyamaz veya koleksiyonu listeleyemez (`list: false`).
-      // Silme yalnızca üst oda mevcutsa ve aktif oda kurucusu (`hostId`) ise izinlidir.
+      // Oyuncu-oyuncu izolasyonu korunur: yönetici olmayan bir oyuncu yalnızca kendi gizli dokümanını
+      // okuyabilir (`get`, `isOwner(uid)`) ve koleksiyonu listeleyemez (`list` kapalıdır, oda kurucusu dahil).
+      // Yetkili yöneticiler (`isAdmin`) Canlı Oda Denetçisi üzerinden tekil okuma (`get`) ve
+      // koleksiyon listeleme (`list`) yapabilir.
+      // Silme üst oda mevcutsa aktif oda kurucusu (`hostId`) veya yetkili yönetici (`isAdmin`) için izinlidir.
       // Yazma (`create`, `update`) üst oda mevcutsa host'a veya aktif `code-breaker`
       // düello şifre kurma fazında (`gameState.mode == 'duel'`, `gameState.phase == 'setting'`)
       // aktif bir oyuncunun yalnızca başka bir aktif oyuncunun kasasına yazmasına izinlidir.
       match /secrets/{uid} {
-        allow get: if isOwner(uid);
-        allow list: if false;
+        allow get: if isOwner(uid) || isAdmin();
+        allow list: if isAdmin();
 
         allow create, update: if isAuthenticated()
           && uid.size() >= 1
@@ -272,18 +420,31 @@ service cloud.firestore {
           && isValidSecretPayload(request.resource.data)
           && canWriteRoomSecret(roomCode, uid);
 
-        allow delete: if isRoomHost(roomCode);
+        allow delete: if isRoomHost(roomCode) || isAdmin();
       }
     }
 
     // ===============================================================
     // Oyun Atölyesi — Oyuncu Fikir Önerileri (`game_ideas/{ideaId}`)
     // ===============================================================
-    // Yazmaya (create) açık, dışarıdan okuma/güncelleme/silme tamamen kapalı
+    // Oturum açmış kullanıcılar yeni fikir oluşturabilir; okuma, durum/not güncelleme ve silme yalnızca yöneticilere açıktır.
     match /game_ideas/{ideaId} {
       allow create: if isAuthenticated()
         && isValidGameIdea(request.resource.data);
-      allow read, update, delete: if false;
+
+      allow read: if isAdmin();
+
+      allow update: if isAdmin()
+        && isValidGameIdeaUpdate(request.resource.data)
+        && areImmutableFieldsUnchanged(['senderUid', 'createdAt'])
+        && request.resource.data.diff(resource.data).affectedKeys().hasOnly([
+          'status',
+          'adminNote',
+          'updatedAt',
+          'updatedBy'
+        ]);
+
+      allow delete: if isAdmin();
     }
 
     // ===============================================================
