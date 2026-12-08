@@ -1,6 +1,7 @@
 import { useContext, useEffect, useRef, useState } from 'react';
 import { MatchSummaryContext } from '../matchSummaryContext';
 import type { ShareCardInput } from '../shareCard';
+import { sound } from '../sound';
 import type { GameOutcome } from '../types';
 import { useAppConfig } from '../useAppConfig';
 import { MatchSummaryCard } from './MatchSummaryCard';
@@ -209,6 +210,7 @@ export function GamePodium({
   unitLabel = 'puan',
   hideMatchSummary = false,
   hideShareButton = false,
+  hideReportLink = false,
 }: {
   title?: string;
   subtitle: string;
@@ -219,6 +221,7 @@ export function GamePodium({
   unitLabel?: string;
   hideMatchSummary?: boolean;
   hideShareButton?: boolean;
+  hideReportLink?: boolean;
 }) {
   const matchSummaryCtx = useContext(MatchSummaryContext);
   const { config: appConfig } = useAppConfig();
@@ -479,6 +482,28 @@ export function GamePodium({
           />
         </div>
       )}
+
+      {/* ZARİF SORUN BİLDİR BAĞLANTISI */}
+      {!hideReportLink &&
+        appConfig.features.gameIdeasEnabled &&
+        matchSummaryCtx.onOpenFeedback && (
+          <div className="pt-1 text-center">
+            <button
+              type="button"
+              onClick={() => {
+                sound.select();
+                matchSummaryCtx.onOpenFeedback?.({
+                  initialType: 'bug',
+                  initialGameId: matchSummaryCtx.activeGameId || 'general',
+                });
+              }}
+              className="inline-flex items-center gap-1.5 text-[11px] font-semibold text-zinc-500 dark:text-zinc-400 hover:text-zinc-800 dark:hover:text-zinc-200 underline-offset-4 hover:underline transition cursor-pointer"
+            >
+              <span>🐛</span>
+              <span>Bir sorun mu gördün? Bildir</span>
+            </button>
+          </div>
+        )}
     </div>
   );
 }

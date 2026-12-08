@@ -8,6 +8,20 @@ export interface ReleaseNote {
 
 export const RELEASES: ReleaseNote[] = [
 {
+    version: '2.6.3',
+    date: '09.12.2026',
+    title: 'Birleşik Geri Bildirim & Fikir Atölyesi',
+    highlights: [
+      '☰ Araçlar Menüsü’ne (giriş ve oda ekranında) tek pencereden erişilen birleşik "💬 Geri Bildirim & Fikir" sistemi eklendi: 🐛 Hata / Bulgu, ✨ İyileştirme / İstek ve etkileşimli 💡 Fikir Atölyesi artık tek yerde!',
+      'Hata ve iyileştirme bildirimlerine opsiyonel 📷 ekran görüntüsü ekleme desteği geldi; seçilen görseller tarayıcıda otomatik sıkıştırılarak hızlıca iletilir.',
+      'Oyun sonu ve Parti Maratonu podyumlarının en altına, ilgili oyun otomatik seçili açılan "🐛 Bir sorun mu gördün? Bildir" kısayolu eklendi.',
+    ],
+    fixes: [
+      'Geri bildirim ve Fikir Atölyesi penceresi tüm ekranlarda oda bağlantısını ve canlı sesli sohbeti koparmadan ekranın tam ortasında açılacak şekilde düzenlendi.',
+      'Fikir Atölyesi sohbet görünümünde mesaj yazma çubuğu hem mobilde hem masaüstünde altta sabit, mesaj geçmişi ise kendi içinde rahatça kaydırılabilir hale getirildi.',
+    ],
+},
+{
     version: '2.6.2',
     date: '08.12.2026',
     title: 'Mobil Üst Menü Düzeni & Şifre Avcısı Kaydırma İyileştirmesi',

@@ -1,4 +1,5 @@
 import { createContext } from 'react';
+import type { FeedbackOpenOptions } from './feedback';
 import type { GameOutcome, MatchSummaryState, Player, RefereePersona } from './types';
 
 export interface MatchSummaryContextValue {
@@ -8,11 +9,13 @@ export interface MatchSummaryContextValue {
   isHost: boolean;
   onRegenerate?: () => void;
   roomCode?: string;
+  activeGameId?: string;
   matchType?: 'single' | 'marathon';
   matchTitle?: string;
   playersByUid?: Record<string, Player>;
   marathonGames?: string[];
   outcome?: GameOutcome | null;
+  onOpenFeedback?: (options?: FeedbackOpenOptions) => void;
 }
 
 export const MatchSummaryContext = createContext<MatchSummaryContextValue>({

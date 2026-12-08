@@ -12,7 +12,7 @@ interface HeaderToolsMenuProps {
   version: string;
   updateAvailable: boolean;
   onOpenWhatsNew: () => void;
-  onOpenGameIdea?: () => void;
+  onOpenFeedback?: () => void;
   isAdmin?: boolean;
   onOpenAdminPanel?: () => void;
   onLeaveRoom?: () => void | Promise<void>;
@@ -26,7 +26,7 @@ export function HeaderToolsMenu({
   version,
   updateAvailable,
   onOpenWhatsNew,
-  onOpenGameIdea,
+  onOpenFeedback,
   isAdmin = false,
   onOpenAdminPanel,
   onLeaveRoom,
@@ -192,16 +192,16 @@ export function HeaderToolsMenu({
               </span>
             </button>
 
-            {/* Oyun Fikri */}
-            {onOpenGameIdea && (
+            {/* Geri Bildirim & Fikir */}
+            {onOpenFeedback && (
               <button
                 type="button"
                 role="menuitem"
-                onClick={() => runAndClose(onOpenGameIdea)}
+                onClick={() => runAndClose(onOpenFeedback)}
                 className="w-full px-3 py-2.5 rounded-xl hover:bg-zinc-100 dark:hover:bg-zinc-800/80 flex items-center gap-2.5 text-xs font-bold text-zinc-800 dark:text-zinc-100 transition cursor-pointer"
               >
-                <span className="text-base leading-none">💡</span>
-                <span>Oyun Fikri Öner</span>
+                <span className="text-base leading-none">💬</span>
+                <span>Geri Bildirim &amp; Fikir</span>
               </button>
             )}
 

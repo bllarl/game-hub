@@ -79,6 +79,7 @@ export function MarathonPodium({
           accent="amber"
           unitLabel="MP"
           hideShareButton
+          hideReportLink
         />
 
         {/* ŞAMPİYONLUK ÖDÜL BANDI */}
@@ -219,6 +220,26 @@ export function MarathonPodium({
           <p className="text-center text-xs font-semibold text-zinc-600 dark:text-zinc-400 pt-2">
             Oda kurucusunun yeni hamlesi bekleniyor...
           </p>
+        )}
+
+        {/* ZARİF SORUN BİLDİR BAĞLANTISI */}
+        {appConfig.features.gameIdeasEnabled && matchSummaryCtx.onOpenFeedback && (
+          <div className="pt-1 text-center">
+            <button
+              type="button"
+              onClick={() => {
+                sound.select();
+                matchSummaryCtx.onOpenFeedback?.({
+                  initialType: 'bug',
+                  initialGameId: 'marathon',
+                });
+              }}
+              className="inline-flex items-center gap-1.5 text-[11px] font-semibold text-zinc-500 dark:text-zinc-400 hover:text-zinc-800 dark:hover:text-zinc-200 underline-offset-4 hover:underline transition cursor-pointer"
+            >
+              <span>🐛</span>
+              <span>Bir sorun mu gördün? Bildir</span>
+            </button>
+          </div>
         )}
       </div>
     </main>

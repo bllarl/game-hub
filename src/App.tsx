@@ -40,7 +40,15 @@ import { WhatsNewModal } from './core/components/WhatsNewModal';
 import { useVoiceChat } from './core/useVoiceChat';
 import { useWakeLock } from './core/useWakeLock';
 import { GameErrorBoundary } from './core/components/GameErrorBoundary';
-import { GameIdeaModal } from './core/components/GameIdeaModal';
+import {
+  FeedbackModal,
+  type FeedbackModalContextInput,
+} from './core/components/FeedbackModal';
+import type {
+  FeedbackLocation,
+  FeedbackOpenOptions,
+  FeedbackType,
+} from './core/feedback';
 import { MarathonSetupPanel } from './core/components/MarathonSetupPanel';
 import { MarathonProgressBar } from './core/components/MarathonProgressBar';
 import { MarathonIntermission } from './core/components/MarathonIntermission';
@@ -835,7 +843,15 @@ export default function App({
   });
   const [joinCode, setJoinCode] = useState<string>(() => getRoomCodeFromUrl() || '');
   const [copied, setCopied] = useState(false);
-  const [ideaModalOpen, setIdeaModalOpen] = useState(false);
+  const [feedbackModal, setFeedbackModal] = useState<{
+    open: boolean;
+    initialType: FeedbackType;
+    initialGameId?: string;
+  }>({ open: false, initialType: 'bug' });
+  const [feedbackToast, setFeedbackToast] = useState<{
+    id: number;
+    message: string;
+  } | null>(null);
   const [notifModalOpen, setNotifModalOpen] = useState(false);
   const [reactionCooldown, setReactionCooldown] = useState(false);
   const [bubbles, setBubbles] = useState<FloatingBubble[]>([]);
@@ -1000,6 +1016,8 @@ export default function App({
     tiedPlayerIds?: string[];
     trophyAwarded?: boolean;
     matchSummary?: MatchSummaryState;
+    technicianUid?: string;
+    expertAssignments?: Record<string, unknown>;
   };
 
   const configuredSummaryTone = appConfig.room.matchSummaryTone;
@@ -1389,7 +1407,85 @@ export default function App({
         }
       : getGameMeta(activeGame);
 
-  // Hem giriş ekranında hem oda ekranında çalışan sürüm bildirimi ve Yenilikler modalı
+  function openFeedbackModal(options?: FeedbackOpenOptions) {
+    if (!appConfig.features.gameIdeasEnabled) return;
+    const defaultGameId =
+      options?.initialGameId ??
+      (room?.status === 'PLAYING' && room.gameId
+        ? room.gameId
+        : isMarathonFinished || isMarathonScoring
+        ? 'marathon'
+        : 'general');
+    setFeedbackModal({
+      open: true,
+      initialType: options?.initialType ?? 'bug',
+      initialGameId: defaultGameId,
+    });
+  }
+
+  function showFeedbackToast(message: string) {
+    const id = Date.now();
+    setFeedbackToast({ id, message });
+    setTimeout(() => {
+      setFeedbackToast((prev) => (prev?.id === id ? null : prev));
+    }, 4000);
+  }
+
+  const feedbackLocation: FeedbackLocation =
+    !room || !uid
+      ? 'home'
+      : room.status === 'LOBBY'
+      ? 'lobby'
+      : isMarathonFinished || isFinished
+      ? 'finished'
+      : 'playing';
+
+  const feedbackGamePhase = (() => {
+    if (!room) return undefined;
+    if (isMarathonFinished) return 'marathon_finished';
+    if (isMarathonScoring) return 'marathon_scoring';
+    if (room.status === 'PLAYING' && activeGame && !gs.phase && !gs.briefingPassed) {
+      return 'briefing';
+    }
+    if (typeof gs.phase === 'string' && gs.phase) return gs.phase;
+    return room.status.toLowerCase();
+  })();
+
+  const feedbackPlayerRole = (() => {
+    if (!room || !uid) return 'guest';
+    const isSpecNow = Boolean(room.spectators?.[uid] && !room.players?.[uid]);
+    const baseRole = isSpecNow ? 'spectator' : room.hostId === uid ? 'host' : 'player';
+    if (room.gameId === 'operation-zero' && room.status === 'PLAYING') {
+      if (gs.technicianUid === uid) return `${baseRole}+technician`;
+      if (gs.expertAssignments && uid in gs.expertAssignments) {
+        return `${baseRole}+expert`;
+      }
+    }
+    return baseRole;
+  })();
+
+  const feedbackAutoContext: FeedbackModalContextInput = {
+    appVersion: currentVersion,
+    location: feedbackLocation,
+    roomCode: room?.roomCode || undefined,
+    activeGameId:
+      room?.status === 'PLAYING' && room.gameId
+        ? room.gameId
+        : isMarathonFinished || isMarathonScoring
+        ? 'marathon'
+        : undefined,
+    gamePhase: feedbackGamePhase,
+    playerRole: feedbackPlayerRole,
+    senderName:
+      (room &&
+        uid &&
+        (room.players?.[uid]?.name || room.spectators?.[uid]?.name)) ||
+      playerName.trim() ||
+      'Oyuncu',
+    senderUid: uid || undefined,
+  };
+
+  // Hem giriş ekranında hem oda ekranında çalışan sürüm bildirimi, Yenilikler ve Geri Bildirim modalları
   const updateOverlays = (
     <>
       {updateAvailable && (
@@ -1404,6 +1500,16 @@ export default function App({
           >
             Güncelle
           </button>
+        </div>
+      )}
+
+      {feedbackToast && (
+        <div
+          role="status"
+          aria-live="polite"
+          className="fixed bottom-[calc(4.25rem+env(safe-area-inset-bottom))] left-1/2 -translate-x-1/2 z-[110] max-w-[calc(100vw-2rem)] px-4 py-2.5 rounded-2xl bg-emerald-600 text-white text-xs sm:text-sm font-extrabold shadow-2xl border border-emerald-400/50 animate-pop-in text-center"
+        >
+          {feedbackToast.message}
         </div>
       )}
 
@@ -1434,6 +1540,19 @@ export default function App({
         onSubscribe={push.subscribe}
         onUnsubscribe={push.unsubscribe}
       />
+
+      {appConfig.features.gameIdeasEnabled && (
+        <FeedbackModal
+          open={feedbackModal.open}
+          onClose={() =>
+            setFeedbackModal((prev) => ({ ...prev, open: false }))
+          }
+          initialType={feedbackModal.initialType}
+          initialGameId={feedbackModal.initialGameId}
+          autoContext={feedbackAutoContext}
+          onSubmitted={showFeedbackToast}
+        />
+      )}
     </>
   );
 
@@ -1480,6 +1599,15 @@ export default function App({
                 version={currentVersion}
                 updateAvailable={updateAvailable}
                 onOpenWhatsNew={openWhatsNew}
+                onOpenFeedback={
+                  appConfig.features.gameIdeasEnabled
+                    ? () =>
+                        openFeedbackModal({
+                          initialType: 'bug',
+                          initialGameId: 'general',
+                        })
+                    : undefined
+                }
                 isAdmin={adminAuth.isAdmin}
                 onOpenAdminPanel={onOpenAdminPanel}
               />
@@ -1674,6 +1802,9 @@ export default function App({
           }
         : undefined,
     roomCode: room.roomCode,
+    activeGameId: isMarathonFinished
+      ? 'marathon'
+      : activeGame?.id || room.gameId || 'general',
     matchType: isMarathonFinished ? 'marathon' : 'single',
     matchTitle: isMarathonFinished
       ? `🏆 Parti Maratonu (${marathon?.results?.length || marathon?.length || 0} Oyun)`
@@ -1684,6 +1815,9 @@ export default function App({
         ? (marathon.results || []).map((r) => r.gameName).filter(Boolean)
         : undefined,
     outcome: isMarathonFinished ? null : resolvedSingleOutcome,
+    onOpenFeedback: appConfig.features.gameIdeasEnabled
+      ? openFeedbackModal
+      : undefined,
   };
 
   return (
@@ -1860,9 +1994,9 @@ export default function App({
               version={currentVersion}
               updateAvailable={updateAvailable}
               onOpenWhatsNew={openWhatsNew}
-              onOpenGameIdea={
+              onOpenFeedback={
                 appConfig.features.gameIdeasEnabled
-                  ? () => setIdeaModalOpen(true)
+                  ? () => openFeedbackModal()
                   : undefined
               }
               isAdmin={adminAuth.isAdmin}
@@ -2910,14 +3044,17 @@ export default function App({
                   </div>
                 );
               })()}
-              {/* OYUN ÖNERİSİ & TASARIM ATÖLYESİ KARTI */}
+              {/* GERİ BİLDİRİM & OYUN FİKRİ KARTI */}
               {appConfig.features.gameIdeasEnabled && (
                 <div className="pt-2">
                   <button
                     type="button"
                     onClick={() => {
                       sound.select();
-                      setIdeaModalOpen(true);
+                      openFeedbackModal({
+                        initialType: 'idea',
+                        initialGameId: 'general',
+                      });
                     }}
                     className="group w-full text-left p-4 sm:p-5 rounded-3xl border-2 border-dashed border-indigo-400/55 dark:border-indigo-500/40 bg-gradient-to-r from-indigo-500/8 via-violet-500/8 to-amber-500/8 hover:from-indigo-500/15 hover:to-amber-500/15 hover:border-indigo-500 transition flex flex-col sm:flex-row items-start sm:items-center justify-between gap-3 bento-press cursor-pointer"
                   >
@@ -2926,22 +3063,22 @@ export default function App({
                         💡
                       </div>
                       <div className="space-y-0.5">
-                        <div className="flex items-center gap-2">
+                        <div className="flex flex-wrap items-center gap-2">
                           <h3 className="text-base sm:text-lg font-black text-zinc-900 dark:text-white">
                             Aradığın bir oyun mu var?
                           </h3>
                           <span className="text-[10px] font-extrabold uppercase tracking-wider px-2 py-0.5 rounded-full bg-indigo-500/15 text-indigo-700 dark:text-indigo-300">
-                            Oyun Fikri
+                            Fikir Atölyesi &amp; Geri Bildirim
                           </span>
                         </div>
                         <p className="text-xs text-zinc-600 dark:text-zinc-300">
-                          Aklındaki oyunu anlat, birkaç soruyla birlikte şekillendirip doğrudan bize gönder!
+                          Aklındaki oyunu birkaç soruda birlikte şekillendirip gönder — ya da tek dokunuşla hata ve iyileştirme bildir!
                         </p>
                       </div>
                     </div>
 
                     <span className="self-end sm:self-center shrink-0 px-4 py-2 rounded-full bg-indigo-600 group-hover:bg-indigo-500 text-white font-display font-extrabold text-xs shadow-[0_3px_0_#312e81] transition">
-                      Fikrini Anlat →
+                      Atölyeyi Aç →
                     </span>
                   </button>
                 </div>
@@ -2960,19 +3097,6 @@ export default function App({
         updateAvailable={updateAvailable}
         onOpenWhatsNew={openWhatsNew}
       />
-      {ideaModalOpen && appConfig.features.gameIdeasEnabled && (
-        <GameIdeaModal
-          onClose={() => setIdeaModalOpen(false)}
-          senderName={
-            room.players?.[uid]?.name ||
-            room.spectators?.[uid]?.name ||
-            playerName ||
-            'Oyuncu'
-          }
-          senderUid={uid}
-          roomCode={room.roomCode}
-        />
-      )}
       {updateOverlays}
     </div>
     </MatchSummaryContext.Provider>

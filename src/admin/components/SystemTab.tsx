@@ -32,9 +32,9 @@ const FEATURE_META: Array<{
   },
   {
     key: 'gameIdeasEnabled',
-    icon: '💡',
-    label: 'Oyun Fikri Atölyesi',
-    description: 'Vitrin altındaki "Aradığın bir oyun mu var?" kartını gösterir/gizler.',
+    icon: '💬',
+    label: 'Geri Bildirim & Fikir Sistemi',
+    description: 'Menüdeki ve podyumlardaki hata bildirimi, iyileştirme ve oyun fikri giriş noktalarını kontrol eder.',
   },
   {
     key: 'matchSummaryEnabled',

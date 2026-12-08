@@ -8,11 +8,11 @@ import { useAppConfig } from '../core/useAppConfig';
 import {
   saveGlobalConfig,
   subscribeAdminsList,
-  subscribeGameIdeas,
+  subscribeFeedbackItems,
   subscribeLiveRooms,
   subscribePushLogs,
   subscribePushSubscriptions,
-  type AdminGameIdea,
+  type AdminFeedbackItem,
   type AdminPushLog,
   type LiveRoomSummary,
 } from './adminService';
@@ -63,7 +63,8 @@ export default function AdminDashboard({ onNavigateLobby }: AdminDashboardProps)
   const [toast, setToast] = useState<ToastState | null>(null);
 
   const [rooms, setRooms] = useState<LiveRoomSummary[]>([]);
-  const [ideas, setIdeas] = useState<AdminGameIdea[]>([]);
+  const [feedbackItems, setFeedbackItems] = useState<AdminFeedbackItem[]>([]);
+  const [roomsTabSection, setRoomsTabSection] = useState<'rooms' | 'feedback'>('rooms');
   const [adminEmails, setAdminEmails] = useState<string[]>([]);
   const [pushSubscriptions, setPushSubscriptions] = useState<PushSubscriptionDoc[]>([]);
   const [pushLogs, setPushLogs] = useState<AdminPushLog[]>([]);
@@ -80,11 +81,11 @@ export default function AdminDashboard({ onNavigateLobby }: AdminDashboardProps)
     }
   }, [liveConfig, configLoaded, hasLocalEdits]);
 
-  // Yalnızca doğrulanmış admin olduğunda odaları, fikirleri, yetkili listesini ve push abonelerini canlı dinle
+  // Yalnızca doğrulanmış admin olduğunda odaları, geri bildirimleri, yetkili listesini ve push abonelerini canlı dinle
   useEffect(() => {
     if (!authState.isAdmin) {
       setRooms([]);
-      setIdeas([]);
+      setFeedbackItems([]);
       setAdminEmails([]);
       setPushSubscriptions([]);
       setPushLogs([]);
@@ -92,14 +93,14 @@ export default function AdminDashboard({ onNavigateLobby }: AdminDashboardProps)
     }
 
     const unsubRooms = subscribeLiveRooms(setRooms);
-    const unsubIdeas = subscribeGameIdeas(setIdeas);
+    const unsubFeedback = subscribeFeedbackItems(setFeedbackItems);
     const unsubAdmins = subscribeAdminsList(setAdminEmails);
     const unsubPushSubs = subscribePushSubscriptions(setPushSubscriptions);
     const unsubPushLogs = subscribePushLogs(setPushLogs);
 
     return () => {
       unsubRooms();
-      unsubIdeas();
+      unsubFeedback();
       unsubAdmins();
       unsubPushSubs();
       unsubPushLogs();
@@ -290,7 +291,12 @@ export default function AdminDashboard({ onNavigateLobby }: AdminDashboardProps)
   const activeGamesCount = gameValues.filter((g) => g.status === 'active').length;
   const maintenanceGamesCount = gameValues.filter((g) => g.status === 'maintenance').length;
   const hiddenGamesCount = gameValues.filter((g) => g.status === 'hidden').length;
-  const pendingIdeasCount = ideas.filter((i) => i.status === 'new').length;
+  const pendingFeedbackCount = feedbackItems.filter(
+    (i) => i.status === 'new' || i.status === 'in_progress'
+  ).length;
+  const openBugsCount = feedbackItems.filter(
+    (i) => i.type === 'bug' && (i.status === 'new' || i.status === 'in_progress')
+  ).length;
 
   const navItems: Array<{ id: AdminTabId; icon: string; label: string; badge?: number }> = [
     { id: 'overview', icon: '📊', label: 'Genel Bakış' },
@@ -302,7 +308,12 @@ export default function AdminDashboard({ onNavigateLobby }: AdminDashboardProps)
       label: 'Bildirimler',
       badge: pushSubscriptions.length || undefined,
     },
-    { id: 'rooms', icon: '🏠', label: 'Odalar & Fikirler', badge: pendingIdeasCount || undefined },
+    {
+      id: 'rooms',
+      icon: '🏠',
+      label: 'Odalar & Bildirimler',
+      badge: pendingFeedbackCount || undefined,
+    },
     { id: 'admins', icon: '🛡️', label: 'Yetkililer & Yedek' },
   ];
 
@@ -513,18 +524,27 @@ export default function AdminDashboard({ onNavigateLobby }: AdminDashboardProps)
                 </div>
               </div>
 
-              <div className="p-4 rounded-2xl bg-white dark:bg-[#141418] border border-zinc-200/90 dark:border-zinc-800 shadow-xs">
+              <button
+                type="button"
+                onClick={() => {
+                  setRoomsTabSection('feedback');
+                  setActiveTab('rooms');
+                }}
+                className="text-left p-4 rounded-2xl bg-white dark:bg-[#141418] hover:border-indigo-400/60 border border-zinc-200/90 dark:border-zinc-800 shadow-xs transition cursor-pointer"
+              >
                 <div className="flex items-center justify-between text-xs font-bold text-zinc-500 dark:text-zinc-400">
-                  <span>Bekleyen Fikirler</span>
-                  <span>💡</span>
+                  <span>Açık Geri Bildirim</span>
+                  <span>📬</span>
                 </div>
                 <div className="mt-1.5 text-2xl font-black font-mono text-zinc-900 dark:text-white">
-                  {pendingIdeasCount}
+                  {pendingFeedbackCount}
                 </div>
                 <div className="text-[11px] text-zinc-500 dark:text-zinc-400 font-semibold mt-0.5">
-                  Toplam {ideas.length} oyuncu önerisi
+                  {openBugsCount > 0
+                    ? `${openBugsCount} açık hata • Toplam ${feedbackItems.length}`
+                    : `Toplam ${feedbackItems.length} kayıt →`}
                 </div>
-              </div>
+              </button>
 
               <button
                 type="button"
@@ -572,7 +592,7 @@ export default function AdminDashboard({ onNavigateLobby }: AdminDashboardProps)
                       [
                         ['voiceChatEnabled', '🎙️ Sesli Sohbet'],
                         ['marathonEnabled', '🏆 Parti Maratonu'],
-                        ['gameIdeasEnabled', '💡 Oyun Fikri Atölyesi'],
+                        ['gameIdeasEnabled', '💬 Geri Bildirim & Fikir'],
                         ['reactionsEnabled', '😂 Anlık Tepkiler'],
                         ['matchSummaryEnabled', '✨ Oyun Değerlendirmesi'],
                         ['shareCardEnabled', '📸 Skor Kartı'],
@@ -751,7 +771,8 @@ export default function AdminDashboard({ onNavigateLobby }: AdminDashboardProps)
             {activeTab === 'rooms' && (
               <RoomsAndIdeasTab
                 rooms={rooms}
-                ideas={ideas}
+                feedbackItems={feedbackItems}
+                initialSection={roomsTabSection}
                 adminEmail={authState.email || ''}
                 onInspectRoom={(code) => setInspectedRoomCode(code)}
                 onNotify={notify}

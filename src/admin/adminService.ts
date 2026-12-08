@@ -19,31 +19,48 @@ import {
   type GlobalAppConfig,
 } from '../core/configSchema';
 import { db, getApiAuthHeaders } from '../core/firebase';
+import type {
+  FeedbackContextData,
+  FeedbackLocation,
+  FeedbackPlatform,
+  FeedbackStatus,
+  FeedbackType,
+  IdeaChatMessage,
+} from '../core/feedback';
 import type { PushPlatform, PushSubscriptionDoc } from '../core/pushNotifications';
 import type { Room } from '../core/types';
 
-export type GameIdeaStatus = 'new' | 'reviewed' | 'planned' | 'archived';
+export type FeedbackSourceCollection = 'feedback_reports' | 'game_ideas';
 
-export interface AdminGameIdea {
+export interface AdminIdeaSummary {
+  title?: string;
+  tagline?: string;
+  concept?: string;
+  howToPlay?: string[];
+  playersAndDuration?: string;
+  aiFeasibility?: string;
+}
+
+export interface AdminFeedbackItem {
   id: string;
+  sourceCollection: FeedbackSourceCollection;
+  type: FeedbackType;
+  gameId: string;
+  title: string;
+  description: string;
+  screenshotDataUrl?: string;
+  context?: FeedbackContextData;
   senderName: string;
   senderUid: string;
   roomCode: string;
-  summary?: {
-    title?: string;
-    tagline?: string;
-    concept?: string;
-    howToPlay?: string[];
-    playersAndDuration?: string;
-    aiFeasibility?: string;
-  };
-  transcript?: Array<{ role: string; content: string }>;
-  status: GameIdeaStatus;
-  adminNote?: string;
+  status: FeedbackStatus;
+  adminNote: string;
   createdAt: number;
   createdAtIso?: string;
   updatedAt?: number;
   updatedBy?: string;
+  ideaSummary?: AdminIdeaSummary;
+  transcript?: IdeaChatMessage[];
 }
 
 export interface LiveRoomSummary {
@@ -298,59 +315,233 @@ export async function cleanupStaleRoomsAsAdmin(
   return deleted;
 }
 
-export function subscribeGameIdeas(
-  onUpdate: (ideas: AdminGameIdea[]) => void,
+function normalizeFeedbackStatus(raw: unknown): FeedbackStatus {
+  if (raw === 'in_progress' || raw === 'reviewed' || raw === 'planned') {
+    return 'in_progress';
+  }
+  if (raw === 'resolved') return 'resolved';
+  if (raw === 'archived') return 'archived';
+  return 'new';
+}
+
+function normalizeFeedbackType(raw: unknown): FeedbackType {
+  if (raw === 'bug' || raw === 'feature' || raw === 'idea') return raw;
+  return 'idea';
+}
+
+function normalizeFeedbackPlatform(raw: unknown): FeedbackPlatform {
+  if (raw === 'android' || raw === 'ios' || raw === 'desktop') return raw;
+  return 'desktop';
+}
+
+function normalizeFeedbackLocation(raw: unknown): FeedbackLocation {
+  if (raw === 'home' || raw === 'lobby' || raw === 'playing' || raw === 'finished') {
+    return raw;
+  }
+  return 'lobby';
+}
+
+function parseFeedbackContext(raw: unknown): FeedbackContextData | undefined {
+  if (!raw || typeof raw !== 'object') return undefined;
+  const obj = raw as Record<string, unknown>;
+  return {
+    appVersion: typeof obj.appVersion === 'string' ? obj.appVersion : '',
+    screen: typeof obj.screen === 'string' ? obj.screen : '',
+    platform: normalizeFeedbackPlatform(obj.platform),
+    isStandalonePwa: Boolean(obj.isStandalonePwa),
+    location: normalizeFeedbackLocation(obj.location),
+    roomCode: typeof obj.roomCode === 'string' && obj.roomCode ? obj.roomCode : undefined,
+    activeGameId:
+      typeof obj.activeGameId === 'string' && obj.activeGameId
+        ? obj.activeGameId
+        : undefined,
+    gamePhase: typeof obj.gamePhase === 'string' && obj.gamePhase ? obj.gamePhase : undefined,
+    playerRole: typeof obj.playerRole === 'string' ? obj.playerRole : '',
+    senderUid: typeof obj.senderUid === 'string' ? obj.senderUid : '',
+    senderName: typeof obj.senderName === 'string' ? obj.senderName : '',
+  };
+}
+
+function parseIdeaSummary(raw: unknown): AdminIdeaSummary | undefined {
+  if (!raw || typeof raw !== 'object') return undefined;
+  const s = raw as Record<string, unknown>;
+  const howToPlay = Array.isArray(s.howToPlay)
+    ? s.howToPlay.filter(
+        (step): step is string => typeof step === 'string' && Boolean(step.trim())
+      )
+    : undefined;
+  const result: AdminIdeaSummary = {
+    title: typeof s.title === 'string' && s.title.trim() ? s.title.trim() : undefined,
+    tagline:
+      typeof s.tagline === 'string' && s.tagline.trim() ? s.tagline.trim() : undefined,
+    concept:
+      typeof s.concept === 'string' && s.concept.trim() ? s.concept.trim() : undefined,
+    howToPlay: howToPlay && howToPlay.length > 0 ? howToPlay : undefined,
+    playersAndDuration:
+      typeof s.playersAndDuration === 'string' && s.playersAndDuration.trim()
+        ? s.playersAndDuration.trim()
+        : undefined,
+    aiFeasibility:
+      typeof s.aiFeasibility === 'string' && s.aiFeasibility.trim()
+        ? s.aiFeasibility.trim()
+        : undefined,
+  };
+  if (
+    !result.title &&
+    !result.tagline &&
+    !result.concept &&
+    !result.howToPlay &&
+    !result.playersAndDuration &&
+    !result.aiFeasibility
+  ) {
+    return undefined;
+  }
+  return result;
+}
+
+function parseIdeaTranscript(raw: unknown): IdeaChatMessage[] | undefined {
+  if (!Array.isArray(raw)) return undefined;
+  const list = raw
+    .filter(
+      (m): m is { role: 'user' | 'assistant'; content: string } =>
+        Boolean(m) &&
+        typeof m === 'object' &&
+        ((m as { role?: unknown }).role === 'user' ||
+          (m as { role?: unknown }).role === 'assistant') &&
+        typeof (m as { content?: unknown }).content === 'string' &&
+        Boolean((m as { content: string }).content.trim())
+    )
+    .map((m) => ({ role: m.role, content: m.content.trim() }));
+  return list.length > 0 ? list : undefined;
+}
+
+export function subscribeFeedbackItems(
+  onUpdate: (items: AdminFeedbackItem[]) => void,
   onError?: (err: Error) => void
 ): () => void {
-  const q = query(collection(db, 'game_ideas'), limit(100));
-  return onSnapshot(
-    q,
+  let reports: AdminFeedbackItem[] = [];
+  let legacyIdeas: AdminFeedbackItem[] = [];
+
+  const emitMerged = () => {
+    const merged = [...reports, ...legacyIdeas].sort(
+      (a, b) => b.createdAt - a.createdAt
+    );
+    onUpdate(merged);
+  };
+
+  const reportsQuery = query(collection(db, 'feedback_reports'), limit(150));
+  const unsubReports = onSnapshot(
+    reportsQuery,
     (snap) => {
-      const items: AdminGameIdea[] = snap.docs
-        .map((docSnap) => {
-          const data = docSnap.data() as Record<string, unknown>;
-          const rawStatus = data.status;
-          const status: GameIdeaStatus =
-            rawStatus === 'reviewed' ||
-            rawStatus === 'planned' ||
-            rawStatus === 'archived'
-              ? rawStatus
-              : 'new';
-          return {
-            id: docSnap.id,
-            senderName: typeof data.senderName === 'string' ? data.senderName : 'Anonim',
-            senderUid: typeof data.senderUid === 'string' ? data.senderUid : '',
-            roomCode: typeof data.roomCode === 'string' ? data.roomCode : '',
-            summary:
-              data.summary && typeof data.summary === 'object'
-                ? (data.summary as AdminGameIdea['summary'])
-                : undefined,
-            transcript: Array.isArray(data.transcript)
-              ? (data.transcript as AdminGameIdea['transcript'])
+      reports = snap.docs.map((docSnap) => {
+        const data = docSnap.data() as Record<string, unknown>;
+        const ctx = parseFeedbackContext(data.context);
+        const ideaSummary = parseIdeaSummary(data.ideaSummary);
+        const transcript = parseIdeaTranscript(data.transcript);
+        return {
+          id: docSnap.id,
+          sourceCollection: 'feedback_reports',
+          type: normalizeFeedbackType(data.type),
+          gameId:
+            typeof data.gameId === 'string' && data.gameId.trim()
+              ? data.gameId.trim()
+              : 'general',
+          title:
+            typeof data.title === 'string' && data.title.trim()
+              ? data.title.trim()
+              : ideaSummary?.title || 'Başlıksız Bildirim',
+          description:
+            typeof data.description === 'string' && data.description.trim()
+              ? data.description
+              : ideaSummary?.concept || ideaSummary?.tagline || '',
+          screenshotDataUrl:
+            typeof data.screenshotDataUrl === 'string' &&
+            data.screenshotDataUrl.startsWith('data:image/')
+              ? data.screenshotDataUrl
               : undefined,
-            status,
-            adminNote: typeof data.adminNote === 'string' ? data.adminNote : '',
-            createdAt: typeof data.createdAt === 'number' ? data.createdAt : 0,
-            createdAtIso: typeof data.createdAtIso === 'string' ? data.createdAtIso : undefined,
-            updatedAt: typeof data.updatedAt === 'number' ? data.updatedAt : undefined,
-            updatedBy: typeof data.updatedBy === 'string' ? data.updatedBy : undefined,
-          };
-        })
-        .sort((a, b) => b.createdAt - a.createdAt);
-      onUpdate(items);
+          context: ctx,
+          senderName:
+            typeof data.senderName === 'string' && data.senderName.trim()
+              ? data.senderName.trim()
+              : ctx?.senderName || 'Anonim',
+          senderUid:
+            typeof data.senderUid === 'string'
+              ? data.senderUid
+              : ctx?.senderUid || '',
+          roomCode: ctx?.roomCode || '',
+          status: normalizeFeedbackStatus(data.status),
+          adminNote: typeof data.adminNote === 'string' ? data.adminNote : '',
+          createdAt: typeof data.createdAt === 'number' ? data.createdAt : 0,
+          createdAtIso:
+            typeof data.createdAtIso === 'string' ? data.createdAtIso : undefined,
+          updatedAt: typeof data.updatedAt === 'number' ? data.updatedAt : undefined,
+          updatedBy: typeof data.updatedBy === 'string' ? data.updatedBy : undefined,
+          ideaSummary,
+          transcript,
+        };
+      });
+      emitMerged();
     },
     (err) => {
       onError?.(err);
     }
   );
+
+  const legacyQuery = query(collection(db, 'game_ideas'), limit(100));
+  const unsubLegacy = onSnapshot(
+    legacyQuery,
+    (snap) => {
+      legacyIdeas = snap.docs.map((docSnap) => {
+        const data = docSnap.data() as Record<string, unknown>;
+        const ideaSummary = parseIdeaSummary(data.summary);
+        const transcript = parseIdeaTranscript(data.transcript);
+        const firstUserMsg = transcript?.find((m) => m.role === 'user')?.content;
+
+        const roomCode = typeof data.roomCode === 'string' ? data.roomCode : '';
+        return {
+          id: docSnap.id,
+          sourceCollection: 'game_ideas',
+          type: 'idea',
+          gameId: 'general',
+          title: ideaSummary?.title || 'Başlıksız Oyun Fikri',
+          description:
+            ideaSummary?.concept || ideaSummary?.tagline || firstUserMsg || '',
+          senderName:
+            typeof data.senderName === 'string' && data.senderName.trim()
+              ? data.senderName.trim()
+              : 'Anonim',
+          senderUid: typeof data.senderUid === 'string' ? data.senderUid : '',
+          roomCode,
+          status: normalizeFeedbackStatus(data.status),
+          adminNote: typeof data.adminNote === 'string' ? data.adminNote : '',
+          createdAt: typeof data.createdAt === 'number' ? data.createdAt : 0,
+          createdAtIso:
+            typeof data.createdAtIso === 'string' ? data.createdAtIso : undefined,
+          updatedAt: typeof data.updatedAt === 'number' ? data.updatedAt : undefined,
+          updatedBy: typeof data.updatedBy === 'string' ? data.updatedBy : undefined,
+          ideaSummary,
+          transcript,
+        };
+      });
+      emitMerged();
+    },
+    (err) => {
+      onError?.(err);
+    }
+  );
+
+  return () => {
+    unsubReports();
+    unsubLegacy();
+  };
 }
 
-export async function updateGameIdeaAsAdmin(
-  ideaId: string,
-  updates: { status: GameIdeaStatus; adminNote: string },
+export async function updateFeedbackItemAsAdmin(
+  item: Pick<AdminFeedbackItem, 'id' | 'sourceCollection'>,
+  updates: { status: FeedbackStatus; adminNote: string },
   adminEmail: string
 ): Promise<void> {
-  await updateDoc(doc(db, 'game_ideas', ideaId), {
+  await updateDoc(doc(db, item.sourceCollection, item.id), {
     status: updates.status,
     adminNote: updates.adminNote.trim().slice(0, 2000),
     updatedAt: Date.now(),
@@ -358,8 +549,10 @@ export async function updateGameIdeaAsAdmin(
   });
 }
 
-export async function deleteGameIdeaAsAdmin(ideaId: string): Promise<void> {
-  await deleteDoc(doc(db, 'game_ideas', ideaId));
+export async function deleteFeedbackItemAsAdmin(
+  item: Pick<AdminFeedbackItem, 'id' | 'sourceCollection'>
+): Promise<void> {
+  await deleteDoc(doc(db, item.sourceCollection, item.id));
 }
 
 export function subscribeAdminsList(

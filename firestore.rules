@@ -1,7 +1,7 @@
 rules_version = '2';
 
 // ===============================================================
-// Assumed Data Model / Varsayılan Veri Modeli (Game Hub v2.5.0)
+// Assumed Data Model / Varsayılan Veri Modeli (Game Hub v2.6+)
 // ===============================================================
 //
 // Auth:
@@ -80,7 +80,7 @@ rules_version = '2';
 //      - roomCode: string (optional, <= 16 chars)
 //      - summary: map (optional)
 //      - transcript: list (optional, <= 100 items)
-//      - status: string (optional, create: 'new', admin update: 'new' | 'reviewed' | 'planned' | 'archived')
+//      - status: string (optional, create: 'new', admin update: 'new' | 'in_progress' | 'resolved' | 'archived' | 'reviewed' | 'planned')
 //      - createdAt: int (optional, > 0, immutable, epoch ms)
 //      - createdAtIso: string (optional, <= 40 chars)
 //      - adminNote: string (admin update only, <= 2000 chars)
@@ -124,6 +124,46 @@ rules_version = '2';
 //      - expiredCleanedCount: int (optional, 0..5000) - temizlenen süresi dolmuş abonelik sayısı
 //      - senderEmail: string (required, 1..120 chars, immutable) - gönderen yönetici e-postası
 //      - createdAt: int (required, > 0, immutable, epoch ms)
+//
+// 8. Collection: feedback_reports/{reportId}
+//    Document ID: otomatik Firestore ID
+//    Access: Oturum açmış herhangi bir kullanıcı kendi UID'siyle oluşturabilir (`create`, `status == 'new'`);
+//            okuma (`read`, get + list), durum/not güncelleme (`update`) ve silme (`delete`) yalnızca
+//            yetkili yöneticilere (`isAdmin`) açıktır.
+//    Fields (create: 13 anahtar, admin update: +3 yönetici alanı, toplam 16 anahtar):
+//      - type: string (required, immutable, enum: 'bug' | 'feature' | 'idea') - bildirim türü
+//      - gameId: string (required, 1..64 chars) - ilgili oyun ID'si veya 'general'
+//      - title: string (required, 1..120 chars) - bildirim başlığı
+//      - description: string (required, 1..2500 chars) - ayrıntılı açıklama
+//      - screenshotDataUrl: string (optional, 1..300000 chars, `^data:image/(webp|jpeg|jpg|png);base64,.+`) - sıkıştırılmış ekran görüntüsü
+//      - ideaSummary: map (optional, immutable, yalnızca `type == 'idea'`, 6 izinli anahtar) - Fikir Atölyesi yapılandırılmış oyun özeti:
+//          * title: string (optional, <= 120 chars)
+//          * tagline: string (optional, <= 300 chars)
+//          * concept: string (optional, <= 2000 chars)
+//          * howToPlay: list (optional, <= 10 items)
+//          * playersAndDuration: string (optional, <= 100 chars)
+//          * aiFeasibility: string (optional, <= 400 chars)
+//      - transcript: list (optional, immutable, yalnızca `type == 'idea'`, <= 100 items) - Fikir Atölyesi sohbet dökümü
+//      - context: map (required, immutable, 11 izinli anahtar; 8 zorunlu) - istemci ortamı ve oyun bağlamı:
+//          * appVersion: string (required, 1..32 chars)
+//          * screen: string (required, 1..32 chars)
+//          * platform: string (required, enum: 'android' | 'ios' | 'desktop')
+//          * isStandalonePwa: bool (required)
+//          * location: string (required, enum: 'home' | 'lobby' | 'playing' | 'finished')
+//          * roomCode: string (optional, <= 16 chars)
+//          * activeGameId: string (optional, <= 64 chars)
+//          * gamePhase: string (optional, <= 64 chars)
+//          * playerRole: string (required, 1..40 chars)
+//          * senderUid: string (required, create: == request.auth.uid, 1..128 chars)
+//          * senderName: string (required, <= 80 chars)
+//      - senderUid: string (required, create: == request.auth.uid, 1..128 chars, immutable)
+//      - senderName: string (required, <= 80 chars)
+//      - status: string (required, create: 'new', admin update: 'new' | 'in_progress' | 'resolved' | 'archived')
+//      - createdAt: int (required, > 0, immutable, epoch ms)
+//      - createdAtIso: string (optional, <= 40 chars)
+//      - adminNote: string (admin update only, <= 2000 chars)
+//      - updatedAt: int (admin update only, > 0, epoch ms)
+//      - updatedBy: string (admin update only, <= 120 chars)
 //
 // ===============================================================
 
@@ -373,7 +413,7 @@ service cloud.firestore {
         && (!('roomCode' in data) || (data.roomCode is string && data.roomCode.size() <= 16))
         && (!('summary' in data) || data.summary is map)
         && (!('transcript' in data) || (data.transcript is list && data.transcript.size() <= 100))
-        && (!('status' in data) || data.status in ['new', 'reviewed', 'planned', 'archived'])
+        && (!('status' in data) || data.status in ['new', 'in_progress', 'resolved', 'archived', 'reviewed', 'planned'])
         && (!('createdAt' in data) || (data.createdAt is int && data.createdAt > 0))
         && (!('createdAtIso' in data) || (data.createdAtIso is string && data.createdAtIso.size() <= 40))
         && (!('adminNote' in data) || (data.adminNote is string && data.adminNote.size() <= 2000))
@@ -487,6 +527,166 @@ service cloud.firestore {
         && data.senderEmail.size() <= 120
         && data.createdAt is int
         && data.createdAt > 0;
+    }
+
+    function isValidFeedbackContext(ctx, requireCallerUid) {
+      return ctx is map
+        && hasOnlyAllowedFields(ctx, [
+          'appVersion',
+          'screen',
+          'platform',
+          'isStandalonePwa',
+          'location',
+          'roomCode',
+          'activeGameId',
+          'gamePhase',
+          'playerRole',
+          'senderUid',
+          'senderName'
+        ])
+        && ctx.keys().hasAll([
+          'appVersion',
+          'screen',
+          'platform',
+          'isStandalonePwa',
+          'location',
+          'playerRole',
+          'senderUid',
+          'senderName'
+        ])
+        && ctx.appVersion is string
+        && ctx.appVersion.size() >= 1
+        && ctx.appVersion.size() <= 32
+        && ctx.screen is string
+        && ctx.screen.size() >= 1
+        && ctx.screen.size() <= 32
+        && ctx.platform is string
+        && ctx.platform in ['android', 'ios', 'desktop']
+        && ctx.isStandalonePwa is bool
+        && ctx.location is string
+        && ctx.location in ['home', 'lobby', 'playing', 'finished']
+        && (!('roomCode' in ctx) || (ctx.roomCode is string && ctx.roomCode.size() <= 16))
+        && (!('activeGameId' in ctx) || (ctx.activeGameId is string && ctx.activeGameId.size() <= 64))
+        && (!('gamePhase' in ctx) || (ctx.gamePhase is string && ctx.gamePhase.size() <= 64))
+        && ctx.playerRole is string
+        && ctx.playerRole.size() >= 1
+        && ctx.playerRole.size() <= 40
+        && ctx.senderUid is string
+        && ctx.senderUid.size() >= 1
+        && ctx.senderUid.size() <= 128
+        && (!requireCallerUid || ctx.senderUid == request.auth.uid)
+        && ctx.senderName is string
+        && ctx.senderName.size() <= 80;
+    }
+
+    function isValidIdeaSummary(summary) {
+      return summary is map
+        && hasOnlyAllowedFields(summary, [
+          'title',
+          'tagline',
+          'concept',
+          'howToPlay',
+          'playersAndDuration',
+          'aiFeasibility'
+        ])
+        && (!('title' in summary) || (summary.title is string && summary.title.size() <= 120))
+        && (!('tagline' in summary) || (summary.tagline is string && summary.tagline.size() <= 300))
+        && (!('concept' in summary) || (summary.concept is string && summary.concept.size() <= 2000))
+        && (!('howToPlay' in summary) || (summary.howToPlay is list && summary.howToPlay.size() <= 10))
+        && (!('playersAndDuration' in summary) || (summary.playersAndDuration is string && summary.playersAndDuration.size() <= 100))
+        && (!('aiFeasibility' in summary) || (summary.aiFeasibility is string && summary.aiFeasibility.size() <= 400));
+    }
+
+    function isValidFeedbackReportBase(data, requireCallerUid) {
+      return data is map
+        && data.keys().hasAll([
+          'type',
+          'gameId',
+          'title',
+          'description',
+          'context',
+          'senderUid',
+          'senderName',
+          'status',
+          'createdAt'
+        ])
+        && data.type is string
+        && data.type in ['bug', 'feature', 'idea']
+        && data.gameId is string
+        && data.gameId.size() >= 1
+        && data.gameId.size() <= 64
+        && data.title is string
+        && data.title.size() >= 1
+        && data.title.size() <= 120
+        && data.description is string
+        && data.description.size() >= 1
+        && data.description.size() <= 2500
+        && (!('screenshotDataUrl' in data) || (
+          data.screenshotDataUrl is string
+          && data.screenshotDataUrl.size() >= 1
+          && data.screenshotDataUrl.size() <= 300000
+          && data.screenshotDataUrl.matches('^data:image/(webp|jpeg|jpg|png);base64,.+')
+        ))
+        && (!('ideaSummary' in data) || (data.type == 'idea' && isValidIdeaSummary(data.ideaSummary)))
+        && (!('transcript' in data) || (data.type == 'idea' && data.transcript is list && data.transcript.size() <= 100))
+        && isValidFeedbackContext(data.context, requireCallerUid)
+        && data.senderUid is string
+        && data.senderUid.size() >= 1
+        && data.senderUid.size() <= 128
+        && (!requireCallerUid || data.senderUid == request.auth.uid)
+        && data.senderName is string
+        && data.senderName.size() <= 80
+        && data.createdAt is int
+        && data.createdAt > 0
+        && (!('createdAtIso' in data) || (data.createdAtIso is string && data.createdAtIso.size() <= 40));
+    }
+
+    function isValidFeedbackReportCreate(data) {
+      return isValidFeedbackReportBase(data, true)
+        && hasOnlyAllowedFields(data, [
+          'type',
+          'gameId',
+          'title',
+          'description',
+          'screenshotDataUrl',
+          'ideaSummary',
+          'transcript',
+          'context',
+          'senderUid',
+          'senderName',
+          'status',
+          'createdAt',
+          'createdAtIso'
+        ])
+        && data.status is string
+        && data.status == 'new';
+    }
+
+    function isValidFeedbackReportUpdate(data) {
+      return isValidFeedbackReportBase(data, false)
+        && hasOnlyAllowedFields(data, [
+          'type',
+          'gameId',
+          'title',
+          'description',
+          'screenshotDataUrl',
+          'ideaSummary',
+          'transcript',
+          'context',
+          'senderUid',
+          'senderName',
+          'status',
+          'createdAt',
+          'createdAtIso',
+          'adminNote',
+          'updatedAt',
+          'updatedBy'
+        ])
+        && data.status is string
+        && data.status in ['new', 'in_progress', 'resolved', 'archived']
+        && (!('adminNote' in data) || (data.adminNote is string && data.adminNote.size() <= 2000))
+        && (!('updatedAt' in data) || (data.updatedAt is int && data.updatedAt > 0))
+        && (!('updatedBy' in data) || (data.updatedBy is string && data.updatedBy.size() <= 120));
     }
 
     // ===============================================================
@@ -642,6 +842,30 @@ service cloud.firestore {
       allow update: if isAdmin()
         && isValidPushLog(request.resource.data)
         && areImmutableFieldsUnchanged(['createdAt', 'senderEmail']);
+
+      allow delete: if isAdmin();
+    }
+
+    // ===============================================================
+    // Birleşik Geri Bildirim & Hata Bildirimleri (`feedback_reports/{reportId}`)
+    // ===============================================================
+    // Oturum açmış kullanıcılar kendi UID'siyle yeni geri bildirim/hata raporu oluşturabilir;
+    // okuma (get + list), durum/not güncelleme ve silme yalnızca yetkili yöneticilere (`isAdmin`) açıktır.
+    match /feedback_reports/{reportId} {
+      allow create: if isAuthenticated()
+        && isValidFeedbackReportCreate(request.resource.data);
+
+      allow read: if isAdmin();
+
+      allow update: if isAdmin()
+        && isValidFeedbackReportUpdate(request.resource.data)
+        && areImmutableFieldsUnchanged(['senderUid', 'createdAt', 'type', 'context', 'ideaSummary', 'transcript'])
+        && request.resource.data.diff(resource.data).affectedKeys().hasOnly([
+          'status',
+          'adminNote',
+          'updatedAt',
+          'updatedBy'
+        ]);
 
       allow delete: if isAdmin();
     }
