@@ -75,9 +75,15 @@ const CODE_PEGS: PegDef[] = [
   },
 ];
 
-const RACE_DURATION_SEC = 180;
+const ROUND_DURATION_OPTIONS = [120, 180, 240] as const;
+const DEFAULT_ROUND_DURATION_SEC = 180;
 const DUEL_SETTING_DURATION_SEC = 60;
-const DUEL_SOLVE_DURATION_SEC = 150;
+
+function normalizeRoundDurationSec(raw: unknown, fallback = DEFAULT_ROUND_DURATION_SEC): number {
+  const n = Math.round(Number(raw));
+  if (n === 120 || n === 180 || n === 240) return n;
+  return fallback;
+}
 
 function formatCountdown(totalSec: number): string {
   const safe = Math.max(0, Math.floor(totalSec));
@@ -92,6 +98,7 @@ interface PlayerCodeProgress {
   bestMisplaced: number;
   status: 'playing' | 'cracked' | 'failed';
   finishedAt: number;
+  elapsedSec?: number;
 }
 
 interface DuelTurnSummary {
@@ -123,8 +130,14 @@ interface ScoreBreakdown {
   base: number;
   remainingBonus: number;
   speedBonus: number;
+  firstCrackBonus: number;
   partialBonus: number;
   total: number;
+  cracked: boolean;
+  attemptsCount: number;
+  elapsedSec: number;
+  bestExact: number;
+  bestMisplaced: number;
 }
 
 interface CodeBreakerState {
@@ -133,6 +146,7 @@ interface CodeBreakerState {
   codeLength: 4 | 5;
   allowRepeats: boolean;
   maxAttempts: 8 | 10;
+  roundDurationSec: number;
   roundId: string;
   roundStartedAt: number;
   roundEndsAt: number;
@@ -144,6 +158,7 @@ interface CodeBreakerState {
   scores: Record<string, number>;
   scoreBreakdowns: Record<string, ScoreBreakdown>;
   winnerUid?: string;
+  firstCrackerUid?: string;
   finishReason?: string;
   briefingPassed?: boolean;
 }
@@ -154,6 +169,7 @@ const DEFAULT_STATE: CodeBreakerState = {
   codeLength: 4,
   allowRepeats: false,
   maxAttempts: 8,
+  roundDurationSec: DEFAULT_ROUND_DURATION_SEC,
   roundId: '',
   roundStartedAt: 0,
   roundEndsAt: 0,
@@ -165,6 +181,7 @@ const DEFAULT_STATE: CodeBreakerState = {
   scores: {},
   scoreBreakdowns: {},
   winnerUid: '',
+  firstCrackerUid: '',
   finishReason: '',
 };
 
@@ -218,12 +235,19 @@ function evaluateGuess(
   return { exact, misplaced };
 }
 
+function getHitQualityScore(exact: number, misplaced: number): number {
+  return exact * 3 + misplaced;
+}
+
 function isBetterHit(
   exactA: number,
   misplacedA: number,
   exactB: number,
   misplacedB: number
 ): boolean {
+  const scoreA = getHitQualityScore(exactA, misplacedA);
+  const scoreB = getHitQualityScore(exactB, misplacedB);
+  if (scoreA !== scoreB) return scoreA > scoreB;
   if (exactA !== exactB) return exactA > exactB;
   return misplacedA > misplacedB;
 }
@@ -232,42 +256,97 @@ interface CrackScoreConfig {
   crackBasePoints: number;
   remainingAttemptBonus: number;
   speedBonusMax: number;
+  firstCrackBonus: number;
+  exactMatchPoints: number;
+  colorMatchPoints: number;
 }
 
-function computeCrackBreakdown(
-  maxAttempts: number,
-  attemptsCount: number,
-  elapsedSec: number,
-  cfg: CrackScoreConfig = {
-    crackBasePoints: 100,
-    remainingAttemptBonus: 15,
-    speedBonusMax: 25,
-  }
-): ScoreBreakdown {
+const DEFAULT_SCORE_CFG: CrackScoreConfig = {
+  crackBasePoints: 500,
+  remainingAttemptBonus: 50,
+  speedBonusMax: 300,
+  firstCrackBonus: 50,
+  exactMatchPoints: 70,
+  colorMatchPoints: 25,
+};
+
+function computeCrackBreakdown(params: {
+  maxAttempts: number;
+  attemptsCount: number;
+  elapsedSec: number;
+  totalDurationSec: number;
+  isFirstCracker: boolean;
+  codeLength: number;
+  cfg?: CrackScoreConfig;
+}): ScoreBreakdown {
+  const cfg = params.cfg || DEFAULT_SCORE_CFG;
   const base = cfg.crackBasePoints;
-  const remainingAttempts = Math.max(0, maxAttempts - attemptsCount);
+  const remainingAttempts = Math.max(0, params.maxAttempts - params.attemptsCount);
   const remainingBonus = remainingAttempts * cfg.remainingAttemptBonus;
+  const safeTotal = Math.max(1, params.totalDurationSec);
+  const clampedElapsed = Math.max(0, Math.min(safeTotal, Math.round(params.elapsedSec)));
+  const remainingSec = Math.max(0, safeTotal - clampedElapsed);
   const speedBonus =
     cfg.speedBonusMax <= 0
       ? 0
-      : Math.max(1, Math.min(cfg.speedBonusMax, Math.round(cfg.speedBonusMax - elapsedSec / 5)));
+      : Math.round((remainingSec / safeTotal) * cfg.speedBonusMax);
+  const firstCrackBonus = params.isFirstCracker ? cfg.firstCrackBonus : 0;
+
   return {
     base,
     remainingBonus,
     speedBonus,
+    firstCrackBonus,
     partialBonus: 0,
-    total: base + remainingBonus + speedBonus,
+    total: base + remainingBonus + speedBonus + firstCrackBonus,
+    cracked: true,
+    attemptsCount: params.attemptsCount,
+    elapsedSec: clampedElapsed,
+    bestExact: params.codeLength,
+    bestMisplaced: 0,
   };
 }
 
-function computePartialBreakdown(bestExact: number, bestMisplaced: number): ScoreBreakdown {
-  const partialBonus = Math.min(85, bestExact * 20 + bestMisplaced * 8);
+function computePartialBreakdown(params: {
+  attemptsCount: number;
+  bestExact: number;
+  bestMisplaced: number;
+  cfg?: CrackScoreConfig;
+}): ScoreBreakdown {
+  const cfg = params.cfg || DEFAULT_SCORE_CFG;
+  if (params.attemptsCount <= 0) {
+    return {
+      base: 0,
+      remainingBonus: 0,
+      speedBonus: 0,
+      firstCrackBonus: 0,
+      partialBonus: 0,
+      total: 0,
+      cracked: false,
+      attemptsCount: 0,
+      elapsedSec: 0,
+      bestExact: 0,
+      bestMisplaced: 0,
+    };
+  }
+  const rawPartial =
+    params.bestExact * cfg.exactMatchPoints +
+    params.bestMisplaced * cfg.colorMatchPoints;
+  const partialCap = Math.max(0, cfg.crackBasePoints - 50);
+  const partialBonus = Math.min(rawPartial, partialCap);
+
   return {
     base: 0,
     remainingBonus: 0,
     speedBonus: 0,
+    firstCrackBonus: 0,
     partialBonus,
     total: partialBonus,
+    cracked: false,
+    attemptsCount: params.attemptsCount,
+    elapsedSec: 0,
+    bestExact: params.bestExact,
+    bestMisplaced: params.bestMisplaced,
   };
 }
 
@@ -344,29 +423,44 @@ export function CodeBreaker({
     getNumParam(gameParams, 'defaultCodeLength', 4) === 5 ? 5 : 4;
   const defaultMaxAttempts: 8 | 10 =
     getNumParam(gameParams, 'defaultMaxAttempts', 8) === 10 ? 10 : 8;
+  const defaultRoundDurationSec = normalizeRoundDurationSec(
+    getNumParam(gameParams, 'defaultRoundDurationSec', DEFAULT_ROUND_DURATION_SEC)
+  );
   const defaultAllowRepeats = getBoolParam(gameParams, 'defaultAllowRepeats', false);
   const crackScoreCfg: CrackScoreConfig = {
-    crackBasePoints: getNumParam(gameParams, 'crackBasePoints', 100),
-    remainingAttemptBonus: getNumParam(gameParams, 'remainingAttemptBonus', 15),
-    speedBonusMax: getNumParam(gameParams, 'speedBonusMax', 25),
+    crackBasePoints: getNumParam(gameParams, 'crackBasePoints', 500),
+    remainingAttemptBonus: getNumParam(gameParams, 'remainingAttemptBonus', 50),
+    speedBonusMax: getNumParam(gameParams, 'speedBonusMax', 300),
+    firstCrackBonus: getNumParam(gameParams, 'firstCrackBonus', 50),
+    exactMatchPoints: getNumParam(gameParams, 'exactMatchPoints', 70),
+    colorMatchPoints: getNumParam(gameParams, 'colorMatchPoints', 25),
   };
 
   const [muted, setMutedState] = useState<boolean>(getMuted());
   const [draft, setDraft] = useState<number[]>([]);
   const [attempts, setAttempts] = useState<LocalAttempt[]>([]);
   const [elapsedSec, setElapsedSec] = useState<number>(0);
-  const [timeLeft, setTimeLeft] = useState<number>(RACE_DURATION_SEC);
+  const [timeLeft, setTimeLeft] = useState<number>(defaultRoundDurationSec);
   const [actionError, setActionError] = useState<string>('');
   const [submitting, setSubmitting] = useState<boolean>(false);
+  const [confirmEarlyFinish, setConfirmEarlyFinish] = useState<boolean>(false);
 
   const rawState = room.gameState as Partial<CodeBreakerState> | undefined;
   const state: CodeBreakerState = rawState?.phase
-    ? { ...DEFAULT_STATE, ...(rawState as CodeBreakerState) }
+    ? {
+        ...DEFAULT_STATE,
+        ...(rawState as CodeBreakerState),
+        roundDurationSec: normalizeRoundDurationSec(
+          rawState.roundDurationSec,
+          defaultRoundDurationSec
+        ),
+      }
     : {
         ...DEFAULT_STATE,
         codeLength: defaultCodeLength,
         allowRepeats: defaultAllowRepeats,
         maxAttempts: defaultMaxAttempts,
+        roundDurationSec: defaultRoundDurationSec,
         ...(rawState || {}),
       };
 
@@ -374,6 +468,10 @@ export function CodeBreaker({
   const codeLength: 4 | 5 = state.codeLength === 5 ? 5 : 4;
   const allowRepeats = Boolean(state.allowRepeats);
   const maxAttempts: 8 | 10 = state.maxAttempts === 10 ? 10 : 8;
+  const roundDurationSec = normalizeRoundDurationSec(
+    state.roundDurationSec,
+    defaultRoundDurationSec
+  );
 
   const players = useMemo(() => Object.values(room.players || {}), [room.players]);
   const isActivePlayer = Boolean(room.players?.[uid]);
@@ -412,7 +510,7 @@ export function CodeBreaker({
   const autoFinishRef = useRef<string>('');
   const cleanedSecretRoundRef = useRef<string>('');
   const timeoutHandledRef = useRef<string>('');
-  const lastTickSecRef = useRef<number>(RACE_DURATION_SEC);
+  const lastTickSecRef = useRef<number>(defaultRoundDurationSec);
   const prevPhaseRef = useRef<string>(state.phase);
   const hostLastSecretRef = useRef<{ roundId: string; targetCode: number[] } | null>(null);
   const setterSecretRef = useRef<{ roundId: string; targetCode: number[] } | null>(null);
@@ -435,6 +533,7 @@ export function CodeBreaker({
     setDraft([]);
     setActionError('');
     setSubmitting(false);
+    setConfirmEarlyFinish(false);
     busyRef.current = false;
 
     if (state.phase === 'playing' && state.roundId) {
@@ -448,9 +547,7 @@ export function CodeBreaker({
   const activePhaseDuration =
     state.phase === 'setting' && mode === 'duel'
       ? DUEL_SETTING_DURATION_SEC
-      : mode === 'duel'
-      ? DUEL_SOLVE_DURATION_SEC
-      : RACE_DURATION_SEC;
+      : roundDurationSec;
 
   useEffect(() => {
     const isTimedPhase =
@@ -544,10 +641,11 @@ export function CodeBreaker({
     }
   }, [state.phase, state.roundId, isHost, clearPlayerSecrets]);
 
-  // Ortak Kasa Yarışı: İlk kıran veya tüm aktif oyuncular bitirdiğinde anında final
-  const anyRacePlayerCracked = useMemo(() => {
-    if (state.phase !== 'playing' || mode !== 'race') return false;
-    return players.some((p) => state.progress?.[p.uid]?.status === 'cracked');
+  // Ortak Kasa Yarışı: Yalnızca TÜM aktif oyuncular bitirdiğinde (veya süre dolduğunda) sonuçlara geçilir;
+  // erken kıran diğer oyuncuların oyununu kesmez!
+  const raceCrackedCount = useMemo(() => {
+    if (state.phase !== 'playing' || mode !== 'race') return 0;
+    return players.filter((p) => state.progress?.[p.uid]?.status === 'cracked').length;
   }, [state.phase, mode, players, state.progress]);
 
   const raceFinishedCount = useMemo(() => {
@@ -564,18 +662,17 @@ export function CodeBreaker({
   }, [state.phase, mode, players.length, raceFinishedCount]);
 
   useEffect(() => {
-    if (!isHost || (!anyRacePlayerCracked && !allRacePlayersFinished) || !state.roundId) return;
+    if (!isHost || !allRacePlayersFinished || !state.roundId) return;
     if (autoFinishRef.current === state.roundId) return;
 
-    const delayMs = anyRacePlayerCracked ? 50 : 350;
     const timer = setTimeout(() => {
       if (autoFinishRef.current === state.roundId) return;
       autoFinishRef.current = state.roundId;
       void handleFinishRace(true);
-    }, delayMs);
+    }, 450);
 
     return () => clearTimeout(timer);
-  }, [isHost, anyRacePlayerCracked, allRacePlayersFinished, state.roundId]);
+  }, [isHost, allRacePlayersFinished, state.roundId]);
 
   function addPegToDraft(pegId: number) {
     setDraft((prev) => {
@@ -606,28 +703,40 @@ export function CodeBreaker({
   function buildDuelFinalScores(
     summaries: DuelTurnSummary[],
     activePlayers: typeof players,
-    targetMaxAttempts: number
+    targetMaxAttempts: number,
+    targetDurationSec: number,
+    targetCodeLen: number
   ): { finalScores: Record<string, number>; breakdowns: Record<string, ScoreBreakdown> } {
-    const anyCracked = summaries.some((s) => s.cracked);
     const finalScores: Record<string, number> = {};
     const breakdowns: Record<string, ScoreBreakdown> = {};
 
     activePlayers.forEach((p) => {
       finalScores[p.uid] = 0;
+      breakdowns[p.uid] = computePartialBreakdown({
+        attemptsCount: 0,
+        bestExact: 0,
+        bestMisplaced: 0,
+        cfg: crackScoreCfg,
+      });
     });
 
     summaries.forEach((s) => {
       const bd = s.cracked
-        ? computeCrackBreakdown(targetMaxAttempts, s.attemptsCount, s.elapsedSec, crackScoreCfg)
-        : !anyCracked && s.attemptsCount > 0
-        ? computePartialBreakdown(s.bestExact, s.bestMisplaced)
-        : {
-            base: 0,
-            remainingBonus: 0,
-            speedBonus: 0,
-            partialBonus: 0,
-            total: 0,
-          };
+        ? computeCrackBreakdown({
+            maxAttempts: targetMaxAttempts,
+            attemptsCount: s.attemptsCount,
+            elapsedSec: s.elapsedSec,
+            totalDurationSec: targetDurationSec,
+            isFirstCracker: false,
+            codeLength: targetCodeLen,
+            cfg: crackScoreCfg,
+          })
+        : computePartialBreakdown({
+            attemptsCount: s.attemptsCount,
+            bestExact: s.bestExact,
+            bestMisplaced: s.bestMisplaced,
+            cfg: crackScoreCfg,
+          });
       finalScores[s.solverUid] = bd.total;
       breakdowns[s.solverUid] = bd;
     });
@@ -640,6 +749,7 @@ export function CodeBreaker({
     codeLength?: 4 | 5;
     allowRepeats?: boolean;
     maxAttempts?: 8 | 10;
+    roundDurationSec?: number;
   }) {
     if (!isHost || busyRef.current) return;
     const activePlayers = playersRef.current;
@@ -647,6 +757,10 @@ export function CodeBreaker({
     const chosenLength = overrides?.codeLength ?? codeLength;
     const chosenRepeats = overrides?.allowRepeats ?? allowRepeats;
     const chosenMaxAttempts = overrides?.maxAttempts ?? maxAttempts;
+    const chosenDurationSec = normalizeRoundDurationSec(
+      overrides?.roundDurationSec ?? roundDurationSec,
+      defaultRoundDurationSec
+    );
 
     if (chosenMode === 'duel' && activePlayers.length !== 2) {
       setActionError(
@@ -657,6 +771,7 @@ export function CodeBreaker({
 
     busyRef.current = true;
     setActionError('');
+    setConfirmEarlyFinish(false);
 
     try {
       const now = Date.now();
@@ -703,9 +818,10 @@ export function CodeBreaker({
           codeLength: chosenLength,
           allowRepeats: chosenRepeats,
           maxAttempts: chosenMaxAttempts,
+          roundDurationSec: chosenDurationSec,
           roundId,
           roundStartedAt: now,
-          roundEndsAt: now + RACE_DURATION_SEC * 1000,
+          roundEndsAt: now + chosenDurationSec * 1000,
           duelOrder: [],
           duelTurn: 0,
           progress: initialProgress,
@@ -714,6 +830,7 @@ export function CodeBreaker({
           scores: initialScores,
           scoreBreakdowns: {},
           winnerUid: '',
+          firstCrackerUid: '',
           finishReason: '',
           briefingPassed: true,
           configSnapshot: buildGameSnapshot('code-breaker'),
@@ -738,6 +855,7 @@ export function CodeBreaker({
           codeLength: chosenLength,
           allowRepeats: chosenRepeats,
           maxAttempts: chosenMaxAttempts,
+          roundDurationSec: chosenDurationSec,
           roundId,
           roundStartedAt: now,
           roundEndsAt: now + DUEL_SETTING_DURATION_SEC * 1000,
@@ -749,6 +867,7 @@ export function CodeBreaker({
           scores: initialScores,
           scoreBreakdowns: {},
           winnerUid: '',
+          firstCrackerUid: '',
           finishReason: '',
           briefingPassed: true,
           configSnapshot: buildGameSnapshot('code-breaker'),
@@ -809,11 +928,15 @@ export function CodeBreaker({
       sound.swoosh();
       setDraft([]);
 
+      const solveDurSec = normalizeRoundDurationSec(
+        latest.roundDurationSec,
+        defaultRoundDurationSec
+      );
       await updateGameState({
         ...latest,
         phase: 'playing',
         roundStartedAt: now,
-        roundEndsAt: now + DUEL_SOLVE_DURATION_SEC * 1000,
+        roundEndsAt: now + solveDurSec * 1000,
         progress: {
           [duelSolverUid]: {
             attemptsCount: 0,
@@ -866,12 +989,16 @@ export function CodeBreaker({
         });
       }
 
+      const solveDurSec = normalizeRoundDurationSec(
+        latest.roundDurationSec,
+        defaultRoundDurationSec
+      );
       setterSecretRef.current = { roundId: latest.roundId, targetCode };
       await updateGameState({
         ...latest,
         phase: 'playing',
         roundStartedAt: now,
-        roundEndsAt: now + DUEL_SOLVE_DURATION_SEC * 1000,
+        roundEndsAt: now + solveDurSec * 1000,
         progress: {
           [solverId]: {
             attemptsCount: 0,
@@ -943,8 +1070,12 @@ export function CodeBreaker({
         : 'playing';
 
       const now = Date.now();
+      const activeDurSec = normalizeRoundDurationSec(
+        latest.roundDurationSec,
+        defaultRoundDurationSec
+      );
       const roundElapsedSec = latest.roundStartedAt
-        ? Math.max(0, Math.round((now - latest.roundStartedAt) / 1000))
+        ? Math.max(0, Math.min(activeDurSec, Math.round((now - latest.roundStartedAt) / 1000)))
         : 0;
       const progressPayload: PlayerCodeProgress = {
         attemptsCount,
@@ -952,87 +1083,18 @@ export function CodeBreaker({
         bestMisplaced,
         status: nextStatus,
         finishedAt: nextStatus === 'playing' ? 0 : now,
+        ...(nextStatus === 'cracked' ? { elapsedSec: roundElapsedSec } : {}),
       };
 
       if (mode === 'race') {
-        if (isCracked) {
-          // Ortak Kasa Yarışı: İlk kıran anında oyunu bitirir ve tek kazanan ilan edilir!
-          const activePlayers = playersRef.current;
-          const winnerBreakdown = computeCrackBreakdown(
-            maxAttempts,
-            attemptsCount,
-            roundElapsedSec,
-            crackScoreCfg
-          );
-          const finalScores: Record<string, number> = {};
-          const breakdowns: Record<string, ScoreBreakdown> = {};
-
-          activePlayers.forEach((p) => {
-            if (p.uid === uid) {
-              finalScores[p.uid] = winnerBreakdown.total;
-              breakdowns[p.uid] = winnerBreakdown;
-            } else {
-              finalScores[p.uid] = 0;
-              breakdowns[p.uid] = {
-                base: 0,
-                remainingBonus: 0,
-                speedBonus: 0,
-                partialBonus: 0,
-                total: 0,
-              };
-            }
-          });
-
-          await updateGameState({
-            ...latest,
-            phase: 'finished',
-            progress: {
-              ...latest.progress,
-              [uid]: progressPayload,
-            },
-            revealedCode: [...latestSecret.targetCode],
-            scores: finalScores,
-            scoreBreakdowns: breakdowns,
-            winnerUid: uid,
-            finishReason: 'cracked',
-          });
-        } else {
-          await patchGameState(`progress.${uid}`, progressPayload);
-        }
+        // Ortak Kasa Yarışı: Biri şifreyi kırsa bile oyun diğer oyuncular için kesilmez!
+        // Yalnızca bu oyuncunun ilerlemesi atomik olarak yazılır; gizli şifre açığa çıkarılmaz.
+        await patchGameState(`progress.${uid}`, progressPayload);
       } else {
-        // Düello 2. turunda matematiksel olarak 1. tur kazananı geçilemiyorsa gereksiz devam etme
-        const firstTurn = (latest.turnSummaries || []).find((t) => t.turnIndex === 0);
-        let mathematicallyLostTurn2 = false;
-        if (
-          latest.duelTurn === 1 &&
-          nextStatus === 'playing' &&
-          firstTurn?.cracked
-        ) {
-          const firstTurnScore = computeCrackBreakdown(
-            maxAttempts,
-            firstTurn.attemptsCount,
-            firstTurn.elapsedSec,
-            crackScoreCfg
-          ).total;
-          const maxFutureTurn2Score = computeCrackBreakdown(
-            maxAttempts,
-            attemptsCount + 1,
-            roundElapsedSec,
-            crackScoreCfg
-          ).total;
-          if (maxFutureTurn2Score < firstTurnScore) {
-            mathematicallyLostTurn2 = true;
-          }
-        }
-
-        // Düello modu: Tur bittiyse (veya 2. turda galip matematiksel kesinleştiyse) anında sonuçlandır
-        if (nextStatus === 'playing' && !mathematicallyLostTurn2) {
+        // Düello modu: Çözücü şifreyi kırdığında veya hakları bittiğinde tur sonuçlanır
+        if (nextStatus === 'playing') {
           await patchGameState(`progress.${uid}`, progressPayload);
         } else {
-          const finalTurnProgress: PlayerCodeProgress = mathematicallyLostTurn2
-            ? { ...progressPayload, status: 'failed', finishedAt: now }
-            : progressPayload;
-
           const summary: DuelTurnSummary = {
             turnIndex: latest.duelTurn,
             setterUid: duelSetterUid,
@@ -1056,7 +1118,7 @@ export function CodeBreaker({
               phase: 'turn_reveal',
               progress: {
                 ...latest.progress,
-                [uid]: finalTurnProgress,
+                [uid]: progressPayload,
               },
               turnSummaries: updatedSummaries,
               revealedCode: [...latestSecret.targetCode],
@@ -1065,7 +1127,9 @@ export function CodeBreaker({
             const { finalScores, breakdowns } = buildDuelFinalScores(
               updatedSummaries,
               playersRef.current,
-              maxAttempts
+              maxAttempts,
+              activeDurSec,
+              codeLength
             );
             const sortedWinners = Object.entries(finalScores).sort((a, b) => b[1] - a[1]);
             const topWinnerUid =
@@ -1076,18 +1140,14 @@ export function CodeBreaker({
               phase: 'finished',
               progress: {
                 ...latest.progress,
-                [uid]: finalTurnProgress,
+                [uid]: progressPayload,
               },
               turnSummaries: updatedSummaries,
               revealedCode: [...latestSecret.targetCode],
               scores: finalScores,
               scoreBreakdowns: breakdowns,
-              winnerUid: mathematicallyLostTurn2 ? firstTurn?.solverUid || topWinnerUid : topWinnerUid,
-              finishReason: mathematicallyLostTurn2
-                ? 'mathematically_decided'
-                : isCracked
-                ? 'cracked'
-                : 'all_failed',
+              winnerUid: topWinnerUid,
+              finishReason: isCracked ? 'cracked' : 'all_failed',
             });
           }
         }
@@ -1135,9 +1195,13 @@ export function CodeBreaker({
 
       const solverProg = latest.progress?.[solverId];
       const now = Date.now();
+      const solveDurSec = normalizeRoundDurationSec(
+        latest.roundDurationSec,
+        defaultRoundDurationSec
+      );
       const roundElapsedSec = latest.roundStartedAt
-        ? Math.max(0, Math.round((now - latest.roundStartedAt) / 1000))
-        : DUEL_SOLVE_DURATION_SEC;
+        ? Math.max(0, Math.min(solveDurSec, Math.round((now - latest.roundStartedAt) / 1000)))
+        : solveDurSec;
 
       const finalProgress: PlayerCodeProgress = {
         attemptsCount: solverProg?.attemptsCount || 0,
@@ -1177,11 +1241,17 @@ export function CodeBreaker({
         });
       } else {
         const targetMaxAttempts = latest.maxAttempts === 10 ? 10 : 8;
+        const targetLen = latest.codeLength === 5 ? 5 : 4;
         const { finalScores, breakdowns } = buildDuelFinalScores(
           updatedSummaries,
           playersRef.current,
-          targetMaxAttempts
+          targetMaxAttempts,
+          solveDurSec,
+          targetLen
         );
+        const sortedWinners = Object.entries(finalScores).sort((a, b) => b[1] - a[1]);
+        const topWinnerUid =
+          sortedWinners.length > 0 && sortedWinners[0][1] > 0 ? sortedWinners[0][0] : '';
 
         await updateGameState({
           ...latest,
@@ -1194,6 +1264,8 @@ export function CodeBreaker({
           revealedCode: solverSecretCode,
           scores: finalScores,
           scoreBreakdowns: breakdowns,
+          winnerUid: topWinnerUid,
+          finishReason: 'timeout',
         });
         if (isHost && clearPlayerSecrets) {
           void clearPlayerSecrets();
@@ -1213,10 +1285,17 @@ export function CodeBreaker({
     busyRef.current = true;
     try {
       const targetMaxAttempts = latest.maxAttempts === 10 ? 10 : 8;
+      const targetLen = latest.codeLength === 5 ? 5 : 4;
+      const solveDurSec = normalizeRoundDurationSec(
+        latest.roundDurationSec,
+        defaultRoundDurationSec
+      );
       const { finalScores, breakdowns } = buildDuelFinalScores(
         latest.turnSummaries || [],
         playersRef.current,
-        targetMaxAttempts
+        targetMaxAttempts,
+        solveDurSec,
+        targetLen
       );
       await updateGameState({
         ...latest,
@@ -1270,7 +1349,7 @@ export function CodeBreaker({
     }
   }
 
-  async function handleFinishRace(force = false) {
+  async function handleFinishRace(force = false, reasonOverride?: 'timeout' | 'host_ended') {
     const latest = stateRef.current;
     const activePlayers = playersRef.current;
     const latestSecret = secretRef.current;
@@ -1284,17 +1363,19 @@ export function CodeBreaker({
         const prog = latest.progress?.[p.uid];
         return prog && (prog.status === 'cracked' || prog.status === 'failed');
       });
-    const anyCrackedAlready = activePlayers.some(
-      (p) => latest.progress?.[p.uid]?.status === 'cracked'
-    );
-    if (!force && !allDone && !anyCrackedAlready) return;
+    if (!force && !allDone) return;
 
     busyRef.current = true;
     autoFinishRef.current = latest.roundId;
+    setConfirmEarlyFinish(false);
 
     try {
       const targetLen = latest.codeLength === 5 ? 5 : 4;
       const targetMaxAttempts = latest.maxAttempts === 10 ? 10 : 8;
+      const totalDurationSec = normalizeRoundDurationSec(
+        latest.roundDurationSec,
+        defaultRoundDurationSec
+      );
       const revealedCode =
         latestSecret &&
         latestSecret.roundId === latest.roundId &&
@@ -1305,62 +1386,82 @@ export function CodeBreaker({
           ? [...hostLastSecretRef.current.targetCode]
           : [];
 
-      const anyCracked = activePlayers.some(
-        (p) => latest.progress?.[p.uid]?.status === 'cracked'
-      );
+      const crackers = activePlayers
+        .filter((p) => latest.progress?.[p.uid]?.status === 'cracked')
+        .sort((a, b) => {
+          const progA = latest.progress?.[a.uid];
+          const progB = latest.progress?.[b.uid];
+          const timeDiff = (progA?.finishedAt || 0) - (progB?.finishedAt || 0);
+          if (timeDiff !== 0) return timeDiff;
+          return (progA?.attemptsCount || 99) - (progB?.attemptsCount || 99);
+        });
+      const firstCrackerUid = crackers[0]?.uid || '';
+
       const finalScores: Record<string, number> = {};
       const breakdowns: Record<string, ScoreBreakdown> = {};
 
       activePlayers.forEach((p) => {
         const prog = latest.progress?.[p.uid];
         if (!prog || prog.attemptsCount === 0) {
+          const emptyBd = computePartialBreakdown({
+            attemptsCount: 0,
+            bestExact: 0,
+            bestMisplaced: 0,
+            cfg: crackScoreCfg,
+          });
           finalScores[p.uid] = 0;
-          breakdowns[p.uid] = {
-            base: 0,
-            remainingBonus: 0,
-            speedBonus: 0,
-            partialBonus: 0,
-            total: 0,
-          };
+          breakdowns[p.uid] = emptyBd;
           return;
         }
 
         if (prog.status === 'cracked') {
-          const endTs = prog.finishedAt > 0 ? prog.finishedAt : Date.now();
-          const sec = latest.roundStartedAt
-            ? Math.max(0, Math.round((endTs - latest.roundStartedAt) / 1000))
-            : 0;
-          const bd = computeCrackBreakdown(
-            targetMaxAttempts,
-            prog.attemptsCount,
-            sec,
-            crackScoreCfg
-          );
-          finalScores[p.uid] = bd.total;
-          breakdowns[p.uid] = bd;
-        } else if (!anyCracked) {
-          const bd = computePartialBreakdown(prog.bestExact, prog.bestMisplaced);
+          const sec =
+            typeof prog.elapsedSec === 'number' && Number.isFinite(prog.elapsedSec)
+              ? prog.elapsedSec
+              : latest.roundStartedAt
+              ? Math.max(
+                  0,
+                  Math.min(
+                    totalDurationSec,
+                    Math.round(((prog.finishedAt || Date.now()) - latest.roundStartedAt) / 1000)
+                  )
+                )
+              : 0;
+          const bd = computeCrackBreakdown({
+            maxAttempts: targetMaxAttempts,
+            attemptsCount: prog.attemptsCount,
+            elapsedSec: sec,
+            totalDurationSec,
+            isFirstCracker: p.uid === firstCrackerUid,
+            codeLength: targetLen,
+            cfg: crackScoreCfg,
+          });
           finalScores[p.uid] = bd.total;
           breakdowns[p.uid] = bd;
         } else {
-          finalScores[p.uid] = 0;
-          breakdowns[p.uid] = {
-            base: 0,
-            remainingBonus: 0,
-            speedBonus: 0,
-            partialBonus: 0,
-            total: 0,
-          };
+          // Şifreyi kıramayanlar en yakın tahminiyle kısmi puan alır (üst sınır kırma taban puanının altında)
+          const bd = computePartialBreakdown({
+            attemptsCount: prog.attemptsCount,
+            bestExact: prog.bestExact,
+            bestMisplaced: prog.bestMisplaced,
+            cfg: crackScoreCfg,
+          });
+          finalScores[p.uid] = bd.total;
+          breakdowns[p.uid] = bd;
         }
       });
 
-      const firstCracker = activePlayers
-        .filter((p) => latest.progress?.[p.uid]?.status === 'cracked')
-        .sort(
-          (a, b) =>
-            (latest.progress?.[a.uid]?.finishedAt || 0) -
-            (latest.progress?.[b.uid]?.finishedAt || 0)
-        )[0];
+      const sortedByScore = Object.entries(finalScores).sort((a, b) => b[1] - a[1]);
+      const topWinnerUid =
+        sortedByScore.length > 0 && sortedByScore[0][1] > 0 ? sortedByScore[0][0] : '';
+
+      const resolvedFinishReason = reasonOverride
+        ? reasonOverride
+        : allDone
+        ? crackers.length > 0
+          ? 'all_finished'
+          : 'all_failed'
+        : 'timeout';
 
       await updateGameState({
         ...latest,
@@ -1368,8 +1469,9 @@ export function CodeBreaker({
         revealedCode,
         scores: finalScores,
         scoreBreakdowns: breakdowns,
-        winnerUid: firstCracker?.uid || '',
-        finishReason: firstCracker ? 'cracked' : allDone ? 'all_failed' : 'timeout',
+        winnerUid: topWinnerUid,
+        firstCrackerUid,
+        finishReason: resolvedFinishReason,
       });
 
       if (clearPlayerSecrets) {
@@ -1472,7 +1574,7 @@ export function CodeBreaker({
                   mode === 'race' ? 'text-violet-100' : 'text-zinc-600 dark:text-zinc-400'
                 }`}
               >
-                Herkes aynı gizli şifreyi kırmaya yarışır — ilk kıran oyunu anında kazanır (2–12 kişi).
+                Herkes ortak süre boyunca aynı gizli şifreyi kırmaya çalışır — hızlı ve az denemede kıran zirveye çıkar, kıramayanlar en yakın tahminle puan alır (2–12 kişi).
               </div>
             </button>
 
@@ -1521,8 +1623,8 @@ export function CodeBreaker({
           )}
         </div>
 
-        {/* KOD UZUNLUĞU / TEKRARLI RENK / TAHMİN HAKKI */}
-        <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+        {/* KOD UZUNLUĞU / TEKRARLI RENK / TAHMİN HAKKI / TUR SÜRESİ */}
+        <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
           <div className="space-y-2">
             <label className="block text-xs font-bold text-zinc-600 dark:text-zinc-400 uppercase tracking-wider">
               Kod Uzunluğu
@@ -1608,6 +1710,35 @@ export function CodeBreaker({
                   }`}
                 >
                   {cnt} Hak
+                </button>
+              ))}
+            </div>
+          </div>
+
+          <div className="space-y-2">
+            <label className="block text-xs font-bold text-zinc-600 dark:text-zinc-400 uppercase tracking-wider">
+              ⏱️ Tur Süresi
+            </label>
+            <div className="grid grid-cols-3 gap-2">
+              {ROUND_DURATION_OPTIONS.map((sec) => (
+                <button
+                  key={sec}
+                  type="button"
+                  disabled={!isHost}
+                  onClick={() => {
+                    if (!isHost) return;
+                    sound.select();
+                    void patchGameState('roundDurationSec', sec);
+                  }}
+                  className={`py-2.5 rounded-full font-extrabold text-xs border transition ${
+                    isHost ? 'bento-press cursor-pointer' : 'cursor-default'
+                  } ${
+                    roundDurationSec === sec
+                      ? 'bg-violet-600 dark:bg-violet-500 border-violet-700 dark:border-violet-400 text-white shadow-[0_3px_0_#4c1d95]'
+                      : 'bg-zinc-100 dark:bg-[#27272a] border-zinc-300 dark:border-zinc-700 text-zinc-800 dark:text-zinc-300'
+                  }`}
+                >
+                  {Math.round(sec / 60)} dk
                 </button>
               ))}
             </div>
@@ -2053,19 +2184,45 @@ export function CodeBreaker({
             {/* KULLANICI DURUMU VEYA GİRİŞ PANELİ */}
             {isMyRaceDone ? (
               <div
-                className={`p-4 rounded-2xl border text-center space-y-1 animate-pop-in ${
+                className={`p-5 rounded-3xl border-2 text-center space-y-2 animate-pop-in ${
                   myProgress?.status === 'cracked'
-                    ? 'bg-emerald-50 dark:bg-emerald-500/15 border-emerald-400 dark:border-emerald-500/45 text-emerald-950 dark:text-emerald-100'
-                    : 'bg-rose-50 dark:bg-rose-500/15 border-rose-300 dark:border-rose-500/40 text-rose-900 dark:text-rose-200'
+                    ? 'bg-emerald-50 dark:bg-emerald-500/15 border-emerald-400 dark:border-emerald-500/50 text-emerald-950 dark:text-emerald-100'
+                    : 'bg-amber-50 dark:bg-amber-500/12 border-amber-300 dark:border-amber-500/40 text-amber-950 dark:text-amber-100'
                 }`}
               >
-                <div className="font-black text-base">
-                  {myProgress?.status === 'cracked'
-                    ? `🔓 Harika! Kasayı ${myProgress.attemptsCount}. denemede kırdın!`
-                    : `🔒 ${maxAttempts} tahmin hakkın doldu — en iyi isabetin ${myProgress?.bestExact || 0} 🎯 ${myProgress?.bestMisplaced || 0} 🔄`}
+                <div className="text-3xl leading-none">
+                  {myProgress?.status === 'cracked' ? '🎉' : '🔒'}
                 </div>
-                <p className="text-xs font-semibold opacity-85">
-                  Diğer oyuncuların bitirmesi bekleniyor...
+                <div className="font-black text-base sm:text-lg">
+                  {myProgress?.status === 'cracked'
+                    ? '🎉 Şifreyi Kırdın! Diğerleri tahmin ediyor...'
+                    : '🔒 Tahmin Hakkın Doldu — Diğerleri tahmin ediyor...'}
+                </div>
+                <div className="flex flex-wrap items-center justify-center gap-2 text-xs font-extrabold">
+                  {myProgress?.status === 'cracked' ? (
+                    <>
+                      <span className="px-2.5 py-1 rounded-full bg-emerald-500/20 border border-emerald-500/40 font-mono">
+                        ✅ {myProgress.attemptsCount}/{maxAttempts} deneme
+                      </span>
+                      {typeof myProgress.elapsedSec === 'number' && (
+                        <span className="px-2.5 py-1 rounded-full bg-emerald-500/20 border border-emerald-500/40 font-mono">
+                          ⏱ {myProgress.elapsedSec} sn
+                        </span>
+                      )}
+                    </>
+                  ) : (
+                    <span className="px-2.5 py-1 rounded-full bg-amber-500/20 border border-amber-500/40 font-mono">
+                      🎯 En yakın tahminin: {myProgress?.bestExact || 0} tam, {myProgress?.bestMisplaced || 0} renk
+                    </span>
+                  )}
+                  <span className="px-2.5 py-1 rounded-full bg-black/5 dark:bg-white/10 font-mono">
+                    ⏳ Kalan Ortak Süre: {formatCountdown(timeLeft)}
+                  </span>
+                </div>
+                <p className="text-xs font-semibold opacity-80">
+                  {myProgress?.status === 'cracked'
+                    ? 'Gizli şifre diğer oyuncular bitirene kadar gizli kalır — aşağıdan canlı ilerlemeyi izleyebilirsin!'
+                    : 'Süre bittiğinde veya herkes tamamladığında en yakın tahmininle puanın hesaplanacak.'}
                 </p>
               </div>
             ) : !hasValidSecret ? (
@@ -2177,12 +2334,14 @@ export function CodeBreaker({
                 : 'bg-zinc-100/80 dark:bg-[#27272a]/70 border-zinc-200 dark:border-zinc-700/80 text-zinc-800 dark:text-zinc-200';
 
               const summaryText = isCracked
-                ? `🔓 ${prog.attemptsCount}. denemede kırdı!`
+                ? `✅ Kırdı • ${prog.attemptsCount}/${maxAttempts}${
+                    typeof prog.elapsedSec === 'number' ? ` (${prog.elapsedSec} sn)` : ''
+                  }`
                 : isFailed
-                ? `🔒 Bitti • ${prog.bestExact} 🎯 ${prog.bestMisplaced} 🔄`
+                ? `🔒 Bitti (${prog.attemptsCount}/${maxAttempts}) • ${prog.bestExact} 🎯 ${prog.bestMisplaced} 🔄`
                 : prog && prog.attemptsCount > 0
-                ? `${prog.attemptsCount}. deneme • ${prog.bestExact} 🎯 ${prog.bestMisplaced} 🔄`
-                : 'İlk tahmini hazırlıyor...';
+                ? `Deneme ${prog.attemptsCount}/${maxAttempts} • ${prog.bestExact} 🎯 ${prog.bestMisplaced} 🔄`
+                : `Deneme 0/${maxAttempts}`;
 
               return (
                 <div
@@ -2203,19 +2362,53 @@ export function CodeBreaker({
           </div>
 
           {isHost && mode === 'race' && (
-            <div className="flex justify-end">
-              <button
-                type="button"
-                disabled={!allRacePlayersFinished}
-                onClick={() => void handleFinishRace()}
-                className={`px-5 py-2.5 rounded-full bg-amber-500 hover:bg-amber-400 text-zinc-950 shadow-[0_4px_0_#9a3412] font-display font-extrabold text-xs sm:text-sm bento-press transition cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed ${
-                  allRacePlayersFinished ? 'ring-2 ring-amber-400/50 animate-pop-in' : ''
-                }`}
-              >
-                {allRacePlayersFinished
-                  ? '✨ Kasayı Aç ve Yarışı Bitir'
-                  : `Oyuncular şifreyi çözmeye devam ediyor (${raceFinishedCount}/${players.length} bitti)...`}
-              </button>
+            <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
+              <span className="text-[11px] font-bold text-zinc-600 dark:text-zinc-400">
+                {raceCrackedCount > 0
+                  ? `✅ ${raceCrackedCount} kişi kırdı • ${raceFinishedCount}/${players.length} tamamlandı`
+                  : `${raceFinishedCount}/${players.length} oyuncu tamamladı`}
+              </span>
+
+              {allRacePlayersFinished ? (
+                <button
+                  type="button"
+                  onClick={() => void handleFinishRace(true)}
+                  className="px-5 py-2.5 rounded-full bg-amber-500 hover:bg-amber-400 text-zinc-950 shadow-[0_4px_0_#9a3412] font-display font-extrabold text-xs sm:text-sm bento-press transition cursor-pointer ring-2 ring-amber-400/50 animate-pop-in"
+                >
+                  ✨ Sonuçları Aç
+                </button>
+              ) : confirmEarlyFinish ? (
+                <div className="flex items-center gap-2 animate-pop-in">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      sound.select();
+                      setConfirmEarlyFinish(false);
+                    }}
+                    className="px-3.5 py-2 rounded-full bg-zinc-200 dark:bg-zinc-800 hover:bg-zinc-300 dark:hover:bg-zinc-700 text-zinc-800 dark:text-zinc-200 font-extrabold text-xs transition cursor-pointer"
+                  >
+                    Vazgeç
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => void handleFinishRace(true, 'host_ended')}
+                    className="px-4 py-2 rounded-full bg-rose-600 hover:bg-rose-500 text-white shadow-[0_3px_0_#881337] font-display font-extrabold text-xs bento-press transition cursor-pointer"
+                  >
+                    ⏹️ Evet, Turu Bitir
+                  </button>
+                </div>
+              ) : (
+                <button
+                  type="button"
+                  onClick={() => {
+                    sound.select();
+                    setConfirmEarlyFinish(true);
+                  }}
+                  className="px-4 py-2 rounded-full bg-zinc-200/90 dark:bg-zinc-800 hover:bg-amber-400/25 dark:hover:bg-amber-500/20 border border-zinc-300 dark:border-zinc-700 text-zinc-800 dark:text-zinc-200 font-display font-extrabold text-xs transition cursor-pointer"
+                >
+                  ⏹️ Turu Şimdi Bitir
+                </button>
+              )}
             </div>
           )}
         </div>
@@ -2317,17 +2510,17 @@ export function CodeBreaker({
         </div>
       )}
 
-      {state.finishReason === 'cracked' && finishWinnerPlayer && mode === 'race' && (
-        <div className="p-3.5 rounded-2xl bg-emerald-100 dark:bg-emerald-500/15 border border-emerald-400/70 text-emerald-950 dark:text-emerald-100 text-center text-xs sm:text-sm font-extrabold animate-pop-in">
-          🔓 {finishWinnerPlayer.avatar ? `${finishWinnerPlayer.avatar} ` : ''}
-          {finishWinnerPlayer.name} gizli şifreyi ilk kıran oldu ve yarışı anında kazandı!
-        </div>
-      )}
-
-      {state.finishReason === 'mathematically_decided' && finishWinnerPlayer && mode === 'duel' && (
-        <div className="p-3.5 rounded-2xl bg-amber-100 dark:bg-amber-500/15 border border-amber-400/70 text-amber-950 dark:text-amber-100 text-center text-xs sm:text-sm font-extrabold animate-pop-in">
-          🏆 {finishWinnerPlayer.avatar ? `${finishWinnerPlayer.avatar} ` : ''}
-          {finishWinnerPlayer.name} geçilemeyecek puana ulaştığı için düello erken sonuçlandı!
+      {mode === 'race' && state.finishReason && (
+        <div className="p-3.5 rounded-2xl bg-violet-100/90 dark:bg-violet-500/15 border border-violet-300 dark:border-violet-400/45 text-violet-950 dark:text-violet-100 text-center text-xs sm:text-sm font-extrabold animate-pop-in">
+          {state.finishReason === 'timeout'
+            ? '⏱️ Ortak süre doldu — tüm oyuncuların puanları hesaplandı!'
+            : state.finishReason === 'host_ended'
+            ? '⏹️ Oda kurucusu turu sonlandırdı — puanlar mevcut ilerlemeye göre hesaplandı!'
+            : finishWinnerPlayer
+            ? `🏆 Tüm oyuncular tamamladı! Zirvede ${
+                finishWinnerPlayer.avatar ? `${finishWinnerPlayer.avatar} ` : ''
+              }${finishWinnerPlayer.name} var!`
+            : '🔓 Tur tamamlandı!'}
         </div>
       )}
 
@@ -2345,7 +2538,7 @@ export function CodeBreaker({
       )}
 
       <GamePodium
-        subtitle={`🔐 ${mode === 'race' ? 'Ortak Kasa Yarışı' : 'Şifre Kur & Çöz'} • ${codeLength} Hane`}
+        subtitle={`🔐 ${mode === 'race' ? 'Ortak Kasa Yarışı' : 'Şifre Kur & Çöz'} • ${codeLength} Hane • ${Math.round(roundDurationSec / 60)} dk`}
         players={players}
         scores={state.scores || {}}
         accent="indigo"
@@ -2353,33 +2546,95 @@ export function CodeBreaker({
 
       {/* PUAN DETAY ÖZETİ */}
       {Object.keys(state.scoreBreakdowns || {}).length > 0 && (
-        <div className="p-4 rounded-2xl bg-zinc-100/90 dark:bg-[#09090b]/70 border border-zinc-200 dark:border-zinc-800 space-y-2">
+        <div className="p-4 rounded-2xl bg-zinc-100/90 dark:bg-[#09090b]/70 border border-zinc-200 dark:border-zinc-800 space-y-2.5">
           <div className="text-[11px] font-extrabold uppercase tracking-wider text-zinc-600 dark:text-zinc-400">
-            Puan Kırılımı
+            Puan Kırılımı & Performans Özeti
           </div>
-          <div className="flex flex-wrap gap-2">
-            {players.map((p) => {
-              const bd = state.scoreBreakdowns?.[p.uid];
-              if (!bd) return null;
-              return (
-                <div
-                  key={p.uid}
-                  className="px-3 py-1.5 rounded-full bg-white dark:bg-[#27272a] border border-zinc-200 dark:border-zinc-700 text-xs font-bold flex items-center gap-1.5 text-zinc-800 dark:text-zinc-200"
-                >
-                  <span>
-                    {p.avatar ? `${p.avatar} ` : ''}
-                    {p.name}:
-                  </span>
-                  <span className="font-mono text-violet-700 dark:text-violet-300">
-                    {bd.base > 0
-                      ? `${bd.base} + ${bd.remainingBonus} hak + ${bd.speedBonus}⚡ = ${bd.total}`
-                      : bd.partialBonus > 0
-                      ? `Yakın isabet +${bd.partialBonus}`
-                      : '0 puan'}
-                  </span>
-                </div>
-              );
-            })}
+          <div className="space-y-2">
+            {[...players]
+              .sort((a, b) => (state.scores?.[b.uid] || 0) - (state.scores?.[a.uid] || 0))
+              .map((p) => {
+                const bd = state.scoreBreakdowns?.[p.uid];
+                if (!bd) return null;
+                const prog = state.progress?.[p.uid];
+                const isCracked = bd.cracked ?? bd.base > 0;
+                const attemptsUsed = bd.attemptsCount ?? prog?.attemptsCount ?? 0;
+                const solvedSec = bd.elapsedSec ?? prog?.elapsedSec ?? 0;
+                const exactBest = bd.bestExact ?? prog?.bestExact ?? 0;
+                const colorBest = bd.bestMisplaced ?? prog?.bestMisplaced ?? 0;
+                const isFirst = Boolean(state.firstCrackerUid && state.firstCrackerUid === p.uid);
+
+                return (
+                  <div
+                    key={p.uid}
+                    className={`p-3 rounded-2xl border flex flex-col sm:flex-row sm:items-center justify-between gap-2 text-xs ${
+                      isCracked
+                        ? 'bg-emerald-50/80 dark:bg-emerald-500/10 border-emerald-300/80 dark:border-emerald-500/35'
+                        : bd.partialBonus > 0
+                        ? 'bg-white dark:bg-[#27272a]/90 border-zinc-200 dark:border-zinc-700'
+                        : 'bg-white/70 dark:bg-[#1f1f24] border-zinc-200/80 dark:border-zinc-800 opacity-85'
+                    }`}
+                  >
+                    <div className="space-y-0.5 min-w-0">
+                      <div className="flex flex-wrap items-center gap-1.5 font-extrabold text-zinc-900 dark:text-white">
+                        <span className="truncate">
+                          {p.avatar ? `${p.avatar} ` : ''}
+                          {p.name}
+                          {p.uid === uid ? ' (Sen)' : ''}
+                        </span>
+                        {isFirst && mode === 'race' && (
+                          <span className="px-2 py-0.5 rounded-full bg-amber-400/25 border border-amber-400/60 text-amber-900 dark:text-amber-200 text-[10px] font-black">
+                            🥇 İlk Kıran
+                          </span>
+                        )}
+                      </div>
+                      <div className="text-[11px] font-bold text-zinc-600 dark:text-zinc-300">
+                        {isCracked
+                          ? `✅ ${attemptsUsed}. deneme • ${solvedSec} sn`
+                          : attemptsUsed > 0
+                          ? `🎯 En yakın: ${exactBest} tam, ${colorBest} renk (${attemptsUsed} deneme)`
+                          : '— Tahmin yapılmadı'}
+                      </div>
+                    </div>
+
+                    <div className="flex flex-wrap items-center gap-1.5 sm:justify-end font-mono text-[11px] font-extrabold shrink-0">
+                      {isCracked ? (
+                        <>
+                          <span className="px-2 py-0.5 rounded-lg bg-white/90 dark:bg-zinc-900 border border-zinc-200 dark:border-zinc-700 text-zinc-700 dark:text-zinc-300">
+                            {bd.base} taban
+                          </span>
+                          {bd.remainingBonus > 0 && (
+                            <span className="px-2 py-0.5 rounded-lg bg-sky-500/15 text-sky-800 dark:text-sky-300">
+                              +{bd.remainingBonus} hak
+                            </span>
+                          )}
+                          {bd.speedBonus > 0 && (
+                            <span className="px-2 py-0.5 rounded-lg bg-amber-500/15 text-amber-800 dark:text-amber-300">
+                              +{bd.speedBonus}⚡ hız
+                            </span>
+                          )}
+                          {(bd.firstCrackBonus || 0) > 0 && (
+                            <span className="px-2 py-0.5 rounded-lg bg-violet-500/15 text-violet-800 dark:text-violet-300">
+                              +{bd.firstCrackBonus}🥇
+                            </span>
+                          )}
+                          <span className="px-2.5 py-0.5 rounded-lg bg-emerald-500 text-zinc-950 font-black">
+                            = {bd.total} pt
+                          </span>
+                        </>
+                      ) : bd.partialBonus > 0 ? (
+                        <span className="px-2.5 py-0.5 rounded-lg bg-violet-500/15 border border-violet-400/40 text-violet-800 dark:text-violet-200 font-black">
+                          Yakın tahmin: +{bd.partialBonus} pt
+                        </span>
+                      ) : (
+                        <span className="px-2.5 py-0.5 rounded-lg bg-zinc-200 dark:bg-zinc-800 text-zinc-600 dark:text-zinc-400">
+                          0 pt
+                        </span>
+                      )}
+                    </div>
+                  </div>
+                );
+              })}
           </div>
         </div>
       )}
@@ -2406,6 +2661,7 @@ export function CodeBreaker({
                 codeLength,
                 allowRepeats,
                 maxAttempts,
+                roundDurationSec,
                 briefingPassed: true,
               } as unknown as Record<string, unknown>)
             }

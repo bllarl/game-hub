@@ -7,6 +7,7 @@ import {
   doc,
   type DocumentReference,
   getDoc,
+  getDocFromServer,
   getDocs,
   increment,
   limit,
@@ -46,6 +47,7 @@ import type {
   RefereePersona,
   Room,
   RoomStatus,
+  RoomSyncMeta,
 } from './types';
 
 export interface UseRoomOptions {
@@ -245,6 +247,10 @@ export function useRoom(options?: UseRoomOptions) {
   const [uid, setUid] = useState<string | null>(null);
   const [roomCode, setRoomCode] = useState<string | null>(null);
   const [room, setRoom] = useState<Room | null>(null);
+  const [roomSyncMeta, setRoomSyncMeta] = useState<RoomSyncMeta>({
+    fromCache: false,
+    hasPendingWrites: false,
+  });
   const [error, setError] = useState<string | null>(null);
   const [loading, setLoading] = useState<boolean>(false);
   const [hostMigrationNotice, setHostMigrationNotice] = useState<string | null>(null);
@@ -335,6 +341,7 @@ export function useRoom(options?: UseRoomOptions) {
       prevHostRef.current = null;
       setHostMigrationNotice(null);
       setRoom(null);
+      setRoomSyncMeta({ fromCache: false, hasPendingWrites: false });
       return;
     }
 
@@ -343,8 +350,14 @@ export function useRoom(options?: UseRoomOptions) {
 
     const unsubscribe = onSnapshot(
       roomDocRef,
+      { includeMetadataChanges: true },
       (snap) => {
         if (leavingRef.current) return;
+
+        setRoomSyncMeta({
+          fromCache: snap.metadata.fromCache,
+          hasPendingWrites: snap.metadata.hasPendingWrites,
+        });
 
         if (!snap.exists()) {
           if (snap.metadata.fromCache && !confirmedMemberRef.current) return;
@@ -456,13 +469,39 @@ export function useRoom(options?: UseRoomOptions) {
       }
     };
 
+    const handleOnlineReconnect = async () => {
+      if (leavingRef.current) return;
+      void syncServerClock();
+      void sendHeartbeat();
+      try {
+        const freshSnap = await getDocFromServer(doc(db, 'rooms', roomCode));
+        if (leavingRef.current) return;
+        if (!freshSnap.exists()) return;
+        const freshRaw = freshSnap.data() as Room;
+        const stillMember = Boolean(
+          freshRaw.players?.[uid] || freshRaw.spectators?.[uid]
+        );
+        if (stillMember) {
+          setRoomSyncMeta({ fromCache: false, hasPendingWrites: false });
+          setRoom({
+            ...freshRaw,
+            gameState: toLocalTimestamps(freshRaw.gameState || {}),
+          });
+        }
+      } catch {
+        // onSnapshot yeniden bağlandığında güncel sunucu durumunu aktarır
+      }
+    };
+
     window.addEventListener('focus', handleVisibility);
+    window.addEventListener('online', handleOnlineReconnect);
     document.addEventListener('visibilitychange', handleVisibility);
 
     return () => {
       clearTimeout(initialTimer);
       clearInterval(interval);
       window.removeEventListener('focus', handleVisibility);
+      window.removeEventListener('online', handleOnlineReconnect);
       document.removeEventListener('visibilitychange', handleVisibility);
     };
   }, [roomCode, uid]);
@@ -1645,6 +1684,7 @@ export function useRoom(options?: UseRoomOptions) {
 
   return {
     room,
+    roomSyncMeta,
     uid,
     error,
     loading,

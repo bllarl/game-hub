@@ -8,6 +8,20 @@ export interface ReleaseNote {
 
 export const RELEASES: ReleaseNote[] = [
 {
+    version: '2.6.1',
+    date: '08.12.2026',
+    title: 'Vitrin Liste Görünümü, Süreli Şifre Avcısı & Operasyon: Sıfır Senkronizasyon Güncellemesi',
+    highlights: [
+      'Oyun Vitrini sağ üst köşesine Izgara (2’li) ve Liste (Sıralı) görünüm seçicisi eklendi; seçtiğin görünüm tarayıcında otomatik hatırlanır.',
+      '🔐 Şifre Avcısı artık herkesin ortak süre (2 / 3 / 4 dk) boyunca yarışabileceği şekilde yenilendi — biri şifreyi erken kırsa bile diğer oyuncular tahmin yapmaya devam eder.',
+      'Şifre Avcısı’na adil çok katmanlı puanlama geldi: Şifreyi kıranlar taban puan + kalan tahmin hakkı + hız bonusu + ilk kıran liderlik bonusu alır; kıramayanlar ise en yakın tahminleriyle kısmi puan toplar.',
+    ],
+    fixes: [
+      '💣 Operasyon: Sıfır oyununda Teknisyen son modülü çözdüğünde bağlantı dalgalanması veya eşzamanlı güncellemeler nedeniyle ekranın diğer oyunculardan kopması giderildi; tüm hamleler ve oyun sonu artık sunucu onayıyla atomik olarak kaydedilir.',
+      'Operasyon: Sıfır’da anlık bağlantı kopması yaşanırsa görünür uyarı, otomatik/manuel tekrar gönderme ve geri bağlanınca odanın gerçek durumuna anında senkronizasyon eklendi.',
+    ],
+},
+{
     version: '2.6.0',
     date: '08.12.2026',
     title: 'Yeni İş Birliği Oyunu: 💣 Operasyon: Sıfır & Yenilenen Üst Menü',

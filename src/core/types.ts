@@ -154,10 +154,16 @@ export interface GamePlugin {
   component: ComponentType<GameComponentProps>;
 }
 
+export interface RoomSyncMeta {
+  fromCache: boolean;
+  hasPendingWrites: boolean;
+}
+
 export interface GameComponentProps {
   room: Room;
   uid: string;
   isHost: boolean;
+  roomSyncMeta?: RoomSyncMeta;
   updateGameState: (newState: Record<string, unknown>) => Promise<void>;
   patchGameState: (path: string, value: unknown) => Promise<void>;
   updateRoomStatus: (status: RoomStatus) => Promise<void>;

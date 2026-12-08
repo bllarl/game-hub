@@ -61,7 +61,52 @@ const CONFETTI_COLORS = [
 
 const STORAGE_NAME_KEY = 'gamehub_player_name';
 const STORAGE_AVATAR_KEY = 'gamehub_player_avatar';
+const STORAGE_SHOWCASE_VIEW_KEY = 'gamehub_showcase_view';
 const PLAYER_STALE_MS = 16000;
+
+type ShowcaseViewMode = 'grid' | 'list';
+
+function LayoutGridIcon({ className = 'w-3.5 h-3.5' }: { className?: string }) {
+  return (
+    <svg
+      viewBox="0 0 24 24"
+      fill="none"
+      stroke="currentColor"
+      strokeWidth="2.2"
+      strokeLinecap="round"
+      strokeLinejoin="round"
+      aria-hidden="true"
+      className={className}
+    >
+      <rect width="7" height="7" x="3" y="3" rx="1" />
+      <rect width="7" height="7" x="14" y="3" rx="1" />
+      <rect width="7" height="7" x="14" y="14" rx="1" />
+      <rect width="7" height="7" x="3" y="14" rx="1" />
+    </svg>
+  );
+}
+
+function ListIcon({ className = 'w-3.5 h-3.5' }: { className?: string }) {
+  return (
+    <svg
+      viewBox="0 0 24 24"
+      fill="none"
+      stroke="currentColor"
+      strokeWidth="2.2"
+      strokeLinecap="round"
+      strokeLinejoin="round"
+      aria-hidden="true"
+      className={className}
+    >
+      <path d="M3 12h.01" />
+      <path d="M3 18h.01" />
+      <path d="M3 6h.01" />
+      <path d="M8 12h13" />
+      <path d="M8 18h13" />
+      <path d="M8 6h13" />
+    </svg>
+  );
+}
 
 interface PresenceMeta {
   id: PlayerPresenceStatus;
@@ -701,6 +746,7 @@ export default function App({
 
   const {
     room,
+    roomSyncMeta,
     uid,
     error,
     loading,
@@ -793,6 +839,14 @@ export default function App({
   const [marathonRetryTick, setMarathonRetryTick] = useState(0);
   const [selectedCategory, setSelectedCategory] = useState<'all' | GameCategory>('all');
   const [groupFitOnly, setGroupFitOnly] = useState(false);
+  const [showcaseView, setShowcaseView] = useState<ShowcaseViewMode>(() => {
+    try {
+      const saved = localStorage.getItem(STORAGE_SHOWCASE_VIEW_KEY);
+      return saved === 'list' ? 'list' : 'grid';
+    } catch {
+      return 'grid';
+    }
+  });
   const [showDraftGames, setShowDraftGames] = useState(false);
   const [dismissedAnnouncementKey, setDismissedAnnouncementKey] = useState('');
 
@@ -846,6 +900,14 @@ export default function App({
       // ignore
     }
   }, [avatar]);
+
+  useEffect(() => {
+    try {
+      localStorage.setItem(STORAGE_SHOWCASE_VIEW_KEY, showcaseView);
+    } catch {
+      // ignore
+    }
+  }, [showcaseView]);
 
   useEffect(() => {
     if (!room || room.status !== 'LOBBY') return;
@@ -2111,6 +2173,7 @@ export default function App({
                       room={room}
                       uid={uid}
                       isHost={isHost && !isSpectator}
+                      roomSyncMeta={roomSyncMeta}
                       updateGameState={updateGameState}
                       patchGameState={patchGameState}
                       updateRoomStatus={handleGameUpdateRoomStatus}
@@ -2417,6 +2480,52 @@ export default function App({
                     <span>👥</span>
                     <span>Gruba Uygun</span>
                   </button>
+
+                  {/* GÖRÜNÜM SEÇİCİSİ: IZGARA (2'Lİ) / LİSTE (SIRALI) */}
+                  <div
+                    role="group"
+                    aria-label="Oyun vitrini görünümü"
+                    className="inline-flex items-center p-0.5 rounded-full bg-zinc-100/95 dark:bg-[#222227]/95 border border-zinc-300/90 dark:border-zinc-700/80 shrink-0"
+                  >
+                    <button
+                      type="button"
+                      onClick={() => {
+                        if (showcaseView === 'grid') return;
+                        sound.select();
+                        setShowcaseView('grid');
+                      }}
+                      title="Izgara Görünümü (2'li)"
+                      aria-label="Izgara Görünümü (2'li)"
+                      aria-pressed={showcaseView === 'grid'}
+                      className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-full text-[11px] font-extrabold transition cursor-pointer whitespace-nowrap ${
+                        showcaseView === 'grid'
+                          ? 'bg-indigo-600 dark:bg-indigo-500 text-white shadow-xs'
+                          : 'text-zinc-600 dark:text-zinc-300 hover:text-zinc-900 dark:hover:text-white'
+                      }`}
+                    >
+                      <LayoutGridIcon />
+                      <span className="hidden sm:inline">Izgara</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        if (showcaseView === 'list') return;
+                        sound.select();
+                        setShowcaseView('list');
+                      }}
+                      title="Liste Görünümü (Sıralı)"
+                      aria-label="Liste Görünümü (Sıralı)"
+                      aria-pressed={showcaseView === 'list'}
+                      className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-full text-[11px] font-extrabold transition cursor-pointer whitespace-nowrap ${
+                        showcaseView === 'list'
+                          ? 'bg-indigo-600 dark:bg-indigo-500 text-white shadow-xs'
+                          : 'text-zinc-600 dark:text-zinc-300 hover:text-zinc-900 dark:hover:text-white'
+                      }`}
+                    >
+                      <ListIcon />
+                      <span className="hidden sm:inline">Liste</span>
+                    </button>
+                  </div>
                 </div>
               </div>
 
@@ -2554,6 +2663,124 @@ export default function App({
                           </button>
                         )}
                       </div>
+                    </div>
+                  );
+                }
+
+                if (showcaseView === 'list') {
+                  return (
+                    <div className="flex flex-col gap-2.5">
+                      {filteredGames.map((game, index) => {
+                        const meta = getGameMeta(game, index);
+                        const catMeta = appConfig.categories[game.category];
+                        const isMaintenance = game.status === 'maintenance';
+                        const isHiddenPreview = game.status === 'hidden';
+                        const isNewGame =
+                          !isMaintenance && !isHiddenPreview && newestGameIds.has(game.id);
+                        const canStart =
+                          !isMaintenance &&
+                          players.length >= game.minPlayers &&
+                          players.length <= game.maxPlayers;
+                        const displayTitle = getDisplayGameTitle(game.name);
+
+                        return (
+                          <div
+                            key={game.id}
+                            style={{ animationDelay: `${index * 25}ms` }}
+                            className={`group relative overflow-hidden rounded-2xl bg-white/90 dark:bg-[#222227]/90 border ${
+                              isMaintenance
+                                ? 'border-amber-400/65 dark:border-amber-500/45 opacity-85'
+                                : isHiddenPreview
+                                ? 'border-dashed border-indigo-400/75 dark:border-indigo-500/60 opacity-85'
+                                : isNewGame
+                                ? 'border-amber-400/75 dark:border-amber-400/55 ring-1 ring-amber-400/35 dark:ring-amber-400/25'
+                                : 'border-zinc-200/90 dark:border-zinc-700/75'
+                            } ${isMaintenance ? '' : meta.glow} flex items-stretch transition duration-200 animate-fade-in-up min-w-0`}
+                          >
+                            {/* Sol dikey tema şeridi */}
+                            <div className={`w-1.5 shrink-0 bg-gradient-to-b ${meta.accentBar}`} />
+
+                            <div className="relative z-10 flex-1 min-w-0 p-3 sm:px-4 sm:py-3.5 flex items-center gap-3">
+                              <span className="w-10 h-10 sm:w-11 sm:h-11 rounded-xl bg-zinc-100/95 dark:bg-zinc-800/90 border border-zinc-200/80 dark:border-zinc-700/80 flex items-center justify-center text-xl sm:text-2xl shrink-0">
+                                {meta.icon}
+                              </span>
+
+                              <div className="flex-1 min-w-0 space-y-1">
+                                <div className="flex flex-wrap items-center gap-1.5 min-w-0">
+                                  <h3 className="text-sm sm:text-base font-black text-zinc-900 dark:text-white tracking-tight leading-snug truncate max-w-full">
+                                    {displayTitle}
+                                  </h3>
+
+                                  {isMaintenance && (
+                                    <span className="inline-flex items-center gap-0.5 px-2 py-0.5 rounded-full text-[9px] sm:text-[10px] font-black tracking-wide uppercase bg-amber-400 text-zinc-950 border border-amber-500/70 shadow-sm whitespace-nowrap">
+                                      🛠️ Bakımda
+                                    </span>
+                                  )}
+                                  {isHiddenPreview && (
+                                    <span className="inline-flex items-center gap-0.5 px-2 py-0.5 rounded-full text-[9px] sm:text-[10px] font-black tracking-wide uppercase bg-indigo-600 text-white shadow-sm whitespace-nowrap">
+                                      🙈 Gizli
+                                    </span>
+                                  )}
+                                  {isNewGame && (
+                                    <span className="inline-flex items-center gap-0.5 px-2 py-0.5 rounded-full text-[9px] sm:text-[10px] font-black tracking-wide uppercase bg-gradient-to-r from-amber-300 via-amber-400 to-orange-400 text-zinc-950 border border-amber-500/70 dark:border-amber-300/60 shadow-sm whitespace-nowrap">
+                                      ✨ YENİ
+                                    </span>
+                                  )}
+                                </div>
+
+                                <p
+                                  className={`text-[11px] sm:text-xs leading-snug line-clamp-1 sm:line-clamp-2 ${
+                                    isMaintenance
+                                      ? 'font-bold text-amber-800 dark:text-amber-300'
+                                      : 'text-zinc-600 dark:text-zinc-300/90'
+                                  }`}
+                                >
+                                  {isMaintenance ? game.maintenanceMessage : game.description}
+                                </p>
+
+                                <div className="flex flex-wrap items-center gap-1.5 text-[10px] sm:text-[11px] font-bold text-zinc-500 dark:text-zinc-400 pt-0.5">
+                                  <span
+                                    className={`inline-flex items-center font-extrabold px-2 py-0.5 rounded-full border whitespace-nowrap ${meta.badge}`}
+                                  >
+                                    {catMeta ? `${catMeta.icon} ${catMeta.label}` : meta.tag}
+                                  </span>
+                                  <span className="px-2 py-0.5 rounded-full bg-zinc-100 dark:bg-zinc-800/90 border border-zinc-200/80 dark:border-zinc-700/70 whitespace-nowrap">
+                                    👥 {game.minPlayers}–{game.maxPlayers} kişi • {meta.duration}
+                                  </span>
+                                </div>
+                              </div>
+
+                              {isHost && (
+                                <button
+                                  type="button"
+                                  onClick={() => {
+                                    if (!canStart) return;
+                                    sound.swoosh();
+                                    startGame(game.id);
+                                  }}
+                                  disabled={!canStart}
+                                  className={`shrink-0 py-2 sm:py-2.5 px-3 sm:px-4 rounded-full font-display font-extrabold text-[11px] sm:text-xs tracking-wide whitespace-nowrap transition bento-press cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed disabled:shadow-none ${meta.btn}`}
+                                >
+                                  {isMaintenance ? (
+                                    <span>🛠️ Bakımda</span>
+                                  ) : !canStart ? (
+                                    <span>
+                                      {players.length > game.maxPlayers
+                                        ? `Maks ${game.maxPlayers}`
+                                        : `Min ${game.minPlayers}`}
+                                    </span>
+                                  ) : (
+                                    <>
+                                      <span className="sm:hidden">Seç →</span>
+                                      <span className="hidden sm:inline">Oyunu Seç →</span>
+                                    </>
+                                  )}
+                                </button>
+                              )}
+                            </div>
+                          </div>
+                        );
+                      })}
                     </div>
                   );
                 }

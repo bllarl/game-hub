@@ -1,9 +1,11 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { doc, runTransaction } from 'firebase/firestore';
 import { syncedNow } from '../../core/clock';
 import { getBoolParam, getNumParam, getStrParam } from '../../core/configSchema';
 import { GamePodium } from '../../core/components/GameUI';
+import { db } from '../../core/firebase';
 import { sound } from '../../core/sound';
-import type { GameComponentProps, GameOutcome } from '../../core/types';
+import type { GameComponentProps, GameOutcome, Room } from '../../core/types';
 import { useAppConfig, useGameParams } from '../../core/useAppConfig';
 import { usePrivateSecret } from '../../core/usePrivateSecret';
 import { ExpertManualView } from './ExpertManualView';
@@ -47,6 +49,54 @@ const MODULE_COUNT_OPTIONS: Array<3 | 4 | 5> = [3, 4, 5];
 const TIME_OPTIONS = [180, 240, 300];
 const STRIKE_OPTIONS: Array<2 | 3> = [2, 3];
 const PLAYER_STALE_MS = 18_000;
+const ROOM_TTL_MS = 24 * 60 * 60 * 1000;
+const TX_TIMEOUT_MS = 10_000;
+
+type PendingServerAction =
+  | {
+      kind: 'solve';
+      matchId: string;
+      modId: string;
+      isFinalMove: boolean;
+      techModules: OperationModuleData[];
+    }
+  | {
+      kind: 'strike';
+      matchId: string;
+      modId: string;
+      reason: string;
+      isFinalMove: boolean;
+      techModules: OperationModuleData[];
+    }
+  | {
+      kind: 'finish';
+      matchId: string;
+      teamWon: boolean;
+      failReason?: 'time' | 'strikes' | 'abandoned';
+      techModules?: OperationModuleData[];
+    };
+
+function nextRoomExpiryIso(): string {
+  return new Date(Date.now() + ROOM_TTL_MS).toISOString();
+}
+
+function withTxTimeout<T>(promise: Promise<T>, timeoutMs = TX_TIMEOUT_MS): Promise<T> {
+  return new Promise<T>((resolve, reject) => {
+    const timer = setTimeout(() => {
+      reject(new Error('TX_TIMEOUT'));
+    }, timeoutMs);
+    promise.then(
+      (val) => {
+        clearTimeout(timer);
+        resolve(val);
+      },
+      (err) => {
+        clearTimeout(timer);
+        reject(err);
+      }
+    );
+  });
+}
 
 function formatClock(sec: number): string {
   const safe = Math.max(0, Math.floor(sec));
@@ -74,6 +124,7 @@ export function OperationZero({
   room,
   uid,
   isHost,
+  roomSyncMeta,
   updateGameState,
   patchGameState,
   updateRoomStatus,
@@ -106,12 +157,18 @@ export function OperationZero({
     uid
   );
 
-  const [nowMs, setNowMs] = useState<number>(() => syncedNow());
+  const [nowMs, setNowMs] = useState<number>(() => Date.now());
   const [starting, setStarting] = useState(false);
   const [startError, setStartError] = useState<string | null>(null);
   const [takingOver, setTakingOver] = useState(false);
   const [redistributing, setRedistributing] = useState(false);
   const [actionLocked, setActionLocked] = useState(false);
+  const [savingFinish, setSavingFinish] = useState(false);
+  const [pendingAction, setPendingAction] = useState<PendingServerAction | null>(null);
+  const [commitError, setCommitError] = useState<string | null>(null);
+  const [isBrowserOffline, setIsBrowserOffline] = useState<boolean>(() =>
+    typeof navigator !== 'undefined' ? navigator.onLine === false : false
+  );
   const [strikeAlert, setStrikeAlert] = useState(false);
 
   const stateRef = useRef<OperationZeroState>(gs);
@@ -119,7 +176,10 @@ export function OperationZero({
   const secretRef = useRef(secret);
   const finishingRef = useRef(false);
   const actionInFlightRef = useRef(false);
+  const pendingActionRef = useRef<PendingServerAction | null>(null);
+  const autoRetryCountRef = useRef(0);
   const clearedMatchRef = useRef('');
+  const prevPhaseRef = useRef<string | undefined>(gs.phase);
   const lastUrgentSecRef = useRef<number>(-1);
   const prevStrikesRef = useRef<number>(gs.strikes || 0);
   const prevSolvedCountRef = useRef<number>(
@@ -143,6 +203,25 @@ export function OperationZero({
     secretRef.current = secret;
   }, [secret]);
 
+  useEffect(() => {
+    pendingActionRef.current = pendingAction;
+  }, [pendingAction]);
+
+  // Tarayıcı çevrimdışı / yeniden çevrimiçi takibi
+  useEffect(() => {
+    const handleOffline = () => setIsBrowserOffline(true);
+    const handleOnline = () => {
+      autoRetryCountRef.current = 0;
+      setIsBrowserOffline(false);
+    };
+    window.addEventListener('offline', handleOffline);
+    window.addEventListener('online', handleOnline);
+    return () => {
+      window.removeEventListener('offline', handleOffline);
+      window.removeEventListener('online', handleOnline);
+    };
+  }, []);
+
   // Kurulum fazını yalnızca ilk açılışta (phase yokken) host başlatır
   useEffect(() => {
     if (!isHost || gs.phase) return;
@@ -164,22 +243,43 @@ export function OperationZero({
     defaultMaxStrikes,
   ]);
 
-  // Oyun içi 250ms hassas saat (buton bırakma rakamını anlık doğru yakalamak için)
+  // Oyun içi 250ms hassas saat (useRoom toLocalTimestamps ile gs.roundEndsAt yerel Date.now() bazlıdır)
   useEffect(() => {
     finishingRef.current = false;
     actionInFlightRef.current = false;
     setActionLocked(false);
+    setSavingFinish(false);
+    setPendingAction(null);
+    setCommitError(null);
+    autoRetryCountRef.current = 0;
     lastUrgentSecRef.current = -1;
 
     if (gs.phase !== 'playing') {
       return;
     }
-    setNowMs(syncedNow());
+    setNowMs(Date.now());
     const interval = setInterval(() => {
-      setNowMs(syncedNow());
+      setNowMs(Date.now());
     }, 250);
     return () => clearInterval(interval);
   }, [gs.phase, gs.matchId]);
+
+  // Sunucu onaylı bitiş sesi (yalnızca Firestore sunucu faz geçişinde çalar; yerel iyimser sıçrama yok)
+  useEffect(() => {
+    const prev = prevPhaseRef.current;
+    prevPhaseRef.current = gs.phase;
+    if (
+      prev !== 'finished' &&
+      gs.phase === 'finished' &&
+      !roomSyncMeta?.hasPendingWrites
+    ) {
+      if (gs.teamWon) {
+        sound.win();
+      } else {
+        sound.boom();
+      }
+    }
+  }, [gs.phase, gs.teamWon, roomSyncMeta?.hasPendingWrites]);
 
   const remainingSec = useMemo(() => {
     if (gs.phase !== 'playing' || !gs.roundEndsAt) return gs.timeLimitSec || defaultTimeSec;
@@ -261,97 +361,180 @@ export function OperationZero({
     []
   );
 
-  const commitFinish = useCallback(
-    async (params: {
+  const buildFinishUpdatesForTransaction = useCallback(
+    (params: {
+      latestRoom: Room;
+      latestGs: OperationZeroState;
+      serverNow: number;
       teamWon: boolean;
       failReason?: 'time' | 'strikes' | 'abandoned';
       moduleStates: PublicModuleStatus[];
       strikes: number;
       techModules?: OperationModuleData[];
+    }): Record<string, unknown> => {
+      const timeLimit = params.latestGs.timeLimitSec || 240;
+      const remSec = params.teamWon
+        ? Math.max(
+            0,
+            Math.ceil(((params.latestGs.roundEndsAt || params.serverNow) - params.serverNow) / 1000)
+          )
+        : 0;
+      const solvedCount = params.moduleStates.filter((m) => m.solved).length;
+      const { grade, gradeLabel, teamScore } = calculateTeamResult({
+        teamWon: params.teamWon,
+        remainingSec: remSec,
+        timeLimitSec: timeLimit,
+        strikes: params.strikes,
+        solvedCount,
+      });
+
+      const activePlayers = Object.values(params.latestRoom.players || {});
+      const scores: Record<string, number> = {};
+      activePlayers.forEach((p) => {
+        scores[p.uid] = teamScore;
+      });
+
+      const summaryLabel = params.teamWon
+        ? `Derece ${grade} • ${formatClock(remSec)} kala ${params.strikes} hatayla çözüldü!`
+        : params.failReason === 'strikes'
+        ? `Hata hakkı doldu • ${solvedCount}/${params.moduleStates.length} modül çözüldü`
+        : params.failReason === 'abandoned'
+        ? `Operasyon sonlandırıldı • ${solvedCount}/${params.moduleStates.length} modül çözüldü`
+        : `Süre doldu • ${solvedCount}/${params.moduleStates.length} modül çözüldü`;
+
+      const outcome: GameOutcome = {
+        outcomeType: 'coop',
+        winnerUids: params.teamWon ? activePlayers.map((p) => p.uid) : [],
+        scores,
+        summaryLabel,
+      };
+
+      const finalModules = buildFinalModulesReview(
+        params.moduleStates,
+        params.techModules
+      );
+
+      const updates: Record<string, unknown> = {
+        'gameState.phase': 'finished',
+        'gameState.moduleStates': params.moduleStates,
+        'gameState.strikes': params.strikes,
+        'gameState.finishedAt': params.serverNow,
+        'gameState.teamWon': params.teamWon,
+        'gameState.remainingSecAtFinish': remSec,
+        'gameState.teamGrade': grade,
+        'gameState.teamGradeLabel': gradeLabel,
+        'gameState.teamScore': teamScore,
+        'gameState.finalModules': finalModules,
+        'gameState.scores': scores,
+        'gameState.outcome': outcome,
+        'gameState.lastEvent': {
+          id: params.serverNow,
+          kind: params.teamWon ? 'solve' : 'strike',
+          text: params.teamWon
+            ? '🎉 Tüm modüller kilitlendi! Operasyon başarılı!'
+            : params.failReason === 'strikes'
+            ? '💥 Hata hakkı doldu! Cihaz patladı.'
+            : params.failReason === 'abandoned'
+            ? '⏹️ Operasyon sonlandırıldı.'
+            : '⏱️ Süre doldu! Cihaz patladı.',
+        },
+        expiresAt: nextRoomExpiryIso(),
+      };
+
+      if (params.failReason) {
+        updates['gameState.failReason'] = params.failReason;
+      }
+
+      return updates;
+    },
+    [buildFinalModulesReview]
+  );
+
+  // Atomik Firestore Transaction ile oyun bitişini sunucuya yaz (yerel iyimser sıçrama yapmaz, paralel yazımları ezmez)
+  const commitFinish = useCallback(
+    async (params: {
+      teamWon: boolean;
+      failReason?: 'time' | 'strikes' | 'abandoned';
+      techModules?: OperationModuleData[];
     }) => {
       if (finishingRef.current) return;
       const cur = stateRef.current;
-      if (cur.phase !== 'playing') return;
+      if (cur.phase !== 'playing' || !cur.matchId) return;
+      const expectedMatchId = cur.matchId;
+
+      if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+        setPendingAction({
+          kind: 'finish',
+          matchId: expectedMatchId,
+          teamWon: params.teamWon,
+          failReason: params.failReason,
+          techModules: params.techModules,
+        });
+        setCommitError(
+          'İnternet bağlantısı yok — sonuç sunucuya iletilemedi. Bağlantı dönünce otomatik gönderilecek.'
+        );
+        return;
+      }
+
       finishingRef.current = true;
+      setSavingFinish(true);
+      setCommitError(null);
 
       try {
-        const now = syncedNow();
-        const timeLimit = cur.timeLimitSec || 240;
-        const remSec = params.teamWon
-          ? Math.max(0, Math.ceil(((cur.roundEndsAt || now) - now) / 1000))
-          : 0;
-        const solvedCount = params.moduleStates.filter((m) => m.solved).length;
-        const { grade, gradeLabel, teamScore } = calculateTeamResult({
-          teamWon: params.teamWon,
-          remainingSec: remSec,
-          timeLimitSec: timeLimit,
-          strikes: params.strikes,
-          solvedCount,
-        });
+        const roomDocRef = doc(db, 'rooms', room.roomCode);
+        await withTxTimeout(
+          runTransaction(db, async (tx) => {
+            const snap = await tx.get(roomDocRef);
+            if (!snap.exists()) return;
 
-        const activePlayers = playersRef.current;
-        const scores: Record<string, number> = {};
-        activePlayers.forEach((p) => {
-          scores[p.uid] = teamScore;
-        });
+            const latest = snap.data() as Room;
+            if (latest.status !== 'PLAYING' || latest.gameId !== 'operation-zero') return;
+            if (!latest.players?.[uid]) return;
 
-        const summaryLabel = params.teamWon
-          ? `Derece ${grade} • ${formatClock(remSec)} kala ${params.strikes} hatayla çözüldü!`
-          : params.failReason === 'strikes'
-          ? `Hata hakkı doldu • ${solvedCount}/${params.moduleStates.length} modül çözüldü`
-          : params.failReason === 'abandoned'
-          ? `Operasyon sonlandırıldı • ${solvedCount}/${params.moduleStates.length} modül çözüldü`
-          : `Süre doldu • ${solvedCount}/${params.moduleStates.length} modül çözüldü`;
+            const latestGs = (latest.gameState || {}) as OperationZeroState;
+            if (latestGs.phase !== 'playing' || latestGs.matchId !== expectedMatchId) return;
 
-        const outcome: GameOutcome = {
-          outcomeType: 'coop',
-          winnerUids: params.teamWon ? activePlayers.map((p) => p.uid) : [],
-          scores,
-          summaryLabel,
-        };
+            const serverModules = Array.isArray(latestGs.moduleStates)
+              ? latestGs.moduleStates
+              : [];
+            const serverStrikes = Number(latestGs.strikes || 0);
+            const serverNow = syncedNow();
 
-        const finalModules = buildFinalModulesReview(
-          params.moduleStates,
-          params.techModules
+            const updates = buildFinishUpdatesForTransaction({
+              latestRoom: latest,
+              latestGs,
+              serverNow,
+              teamWon: params.teamWon,
+              failReason: params.failReason,
+              moduleStates: serverModules,
+              strikes: serverStrikes,
+              techModules: params.techModules,
+            });
+
+            tx.update(roomDocRef, updates);
+          })
         );
 
-        if (params.teamWon) {
-          sound.win();
-        } else {
-          sound.boom();
-        }
-
-        await updateGameState({
-          ...cur,
-          phase: 'finished',
-          moduleStates: params.moduleStates,
-          strikes: params.strikes,
-          finishedAt: now,
-          teamWon: params.teamWon,
-          ...(params.failReason ? { failReason: params.failReason } : {}),
-          remainingSecAtFinish: remSec,
-          teamGrade: grade,
-          teamGradeLabel: gradeLabel,
-          teamScore,
-          finalModules,
-          scores,
-          outcome,
-          lastEvent: {
-            id: now,
-            kind: params.teamWon ? 'solve' : 'strike',
-            text: params.teamWon
-              ? '🎉 Tüm modüller kilitlendi! Operasyon başarılı!'
-              : params.failReason === 'strikes'
-              ? '💥 Hata hakkı doldu! Cihaz patladı.'
-              : '⏱️ Süre doldu! Cihaz patladı.',
-          },
-        });
+        setPendingAction(null);
+        setCommitError(null);
       } catch (err) {
-        console.error('OperationZero finish commit failed:', err);
+        console.error('OperationZero finish transaction failed:', err);
         finishingRef.current = false;
+        setPendingAction({
+          kind: 'finish',
+          matchId: expectedMatchId,
+          teamWon: params.teamWon,
+          failReason: params.failReason,
+          techModules: params.techModules,
+        });
+        setCommitError(
+          'Sonuç sunucuya kaydedilemedi (ağ zaman aşımı veya bağlantı kopması). Tekrar göndermek için dokun.'
+        );
+      } finally {
+        setSavingFinish(false);
       }
     },
-    [buildFinalModulesReview, updateGameState]
+    [room.roomCode, uid, buildFinishUpdatesForTransaction]
   );
 
   // Süre bitimi denetleyicisi: Önce Teknisyen (gerçek çözümlerle) kapatır, düşmüşse 1.2sn sonra Host kapatır
@@ -367,8 +550,6 @@ export function OperationZero({
       void commitFinish({
         teamWon: false,
         failReason: 'time',
-        moduleStates: stateRef.current.moduleStates || [],
-        strikes: stateRef.current.strikes || 0,
         techModules,
       });
       return;
@@ -380,21 +561,55 @@ export function OperationZero({
         void commitFinish({
           teamWon: false,
           failReason: 'time',
-          moduleStates: stateRef.current.moduleStates || [],
-          strikes: stateRef.current.strikes || 0,
         });
       }, 1200);
       return () => clearTimeout(fallbackTimer);
     }
   }, [gs.phase, gs.roundEndsAt, gs.technicianUid, remainingSec, uid, isHost, commitFinish]);
 
-  // Çevrimiçi oyuncu kontrol yardımcısı
+  // Host Sunucu-Doğrusu Koruyucusu: Herhangi bir nedenle tüm modüller çözülmüş veya hata dolmuş ama phase='playing' kalmışsa anında tek tip bitiş uygula
+  useEffect(() => {
+    if (!isHost || gs.phase !== 'playing' || !gs.matchId) return;
+    if (roomSyncMeta?.hasPendingWrites) return;
+    const mods = gs.moduleStates || [];
+    const allSolvedOnServer = mods.length > 0 && mods.every((m) => m.solved);
+    const maxStrikesReached = (gs.strikes || 0) >= (gs.maxStrikes || 3);
+    if (!allSolvedOnServer && !maxStrikesReached) return;
+
+    const techModules =
+      secretRef.current?.role === 'technician' && secretRef.current.matchId === gs.matchId
+        ? secretRef.current.modules
+        : undefined;
+
+    const timer = setTimeout(() => {
+      const latest = stateRef.current;
+      if (latest.phase !== 'playing' || latest.matchId !== gs.matchId) return;
+      if (allSolvedOnServer) {
+        void commitFinish({ teamWon: true, techModules });
+      } else if (maxStrikesReached) {
+        void commitFinish({ teamWon: false, failReason: 'strikes', techModules });
+      }
+    }, 350);
+
+    return () => clearTimeout(timer);
+  }, [
+    isHost,
+    gs.phase,
+    gs.matchId,
+    gs.moduleStates,
+    gs.strikes,
+    gs.maxStrikes,
+    roomSyncMeta?.hasPendingWrites,
+    commitFinish,
+  ]);
+
+  // Çevrimiçi oyuncu kontrol yardımcısı (players.*.lastSeen sunucu epoch ms'dir -> syncedNow() ile kıyasla)
   const isPlayerConnected = useCallback(
     (playerUid: string): boolean => {
       const p = room.players?.[playerUid];
       if (!p) return false;
       if (p.uid === uid) return true;
-      return typeof p.lastSeen !== 'number' || nowMs - p.lastSeen <= PLAYER_STALE_MS;
+      return typeof p.lastSeen !== 'number' || syncedNow() - p.lastSeen <= PLAYER_STALE_MS;
     },
     [room.players, uid, nowMs]
   );
@@ -475,15 +690,25 @@ export function OperationZero({
           };
         });
         await writePlayerSecrets(secretsByUid);
-        await updateGameState({
-          ...cur,
-          expertAssignments: nextAssignments,
-          lastEvent: {
-            id: syncedNow(),
-            kind: 'takeover',
-            text: `📋 Sahipsiz kılavuz sayfaları kalan uzmanlara aktarıldı (${cached.revision}).`,
-          },
-        });
+        const roomDocRef = doc(db, 'rooms', room.roomCode);
+        await withTxTimeout(
+          runTransaction(db, async (tx) => {
+            const snap = await tx.get(roomDocRef);
+            if (!snap.exists()) return;
+            const latest = snap.data() as Room;
+            const latestGs = (latest.gameState || {}) as OperationZeroState;
+            if (latestGs.phase !== 'playing' || latestGs.matchId !== cur.matchId) return;
+            tx.update(roomDocRef, {
+              'gameState.expertAssignments': nextAssignments,
+              'gameState.lastEvent': {
+                id: syncedNow(),
+                kind: 'takeover',
+                text: `📋 Sahipsiz kılavuz sayfaları kalan uzmanlara aktarıldı (${cached.revision}).`,
+              },
+              expiresAt: nextRoomExpiryIso(),
+            });
+          })
+        );
       } else {
         // Host yenilendi/devrolduysa: çözülmüş modülleri, süreyi ve hataları koruyarak taze revizyon üret
         const pkg = generateMissionPackage({
@@ -528,23 +753,33 @@ export function OperationZero({
         });
 
         await writePlayerSecrets(secretsByUid);
-        await updateGameState({
-          ...cur,
-          manualRevision: pkg.manual.revision,
-          expertAssignments: nextAssignments,
-          lastEvent: {
-            id: syncedNow(),
-            kind: 'takeover',
-            text: `📋 Sahipsiz kılavuzlar dağıtıldı ve Kılavuz Rev. ${pkg.manual.revision} devreye alındı!`,
-          },
-        });
+        const roomDocRef = doc(db, 'rooms', room.roomCode);
+        await withTxTimeout(
+          runTransaction(db, async (tx) => {
+            const snap = await tx.get(roomDocRef);
+            if (!snap.exists()) return;
+            const latest = snap.data() as Room;
+            const latestGs = (latest.gameState || {}) as OperationZeroState;
+            if (latestGs.phase !== 'playing' || latestGs.matchId !== cur.matchId) return;
+            tx.update(roomDocRef, {
+              'gameState.manualRevision': pkg.manual.revision,
+              'gameState.expertAssignments': nextAssignments,
+              'gameState.lastEvent': {
+                id: syncedNow(),
+                kind: 'takeover',
+                text: `📋 Sahipsiz kılavuzlar dağıtıldı ve Kılavuz Rev. ${pkg.manual.revision} devreye alındı!`,
+              },
+              expiresAt: nextRoomExpiryIso(),
+            });
+          })
+        );
       }
     } catch (err) {
       console.error('Orphan manual redistribution failed:', err);
     } finally {
       setRedistributing(false);
     }
-  }, [isHost, writePlayerSecrets, redistributing, isPlayerConnected, updateGameState]);
+  }, [isHost, writePlayerSecrets, redistributing, isPlayerConnected, room.roomCode]);
 
   // Sahipsiz kılavuz algılandığında Host otomatik dağıtımı 2.2sn sonra tetikler (soft-lock önlemi)
   useEffect(() => {
@@ -637,25 +872,35 @@ export function OperationZero({
 
         const newTechName =
           activePlayers.find((p) => p.uid === newTechUid)?.name || 'Yeni Teknisyen';
-        await updateGameState({
-          ...cur,
-          technicianUid: newTechUid,
-          manualRevision: pkg.manual.revision,
-          expertAssignments: nextAssignments,
-          takeoverRequestUid: '',
-          lastEvent: {
-            id: syncedNow(),
-            kind: 'takeover',
-            text: `🔧 ${newTechName} cihazı devraldı! Çözülmemiş modüller güncellendi (Rev. ${pkg.manual.revision}).`,
-          },
-        });
+        const roomDocRef = doc(db, 'rooms', room.roomCode);
+        await withTxTimeout(
+          runTransaction(db, async (tx) => {
+            const snap = await tx.get(roomDocRef);
+            if (!snap.exists()) return;
+            const latest = snap.data() as Room;
+            const latestGs = (latest.gameState || {}) as OperationZeroState;
+            if (latestGs.phase !== 'playing' || latestGs.matchId !== cur.matchId) return;
+            tx.update(roomDocRef, {
+              'gameState.technicianUid': newTechUid,
+              'gameState.manualRevision': pkg.manual.revision,
+              'gameState.expertAssignments': nextAssignments,
+              'gameState.takeoverRequestUid': '',
+              'gameState.lastEvent': {
+                id: syncedNow(),
+                kind: 'takeover',
+                text: `🔧 ${newTechName} cihazı devraldı! Çözülmemiş modüller güncellendi (Rev. ${pkg.manual.revision}).`,
+              },
+              expiresAt: nextRoomExpiryIso(),
+            });
+          })
+        );
       } catch (err) {
         console.error('Device takeover failed:', err);
       } finally {
         setTakingOver(false);
       }
     },
-    [isHost, writePlayerSecrets, takingOver, isPlayerConnected, updateGameState]
+    [isHost, writePlayerSecrets, takingOver, isPlayerConnected, room.roomCode]
   );
 
   // Host olmayan bir uzman "Cihazı Devral" istediğinde Host otomatik uygular
@@ -727,7 +972,7 @@ export function OperationZero({
         .filter((id) => id !== chosenTechUid);
       const assignments = distributeExpertManuals(expertUids, activeTypes, pkg.seed);
 
-      const now = syncedNow();
+      const now = Date.now();
       const matchId = `opz-${now}-${Math.random().toString(36).slice(2, 6)}`;
       hostManualCacheRef.current = { matchId, manual: pkg.manual };
 
@@ -801,13 +1046,136 @@ export function OperationZero({
     }
   }
 
-  // --- TEKNİSYEN MODÜL ÇÖZÜM & HATA İŞLEYİCİLERİ (Çift Tıklama Korumalı) ---
+  // --- TEKNİSYEN MODÜL ÇÖZÜM & HATA İŞLEYİCİLERİ (Atomik Firestore Transaction + Sunucu Onay Korumalı) ---
+  const executeModuleSolveTx = useCallback(
+    async (
+      modId: string,
+      expectedMatchId: string,
+      techModules: OperationModuleData[],
+      isFinalMoveHint: boolean
+    ) => {
+      if (actionInFlightRef.current || finishingRef.current) return;
+
+      if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+        setPendingAction({
+          kind: 'solve',
+          matchId: expectedMatchId,
+          modId,
+          isFinalMove: isFinalMoveHint,
+          techModules,
+        });
+        setCommitError(
+          isFinalMoveHint
+            ? 'İnternet bağlantısı yok — zafer sonucu henüz sunucuya kaydedilemedi. Bağlantı dönünce otomatik gönderilecek.'
+            : 'İnternet bağlantısı yok — modül çözümü sunucuya iletilemedi. Bağlantı dönünce tekrar dene.'
+        );
+        return;
+      }
+
+      actionInFlightRef.current = true;
+      setActionLocked(true);
+      if (isFinalMoveHint) {
+        setSavingFinish(true);
+      }
+      setCommitError(null);
+
+      try {
+        const roomDocRef = doc(db, 'rooms', room.roomCode);
+        const txOutcome = await withTxTimeout(
+          runTransaction(db, async (tx) => {
+            const snap = await tx.get(roomDocRef);
+            if (!snap.exists()) return { status: 'stale' as const, solvedCount: 0 };
+
+            const latest = snap.data() as Room;
+            if (latest.status !== 'PLAYING' || latest.gameId !== 'operation-zero') {
+              return { status: 'stale' as const, solvedCount: 0 };
+            }
+            if (!latest.players?.[uid]) {
+              return { status: 'stale' as const, solvedCount: 0 };
+            }
+
+            const latestGs = (latest.gameState || {}) as OperationZeroState;
+            if (
+              latestGs.phase !== 'playing' ||
+              latestGs.matchId !== expectedMatchId ||
+              latestGs.technicianUid !== uid
+            ) {
+              return { status: 'stale' as const, solvedCount: 0 };
+            }
+
+            const serverList = Array.isArray(latestGs.moduleStates)
+              ? latestGs.moduleStates
+              : [];
+            const targetIdx = serverList.findIndex((m) => m.id === modId);
+            if (targetIdx === -1) return { status: 'stale' as const, solvedCount: 0 };
+
+            const serverNow = syncedNow();
+            const nextModules = serverList.map((m, idx) =>
+              idx === targetIdx && !m.solved ? { ...m, solved: true, solvedAt: serverNow } : m
+            );
+            const solvedCount = nextModules.filter((m) => m.solved).length;
+            const allSolved = nextModules.length > 0 && nextModules.every((m) => m.solved);
+
+            if (allSolved) {
+              const updates = buildFinishUpdatesForTransaction({
+                latestRoom: latest,
+                latestGs,
+                serverNow,
+                teamWon: true,
+                moduleStates: nextModules,
+                strikes: Number(latestGs.strikes || 0),
+                techModules,
+              });
+              tx.update(roomDocRef, updates);
+              return { status: 'finished' as const, solvedCount };
+            }
+
+            tx.update(roomDocRef, {
+              'gameState.moduleStates': nextModules,
+              'gameState.lastEvent': {
+                id: serverNow,
+                kind: 'solve',
+                text: `✅ ${serverList[targetIdx].icon} ${serverList[targetIdx].title} çözüldü! (${solvedCount}/${nextModules.length})`,
+              },
+              expiresAt: nextRoomExpiryIso(),
+            });
+            return { status: 'solved' as const, solvedCount };
+          })
+        );
+
+        setPendingAction(null);
+        setCommitError(null);
+        if (txOutcome.status === 'solved') {
+          sound.correct(Math.max(0, txOutcome.solvedCount - 1));
+        }
+      } catch (err) {
+        console.error('OperationZero module solve transaction failed:', err);
+        setPendingAction({
+          kind: 'solve',
+          matchId: expectedMatchId,
+          modId,
+          isFinalMove: isFinalMoveHint,
+          techModules,
+        });
+        setCommitError(
+          isFinalMoveHint
+            ? 'Sonuç sunucuya kaydedilemedi — diğer oyuncular hâlâ oynuyor olabilir. Tekrar göndermek için dokun.'
+            : 'Modül çözümü sunucuya iletilemedi — bağlantını kontrol edip tekrar gönder.'
+        );
+      } finally {
+        actionInFlightRef.current = false;
+        setActionLocked(false);
+        setSavingFinish(false);
+      }
+    },
+    [room.roomCode, uid, buildFinishUpdatesForTransaction]
+  );
+
   const handleModuleSolve = useCallback(
     async (modId: string) => {
-      if (actionInFlightRef.current || finishingRef.current) return;
       const cur = stateRef.current;
       const curSecret = secretRef.current;
-      if (cur.phase !== 'playing' || cur.technicianUid !== uid) return;
+      if (cur.phase !== 'playing' || !cur.matchId || cur.technicianUid !== uid) return;
       if (!curSecret || curSecret.role !== 'technician') return;
       if (curSecret.matchId !== cur.matchId) return;
 
@@ -815,51 +1183,136 @@ export function OperationZero({
       const targetIdx = list.findIndex((m) => m.id === modId);
       if (targetIdx === -1 || list[targetIdx].solved) return;
 
+      const remainingUnsolved = list.filter((m) => !m.solved).length;
+      const isFinalMove = remainingUnsolved <= 1;
+
+      await executeModuleSolveTx(modId, cur.matchId, curSecret.modules, isFinalMove);
+    },
+    [uid, executeModuleSolveTx]
+  );
+
+  const executeModuleStrikeTx = useCallback(
+    async (
+      modId: string,
+      reason: string,
+      expectedMatchId: string,
+      techModules: OperationModuleData[],
+      isFinalMoveHint: boolean
+    ) => {
+      if (actionInFlightRef.current || finishingRef.current) return;
+
+      if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+        setPendingAction({
+          kind: 'strike',
+          matchId: expectedMatchId,
+          modId,
+          reason,
+          isFinalMove: isFinalMoveHint,
+          techModules,
+        });
+        setCommitError(
+          'İnternet bağlantısı yok — hata kaydı sunucuya iletilemedi. Bağlantı dönünce tekrar gönderilecek.'
+        );
+        return;
+      }
+
       actionInFlightRef.current = true;
       setActionLocked(true);
+      if (isFinalMoveHint) {
+        setSavingFinish(true);
+      }
+      setCommitError(null);
+
       try {
-        const now = syncedNow();
-        const nextModules = list.map((m, idx) =>
-          idx === targetIdx ? { ...m, solved: true, solvedAt: now } : m
+        const roomDocRef = doc(db, 'rooms', room.roomCode);
+        await withTxTimeout(
+          runTransaction(db, async (tx) => {
+            const snap = await tx.get(roomDocRef);
+            if (!snap.exists()) return;
+
+            const latest = snap.data() as Room;
+            if (latest.status !== 'PLAYING' || latest.gameId !== 'operation-zero') return;
+            if (!latest.players?.[uid]) return;
+
+            const latestGs = (latest.gameState || {}) as OperationZeroState;
+            if (
+              latestGs.phase !== 'playing' ||
+              latestGs.matchId !== expectedMatchId ||
+              latestGs.technicianUid !== uid
+            ) {
+              return;
+            }
+
+            const serverList = Array.isArray(latestGs.moduleStates)
+              ? latestGs.moduleStates
+              : [];
+            const targetIdx = serverList.findIndex((m) => m.id === modId);
+            if (targetIdx === -1 || serverList[targetIdx].solved) return;
+
+            const serverNow = syncedNow();
+            const nextStrikes = Number(latestGs.strikes || 0) + 1;
+            const maxStrikes = Number(latestGs.maxStrikes || 3);
+            const nextModules = serverList.map((m, idx) =>
+              idx === targetIdx ? { ...m, strikes: (m.strikes || 0) + 1 } : m
+            );
+
+            if (nextStrikes >= maxStrikes) {
+              const updates = buildFinishUpdatesForTransaction({
+                latestRoom: latest,
+                latestGs,
+                serverNow,
+                teamWon: false,
+                failReason: 'strikes',
+                moduleStates: nextModules,
+                strikes: nextStrikes,
+                techModules,
+              });
+              tx.update(roomDocRef, updates);
+              return;
+            }
+
+            tx.update(roomDocRef, {
+              'gameState.moduleStates': nextModules,
+              'gameState.strikes': nextStrikes,
+              'gameState.lastEvent': {
+                id: serverNow,
+                kind: 'strike',
+                text: `⚠️ HATA (${nextStrikes}/${maxStrikes}): ${reason}`,
+              },
+              expiresAt: nextRoomExpiryIso(),
+            });
+          })
         );
-        const allSolved = nextModules.every((m) => m.solved);
 
-        if (allSolved) {
-          await commitFinish({
-            teamWon: true,
-            moduleStates: nextModules,
-            strikes: cur.strikes || 0,
-            techModules: curSecret.modules,
-          });
-          return;
-        }
-
-        const solvedCount = nextModules.filter((m) => m.solved).length;
-        sound.correct(solvedCount - 1);
-
-        await updateGameState({
-          ...cur,
-          moduleStates: nextModules,
-          lastEvent: {
-            id: now,
-            kind: 'solve',
-            text: `✅ ${list[targetIdx].icon} ${list[targetIdx].title} çözüldü! (${solvedCount}/${nextModules.length})`,
-          },
+        setPendingAction(null);
+        setCommitError(null);
+      } catch (err) {
+        console.error('OperationZero module strike transaction failed:', err);
+        setPendingAction({
+          kind: 'strike',
+          matchId: expectedMatchId,
+          modId,
+          reason,
+          isFinalMove: isFinalMoveHint,
+          techModules,
         });
+        setCommitError(
+          'Hata kaydı sunucuya iletilemedi — bağlantını kontrol edip tekrar gönder.'
+        );
       } finally {
         actionInFlightRef.current = false;
         setActionLocked(false);
+        setSavingFinish(false);
       }
     },
-    [uid, commitFinish, updateGameState]
+    [room.roomCode, uid, buildFinishUpdatesForTransaction]
   );
 
   const handleModuleStrike = useCallback(
     async (modId: string, reason: string) => {
-      if (actionInFlightRef.current || finishingRef.current) return;
       const cur = stateRef.current;
       const curSecret = secretRef.current;
-      if (cur.phase !== 'playing' || cur.technicianUid !== uid) return;
+      if (cur.phase !== 'playing' || !cur.matchId || cur.technicianUid !== uid) return;
       if (!curSecret || curSecret.role !== 'technician') return;
       if (curSecret.matchId !== cur.matchId) return;
 
@@ -867,47 +1320,74 @@ export function OperationZero({
       const targetIdx = list.findIndex((m) => m.id === modId);
       if (targetIdx === -1 || list[targetIdx].solved) return;
 
-      actionInFlightRef.current = true;
-      setActionLocked(true);
-      try {
-        const now = syncedNow();
-        const nextStrikes = (cur.strikes || 0) + 1;
-        const maxStrikes = cur.maxStrikes || 3;
-        const nextModules = list.map((m, idx) =>
-          idx === targetIdx ? { ...m, strikes: (m.strikes || 0) + 1 } : m
-        );
+      setStrikeAlert(true);
+      setTimeout(() => setStrikeAlert(false), 750);
 
-        setStrikeAlert(true);
-        setTimeout(() => setStrikeAlert(false), 750);
+      const maxStrikes = cur.maxStrikes || 3;
+      const isFinalMove = (cur.strikes || 0) + 1 >= maxStrikes;
 
-        if (nextStrikes >= maxStrikes) {
-          await commitFinish({
-            teamWon: false,
-            failReason: 'strikes',
-            moduleStates: nextModules,
-            strikes: nextStrikes,
-            techModules: curSecret.modules,
-          });
-          return;
-        }
-
-        await updateGameState({
-          ...cur,
-          moduleStates: nextModules,
-          strikes: nextStrikes,
-          lastEvent: {
-            id: now,
-            kind: 'strike',
-            text: `⚠️ HATA (${nextStrikes}/${maxStrikes}): ${reason}`,
-          },
-        });
-      } finally {
-        actionInFlightRef.current = false;
-        setActionLocked(false);
-      }
+      await executeModuleStrikeTx(
+        modId,
+        reason,
+        cur.matchId,
+        curSecret.modules,
+        isFinalMove
+      );
     },
-    [uid, commitFinish, updateGameState]
+    [uid, executeModuleStrikeTx]
   );
+
+  const retryPendingAction = useCallback(async () => {
+    const pending = pendingActionRef.current;
+    if (!pending) return;
+    const cur = stateRef.current;
+    if (cur.phase !== 'playing' || cur.matchId !== pending.matchId) {
+      setPendingAction(null);
+      setCommitError(null);
+      return;
+    }
+
+    if (pending.kind === 'solve') {
+      await executeModuleSolveTx(
+        pending.modId,
+        pending.matchId,
+        pending.techModules,
+        pending.isFinalMove
+      );
+    } else if (pending.kind === 'strike') {
+      await executeModuleStrikeTx(
+        pending.modId,
+        pending.reason,
+        pending.matchId,
+        pending.techModules,
+        pending.isFinalMove
+      );
+    } else if (pending.kind === 'finish') {
+      await commitFinish({
+        teamWon: pending.teamWon,
+        failReason: pending.failReason,
+        techModules: pending.techModules,
+      });
+    }
+  }, [executeModuleSolveTx, executeModuleStrikeTx, commitFinish]);
+
+  // Bağlantı geri geldiğinde bekleyen hamle / zafer kaydını en fazla 2 kez otomatik tekrar gönder (sonrasında manuel buton aktif)
+  useEffect(() => {
+    if (isBrowserOffline || !pendingAction) return;
+    if (gs.phase !== 'playing' || gs.matchId !== pendingAction.matchId) {
+      setPendingAction(null);
+      setCommitError(null);
+      autoRetryCountRef.current = 0;
+      return;
+    }
+    if (autoRetryCountRef.current >= 2) return;
+    const delayMs = autoRetryCountRef.current === 0 ? 1500 : 3000;
+    const timer = setTimeout(() => {
+      autoRetryCountRef.current += 1;
+      void retryPendingAction();
+    }, delayMs);
+    return () => clearTimeout(timer);
+  }, [isBrowserOffline, pendingAction, gs.phase, gs.matchId, retryPendingAction]);
 
   async function handleBackToSetup() {
     if (!isHost || starting) return;
@@ -1410,6 +1890,44 @@ export function OperationZero({
             </div>
           )}
 
+        {/* BAĞLANTI / SUNUCU SENKRONİZASYON DURUMU & YENİDEN DENEME BANDI */}
+        {(isBrowserOffline || roomSyncMeta?.fromCache) && (
+          <div className="p-3.5 rounded-2xl bg-amber-100/95 dark:bg-amber-500/18 border-2 border-amber-500/70 text-amber-950 dark:text-amber-100 text-xs font-extrabold flex items-center gap-2 animate-pulse">
+            <span className="text-base shrink-0">📡</span>
+            <span>
+              Bağlantı kesildi veya önbellekten okunuyor — yeniden bağlanınca oda sunucuyla otomatik senkronize olacak.
+            </span>
+          </div>
+        )}
+
+        {savingFinish && (
+          <div className="p-4 rounded-2xl bg-indigo-100/95 dark:bg-indigo-500/20 border-2 border-indigo-400/70 text-indigo-950 dark:text-indigo-100 text-xs sm:text-sm font-extrabold flex items-center justify-center gap-2.5 animate-pulse">
+            <span className="text-lg">⏳</span>
+            <span>Sonuç sunucuya kaydediliyor... Tüm oyuncular aynı anda sonuç ekranına geçecek.</span>
+          </div>
+        )}
+
+        {commitError && pendingAction && !savingFinish && (
+          <div className="p-4 rounded-2xl bg-rose-100/95 dark:bg-rose-500/20 border-2 border-rose-500/70 text-rose-950 dark:text-rose-100 flex flex-wrap items-center justify-between gap-3 animate-shake">
+            <div className="space-y-0.5 min-w-0 flex-1">
+              <div className="text-xs sm:text-sm font-black">⚠️ Sunucu Onayı Bekleniyor</div>
+              <p className="text-xs font-semibold opacity-95">{commitError}</p>
+            </div>
+            <button
+              type="button"
+              disabled={actionLocked || savingFinish}
+              onClick={() => {
+                sound.select();
+                autoRetryCountRef.current = 0;
+                void retryPendingAction();
+              }}
+              className="px-4 py-2 rounded-full bg-rose-600 hover:bg-rose-500 disabled:opacity-50 text-white font-display font-extrabold text-xs shadow-[0_3px_0_#881337] bento-press transition cursor-pointer shrink-0"
+            >
+              🔄 Tekrar Gönder
+            </button>
+          </div>
+        )}
+
         {/* TEK OYUNCU KALDIYSA KURTARMA UYARISI */}
         {players.length < 2 && isHost && (
           <div className="p-3.5 rounded-2xl bg-rose-100/95 dark:bg-rose-500/15 border border-rose-400/50 text-rose-900 dark:text-rose-200 flex flex-wrap items-center justify-between gap-2 text-xs font-bold">
@@ -1420,8 +1938,6 @@ export function OperationZero({
                 void commitFinish({
                   teamWon: false,
                   failReason: 'abandoned',
-                  moduleStates,
-                  strikes,
                   techModules: secret?.role === 'technician' ? secret.modules : undefined,
                 })
               }
@@ -1535,7 +2051,7 @@ export function OperationZero({
                       <WiresModule
                         module={mod}
                         solved={solved}
-                        disabled={actionLocked}
+                        disabled={actionLocked || savingFinish || Boolean(pendingAction)}
                         onSolve={() => void handleModuleSolve(mod.id)}
                         onStrike={(reason) => void handleModuleStrike(mod.id, reason)}
                       />
@@ -1544,7 +2060,7 @@ export function OperationZero({
                       <KeypadModule
                         module={mod}
                         solved={solved}
-                        disabled={actionLocked}
+                        disabled={actionLocked || savingFinish || Boolean(pendingAction)}
                         onSolve={() => void handleModuleSolve(mod.id)}
                         onStrike={(reason) => void handleModuleStrike(mod.id, reason)}
                       />
@@ -1553,7 +2069,7 @@ export function OperationZero({
                       <ButtonModule
                         module={mod}
                         solved={solved}
-                        disabled={actionLocked}
+                        disabled={actionLocked || savingFinish || Boolean(pendingAction)}
                         formattedTimer={formattedTimer}
                         onSolve={() => void handleModuleSolve(mod.id)}
                         onStrike={(reason) => void handleModuleStrike(mod.id, reason)}
@@ -1563,7 +2079,7 @@ export function OperationZero({
                       <CipherModule
                         module={mod}
                         solved={solved}
-                        disabled={actionLocked}
+                        disabled={actionLocked || savingFinish || Boolean(pendingAction)}
                         onSolve={() => void handleModuleSolve(mod.id)}
                         onStrike={(reason) => void handleModuleStrike(mod.id, reason)}
                       />
@@ -1572,7 +2088,7 @@ export function OperationZero({
                       <SignalModule
                         module={mod}
                         solved={solved}
-                        disabled={actionLocked}
+                        disabled={actionLocked || savingFinish || Boolean(pendingAction)}
                         onSolve={() => void handleModuleSolve(mod.id)}
                         onStrike={(reason) => void handleModuleStrike(mod.id, reason)}
                       />
@@ -1628,8 +2144,22 @@ export function OperationZero({
   }
 
   // =========================================================================
-  // 3. SONUÇ EKRANI (`phase === 'finished'`)
+  // 3. SONUÇ EKRANI (`phase === 'finished'` — Yalnızca Sunucu Onayı Sonrası Gösterilir)
   // =========================================================================
+  if (roomSyncMeta?.hasPendingWrites) {
+    return (
+      <div className="p-8 sm:p-10 rounded-3xl game-surface border border-indigo-400/50 text-center space-y-3 animate-fade-in-up">
+        <div className="text-4xl animate-pulse">⏳</div>
+        <h2 className="text-lg sm:text-xl font-black text-zinc-900 dark:text-white">
+          Sonuç sunucuya kaydediliyor...
+        </h2>
+        <p className="text-xs sm:text-sm font-semibold text-zinc-600 dark:text-zinc-400">
+          Oda doğrulaması tamamlandığında herkes aynı anda sonuç ekranına geçecek.
+        </p>
+      </div>
+    );
+  }
+
   const teamWon = Boolean(gs.teamWon);
   const finalModules = gs.finalModules || [];
   const grade = gs.teamGrade || (teamWon ? 'A' : 'F');

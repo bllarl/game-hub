@@ -166,7 +166,8 @@ function getProgressLabel(gameId: string, gs: Record<string, unknown>): string |
       return `Düello Tur ${Number(gs.duelTurn || 0) + 1} / 2`;
     }
     if (gs.mode === 'race' && gs.phase && gs.phase !== 'setup') {
-      return `Ortak Kasa (${Number(gs.codeLength || 4)} hane)`;
+      const dur = Number(gs.roundDurationSec || 180);
+      return `Ortak Kasa (${Number(gs.codeLength || 4)} hane • ${Math.round(dur / 60)} dk)`;
     }
   }
   if (gameId === 'operation-zero') {
@@ -914,7 +915,10 @@ export function RoomInspectorDrawer({
     if (gameId === 'code-breaker') {
       const mode = String(gs.mode || 'race');
       const maxAttempts = Number(gs.maxAttempts || 8);
+      const roundDurationSec = Number(gs.roundDurationSec || 180);
       const progressMap = asRecord(gs.progress);
+      const breakdownsMap = asRecord(gs.scoreBreakdowns);
+      const firstCrackerUid = String(gs.firstCrackerUid || '');
       const revealedCode = Array.isArray(gs.revealedCode) ? (gs.revealedCode as number[]) : [];
       const secretEntries = Object.entries(detail.secrets || {});
       const firstSecretWithCode = secretEntries.find(([, s]) =>
@@ -925,6 +929,13 @@ export function RoomInspectorDrawer({
         : revealedCode;
       const duelOrder = Array.isArray(gs.duelOrder) ? (gs.duelOrder as string[]) : [];
       const duelTurn = Number(gs.duelTurn || 0);
+      const crackedCount = players.filter(
+        (p) => String(asRecord(progressMap[p.uid]).status || '') === 'cracked'
+      ).length;
+      const doneCount = players.filter((p) => {
+        const st = String(asRecord(progressMap[p.uid]).status || '');
+        return st === 'cracked' || st === 'failed';
+      }).length;
 
       return (
         <div className="space-y-3">
@@ -934,7 +945,7 @@ export function RoomInspectorDrawer({
                 🔐 Gizli Hedef Şifre ({mode === 'duel' ? '2 Kişilik Düello' : 'Ortak Kasa Yarışı'})
               </span>
               <span className="text-[11px] font-bold text-zinc-500 dark:text-zinc-400">
-                {Boolean(gs.allowRepeats) ? 'Tekrarlı Renk Açık' : 'Tekrarsız'} • Maks. {maxAttempts} hak
+                {Boolean(gs.allowRepeats) ? 'Tekrarlı Renk Açık' : 'Tekrarsız'} • Maks. {maxAttempts} hak • {roundDurationSec} sn
               </span>
             </div>
 
@@ -943,6 +954,17 @@ export function RoomInspectorDrawer({
             ) : (
               <div className="text-xs text-zinc-500 dark:text-zinc-400">
                 {detail.secretsError || 'Gizli şifre henüz belirlenmedi veya temizlendi.'}
+              </div>
+            )}
+
+            {mode === 'race' && (
+              <div className="text-[11px] font-bold text-zinc-700 dark:text-zinc-300 flex flex-wrap gap-2 pt-0.5">
+                <span className="px-2 py-0.5 rounded-full bg-emerald-500/15 text-emerald-700 dark:text-emerald-300">
+                  ✅ Kıran: {crackedCount}/{players.length}
+                </span>
+                <span className="px-2 py-0.5 rounded-full bg-zinc-200/80 dark:bg-zinc-800 text-zinc-700 dark:text-zinc-300">
+                  🏁 Tamamlayan: {doneCount}/{players.length}
+                </span>
               </div>
             )}
 
@@ -957,19 +979,51 @@ export function RoomInspectorDrawer({
           <div className="space-y-2">
             {players.map((p) => {
               const prog = asRecord(progressMap[p.uid]);
+              const bd = asRecord(breakdownsMap[p.uid]);
               const count = Number(prog.attemptsCount || 0);
               const bestExact = Number(prog.bestExact || 0);
               const bestMisplaced = Number(prog.bestMisplaced || 0);
+              const elapsedSec =
+                typeof prog.elapsedSec === 'number'
+                  ? prog.elapsedSec
+                  : typeof bd.elapsedSec === 'number'
+                  ? bd.elapsedSec
+                  : null;
               const st = String(prog.status || 'playing');
+              const bdTotal = typeof bd.total === 'number' ? bd.total : null;
+              const bdPartial = typeof bd.partialBonus === 'number' ? bd.partialBonus : 0;
+
               return (
                 <div
                   key={p.uid}
                   className="px-3.5 py-2.5 rounded-xl bg-white dark:bg-zinc-900/80 border border-zinc-200 dark:border-zinc-800 flex flex-wrap items-center justify-between gap-2 text-xs"
                 >
-                  <span className="font-bold text-zinc-900 dark:text-white">
-                    {p.avatar || '🎮'} {p.name}
-                  </span>
-                  <div className="flex items-center gap-2 font-mono text-[11px]">
+                  <div className="min-w-0">
+                    <div className="font-bold text-zinc-900 dark:text-white flex items-center gap-1.5">
+                      <span>
+                        {p.avatar || '🎮'} {p.name}
+                      </span>
+                      {firstCrackerUid === p.uid && (
+                        <span className="px-1.5 py-0.2 rounded-full bg-amber-400/25 text-amber-800 dark:text-amber-200 text-[10px] font-black">
+                          🥇 İlk Kıran
+                        </span>
+                      )}
+                    </div>
+                    {bdTotal !== null && (
+                      <div className="text-[10px] font-mono text-zinc-500 dark:text-zinc-400 mt-0.5">
+                        {st === 'cracked'
+                          ? `${Number(bd.base || 0)} + ${Number(bd.remainingBonus || 0)} hak + ${Number(bd.speedBonus || 0)}⚡${
+                              Number(bd.firstCrackBonus || 0) > 0
+                                ? ` + ${Number(bd.firstCrackBonus)}🥇`
+                                : ''
+                            } = ${bdTotal} pt`
+                          : bdPartial > 0
+                          ? `En yakın tahmin: +${bdPartial} pt`
+                          : '0 pt'}
+                      </div>
+                    )}
+                  </div>
+                  <div className="flex flex-wrap items-center gap-1.5 font-mono text-[11px]">
                     <span className="px-2 py-0.5 rounded-full bg-zinc-100 dark:bg-zinc-800 font-bold">
                       Deneme: {count}/{maxAttempts}
                     </span>
@@ -988,7 +1042,11 @@ export function RoomInspectorDrawer({
                           : 'bg-indigo-500/15 text-indigo-700 dark:text-indigo-300'
                       }`}
                     >
-                      {st === 'cracked' ? 'Kırdı' : st === 'failed' ? 'Bitti' : 'Çözüyor'}
+                      {st === 'cracked'
+                        ? `✅ Kırdı${elapsedSec !== null ? ` (${elapsedSec} sn)` : ''}`
+                        : st === 'failed'
+                        ? 'Bitti'
+                        : 'Çözüyor'}
                     </span>
                   </div>
                 </div>
