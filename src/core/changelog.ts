@@ -8,6 +8,18 @@ export interface ReleaseNote {
 
 export const RELEASES: ReleaseNote[] = [
 {
+    version: '2.6.2',
+    date: '08.12.2026',
+    title: 'Mobil Üst Menü Düzeni & Şifre Avcısı Kaydırma İyileştirmesi',
+    highlights: [
+      'Dar mobil ekranlarda oda kodu, lobi dönüşü, aktif sesli sohbet ve menü butonlarının çakışmadan tek satırda rahat görünmesi sağlandı.',
+      '🔐 Şifre Avcısı oyununda yeni tahmin gönderildiğinde veya oyuna geri dönüldüğünde tahmin geçmişi listesi otomatik olarak en son tahmine yumuşakça kayar.',
+    ],
+    fixes: [
+      'Mobilde zaten ☰ menüsü içinde yer alan tekil bildirim ve tema ikonlarının üst menüde fazladan görünüp butonları sıkıştırması giderildi.',
+    ],
+},
+{
     version: '2.6.1',
     date: '08.12.2026',
     title: 'Vitrin Liste Görünümü, Süreli Şifre Avcısı & Operasyon: Sıfır Senkronizasyon Güncellemesi',

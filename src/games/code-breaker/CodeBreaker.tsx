@@ -507,6 +507,7 @@ export function CodeBreaker({
     Boolean(myProgress && (myProgress.status === 'cracked' || myProgress.status === 'failed'));
 
   const busyRef = useRef<boolean>(false);
+  const attemptsListRef = useRef<HTMLDivElement | null>(null);
   const autoFinishRef = useRef<string>('');
   const cleanedSecretRoundRef = useRef<string>('');
   const timeoutHandledRef = useRef<string>('');
@@ -542,6 +543,20 @@ export function CodeBreaker({
       setAttempts([]);
     }
   }, [state.phase, state.roundId, room.roomCode, uid]);
+
+  // Yeni tahmin eklendiğinde veya sayfaya geri bağlanıldığında tahmin geçmişini otomatik en alta kaydır
+  useEffect(() => {
+    if (state.phase !== 'playing' || attempts.length === 0) return;
+    const rafId = requestAnimationFrame(() => {
+      const container = attemptsListRef.current;
+      if (!container) return;
+      container.scrollTo({
+        top: container.scrollHeight,
+        behavior: 'smooth',
+      });
+    });
+    return () => cancelAnimationFrame(rafId);
+  }, [attempts.length, state.phase, state.roundId]);
 
   // Canlı geri sayım + geçen süre sayacı ve süre dolumu yönetimi
   const activePhaseDuration =
@@ -2131,7 +2146,10 @@ export function CodeBreaker({
                   Henüz tahmin yapmadın — aşağıdan {codeLength} sembol seçip ilk denemeni gönder!
                 </div>
               ) : (
-                <div className="space-y-2 max-h-[300px] overflow-y-auto pr-1">
+                <div
+                  ref={attemptsListRef}
+                  className="space-y-2 max-h-[300px] overflow-y-auto pr-1"
+                >
                   {attempts.map((row, rowIdx) => {
                     const isWinRow = row.exact === codeLength;
                     return (

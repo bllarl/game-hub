@@ -584,6 +584,9 @@ function ThemeToggleButton({
   className?: string;
 }) {
   const isDark = theme === 'dark';
+  const hasCustomDisplay = /\b(hidden|flex|inline-flex|block|inline-block|grid)\b/.test(
+    className
+  );
 
   return (
     <button
@@ -591,7 +594,9 @@ function ThemeToggleButton({
       onClick={onToggle}
       aria-label={isDark ? 'Aydınlık temaya geç' : 'Karanlık temaya geç'}
       title={isDark ? 'Aydınlık Tema' : 'Karanlık Tema'}
-      className={`group relative inline-flex items-center justify-center gap-2 rounded-full bg-zinc-100/90 dark:bg-[#27272a]/90 hover:bg-zinc-200 dark:hover:bg-zinc-700 border border-zinc-300/90 dark:border-zinc-700/80 text-zinc-800 dark:text-zinc-100 text-xs font-bold shadow-sm bento-press cursor-pointer shrink-0 ${
+      className={`group relative ${
+        hasCustomDisplay ? '' : 'inline-flex'
+      } items-center justify-center gap-2 rounded-full bg-zinc-100/90 dark:bg-[#27272a]/90 hover:bg-zinc-200 dark:hover:bg-zinc-700 border border-zinc-300/90 dark:border-zinc-700/80 text-zinc-800 dark:text-zinc-100 text-xs font-bold shadow-sm bento-press cursor-pointer shrink-0 ${
         iconOnly ? 'w-8 h-8 sm:w-9 sm:h-9' : 'px-3.5 py-1.5'
       } ${className}`}
     >
@@ -1713,18 +1718,18 @@ export default function App({
       )}
 
       <div className="relative z-10 w-full max-w-3xl space-y-5">
-        {/* ÜST MENÜ — Tek satır, taşmasız, kompakt ve temiz araç menülü */}
-        <header className="flex items-center justify-between gap-2 px-2.5 sm:px-3.5 py-2 rounded-full bg-white/85 dark:bg-zinc-900/85 border border-zinc-200/80 dark:border-zinc-800/90 backdrop-blur-md shadow-sm min-w-0">
+        {/* ÜST MENÜ — Tek satır, taşmasız, dar mobil ekranlarda (360px+) çakışmasız */}
+        <header className="flex items-center justify-between gap-1.5 sm:gap-2 px-2 sm:px-3.5 py-1.5 sm:py-2 rounded-full bg-white/85 dark:bg-zinc-900/85 border border-zinc-200/80 dark:border-zinc-800/90 backdrop-blur-md shadow-sm min-w-0">
           {/* SOL: Oda Kodu + Paylaş + (geniş ekranda aktif oyun adı) */}
-          <div className="flex items-center gap-1.5 min-w-0">
+          <div className="flex items-center gap-1 sm:gap-1.5 min-w-0">
             <button
               type="button"
               onClick={() => handleCopyInvite(room.roomCode)}
               title="Davet bağlantısını kopyala"
-              className="inline-flex items-center gap-1.5 px-2.5 sm:px-3 py-1.5 rounded-full bg-indigo-500/15 hover:bg-indigo-500/25 border border-indigo-400/35 text-indigo-700 dark:text-indigo-200 font-mono font-black text-xs sm:text-sm tracking-wider transition cursor-pointer shrink-0"
+              className="inline-flex items-center gap-1 sm:gap-1.5 px-2 sm:px-3 py-1.5 rounded-full bg-indigo-500/15 hover:bg-indigo-500/25 border border-indigo-400/35 text-indigo-700 dark:text-indigo-200 font-mono font-black text-[11px] sm:text-sm tracking-wider transition cursor-pointer shrink-0"
             >
               <span>{room.roomCode}</span>
-              <span className="text-xs">{copied ? '✓' : '🔗'}</span>
+              <span className="text-[11px] sm:text-xs">{copied ? '✓' : '🔗'}</span>
             </button>
 
             <button
@@ -1732,7 +1737,7 @@ export default function App({
               onClick={() => void handleShareInvite(room.roomCode)}
               title="Davet linkini paylaş"
               aria-label="Davet linkini paylaş"
-              className="w-8 h-8 rounded-full bg-emerald-500/15 hover:bg-emerald-500/25 border border-emerald-400/35 text-emerald-700 dark:text-emerald-300 flex items-center justify-center text-sm transition cursor-pointer shrink-0"
+              className="w-7 h-7 sm:w-8 sm:h-8 rounded-full bg-emerald-500/15 hover:bg-emerald-500/25 border border-emerald-400/35 text-emerald-700 dark:text-emerald-300 flex items-center justify-center text-xs sm:text-sm transition cursor-pointer shrink-0"
             >
               📤
             </button>
@@ -1744,8 +1749,8 @@ export default function App({
             )}
           </div>
 
-          {/* SAĞ: Kritik aksiyonlar (Lobiye Dön + Sesli Sohbet) + Masaüstü kısayollar + Tekli Araçlar Menüsü */}
-          <div className="flex items-center gap-1.5 shrink-0">
+          {/* SAĞ: Kritik aksiyonlar (Lobiye Dön + Sesli Sohbet) + Masaüstü kısayollar (lg+) + Tekli Araçlar Menüsü */}
+          <div className="flex items-center gap-1 sm:gap-1.5 shrink-0">
             {isHost && room.status === 'PLAYING' && !isMarathonActive && (
               <button
                 type="button"
@@ -1754,7 +1759,7 @@ export default function App({
                   updateRoomStatus('LOBBY');
                 }}
                 title="Odayı lobiye döndür"
-                className="inline-flex items-center gap-1 px-2.5 sm:px-3 py-1.5 rounded-full bg-zinc-100/90 dark:bg-zinc-800/90 hover:bg-zinc-200 dark:hover:bg-zinc-700 border border-zinc-300/80 dark:border-zinc-700 text-zinc-800 dark:text-zinc-100 text-xs font-extrabold whitespace-nowrap transition cursor-pointer shrink-0"
+                className="inline-flex items-center gap-1 px-2 sm:px-3 py-1.5 rounded-full bg-zinc-100/90 dark:bg-zinc-800/90 hover:bg-zinc-200 dark:hover:bg-zinc-700 border border-zinc-300/80 dark:border-zinc-700 text-zinc-800 dark:text-zinc-100 text-[11px] sm:text-xs font-extrabold whitespace-nowrap transition cursor-pointer shrink-0"
               >
                 <span>←</span>
                 <span>Lobi</span>
@@ -1772,7 +1777,7 @@ export default function App({
                   }}
                   title="Canlı sesli sohbete katıl"
                   aria-label="Sesli sohbete katıl"
-                  className="inline-flex items-center justify-center gap-1.5 text-xs font-bold px-2.5 sm:px-3 py-1.5 rounded-full bg-indigo-500/15 hover:bg-indigo-500/25 border border-indigo-500/35 text-indigo-700 dark:text-indigo-300 disabled:opacity-50 whitespace-nowrap transition cursor-pointer shrink-0"
+                  className="inline-flex items-center justify-center gap-1 sm:gap-1.5 text-xs font-bold px-2 sm:px-3 py-1.5 rounded-full bg-indigo-500/15 hover:bg-indigo-500/25 border border-indigo-500/35 text-indigo-700 dark:text-indigo-300 disabled:opacity-50 whitespace-nowrap transition cursor-pointer shrink-0"
                 >
                   <span>🎙️</span>
                   <span className="hidden sm:inline">
@@ -1793,7 +1798,8 @@ export default function App({
                       void toggleVoiceMute();
                     }}
                     title={isVoiceMuted ? 'Mikrofonu Aç' : 'Mikrofonu Kapat'}
-                    className={`inline-flex items-center gap-1 text-xs font-extrabold px-2 sm:px-2.5 py-1 rounded-full transition cursor-pointer ${
+                    aria-label={isVoiceMuted ? 'Mikrofonu Aç' : 'Mikrofonu Kapat'}
+                    className={`inline-flex items-center justify-center gap-1 text-xs font-extrabold px-1.5 sm:px-2.5 py-1 rounded-full transition cursor-pointer shrink-0 ${
                       isVoiceMuted
                         ? 'bg-rose-500 text-white'
                         : 'bg-emerald-500 text-zinc-950'
@@ -1806,7 +1812,7 @@ export default function App({
                   </button>
                   <span
                     title="Sesteki kişi sayısı"
-                    className="px-1.5 text-[11px] font-mono font-extrabold text-emerald-800 dark:text-emerald-200 whitespace-nowrap"
+                    className="px-1 sm:px-1.5 text-[10px] sm:text-[11px] font-mono font-extrabold text-emerald-800 dark:text-emerald-200 whitespace-nowrap shrink-0"
                   >
                     🎧{activeVoiceCount}
                   </span>
@@ -1818,14 +1824,14 @@ export default function App({
                     }}
                     title="Sesli sohbetten ayrıl"
                     aria-label="Sesli sohbetten ayrıl"
-                    className="w-6 h-6 rounded-full text-xs font-extrabold text-rose-600 dark:text-rose-300 hover:bg-rose-500/20 flex items-center justify-center transition cursor-pointer"
+                    className="w-6 h-6 rounded-full text-xs font-extrabold text-rose-600 dark:text-rose-300 hover:bg-rose-500/20 flex items-center justify-center transition cursor-pointer shrink-0"
                   >
                     ✕
                   </button>
                 </div>
               ))}
 
-            {/* Geniş masaüstünde (lg+) hızlı bildirim ve tema ikonları */}
+            {/* Yalnızca geniş masaüstünde (lg+) hızlı bildirim ve tema ikonları; mobilde ☰ menüsünde yer alır */}
             <PushNotificationControl
               status={push.status}
               onOpen={() => {

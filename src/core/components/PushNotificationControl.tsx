@@ -202,6 +202,10 @@ export function PushNotificationControl({
 }: PushNotificationControlProps) {
   const isSubscribed = status === 'subscribed';
 
+  const hasCustomDisplay = /\b(hidden|flex|inline-flex|block|inline-block|grid)\b/.test(
+    className
+  );
+
   return (
     <button
       type="button"
@@ -211,8 +215,10 @@ export function PushNotificationControl({
       }}
       title={isSubscribed ? 'Bildirimler açık' : 'Oyun bildirimlerini aç'}
       aria-label="Bildirimler"
-      className={`relative inline-flex items-center justify-center gap-1.5 rounded-full border text-xs font-bold shadow-sm bento-press transition cursor-pointer shrink-0 ${
-        iconOnly ? 'w-8 h-8' : 'px-3 py-1.5'
+      className={`relative ${
+        hasCustomDisplay ? '' : 'inline-flex'
+      } items-center justify-center gap-1.5 rounded-full border text-xs font-bold shadow-sm bento-press transition cursor-pointer shrink-0 ${
+        iconOnly ? 'w-8 h-8 sm:w-9 sm:h-9' : 'px-3 py-1.5'
       } ${
         isSubscribed
           ? 'bg-emerald-500/15 hover:bg-emerald-500/25 border-emerald-500/40 text-emerald-700 dark:text-emerald-300'
