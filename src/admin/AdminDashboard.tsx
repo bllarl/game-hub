@@ -750,6 +750,7 @@ export default function AdminDashboard({ onNavigateLobby }: AdminDashboardProps)
             {activeTab === 'games' && (
               <GameStudioTab
                 draft={draft}
+                adminEmail={authState.email || ''}
                 onChangeGame={handleChangeGame}
                 onNotify={notify}
               />

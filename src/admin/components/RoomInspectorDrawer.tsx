@@ -12,6 +12,18 @@ import {
   subscribeToRoomDetail,
   type RoomDetailSnapshot,
 } from '../adminService';
+import {
+  getPopularAnswersForQuestion,
+  getPopularPlayersForGridCell,
+  loadFootballDb,
+  validateCriteriaAnswer,
+  type IndexedFootballDb,
+} from '../../games/football-pair/footballDb';
+import type {
+  CriteriaQuestion,
+  GridAxisCriterion,
+  GridCellState,
+} from '../../games/football-pair/types';
 
 interface RoomInspectorDrawerProps {
   roomCode: string | null;
@@ -63,6 +75,8 @@ const PHASE_LABELS: Record<string, string> = {
   turn_reveal: 'Tur Özeti',
   round_over: 'Tur Bitti',
   tie_ready: 'Uzatma Hazırlığı',
+  grid_playing: '3×3 Izgara Aktif',
+  overtime: '⚡ Ani Ölüm Uzatması',
   finished: 'Maç Bitti',
 };
 
@@ -119,13 +133,25 @@ function getLiveCountdown(
   }
 
   if (phase === 'question' && typeof gs.questionStartedAt === 'number' && gs.questionStartedAt > 0) {
-    const defaultDur = gameId === 'true-or-bluff' ? 15 : 20;
-    const stateDur = Number(gs.questionDurationSec);
+    const defaultDur = gameId === 'true-or-bluff' ? 15 : gameId === 'football-pair' ? 30 : 20;
+    const stateDur = Number(gs.questionDurationSec || gs.turnDurationSec);
     const dur =
       Number.isFinite(stateDur) && stateDur > 0
         ? stateDur
         : getNumParam(snapshotParams as Record<string, number>, 'questionDurationSec', defaultDur);
     return Math.max(0, Math.ceil(dur - (nowMs - gs.questionStartedAt) / 1000));
+  }
+
+  if (phase === 'grid_playing' && typeof gs.turnStartedAt === 'number' && gs.turnStartedAt > 0) {
+    const dur = Number(gs.gridTurnDurationSec || 30);
+    return Math.max(0, Math.ceil(dur - (nowMs - gs.turnStartedAt) / 1000));
+  }
+
+  if (phase === 'overtime') {
+    const ot = asRecord(gs.overtime);
+    if (typeof ot.endsAt === 'number' && ot.endsAt > 0) {
+      return Math.max(0, Math.ceil((ot.endsAt - nowMs) / 1000));
+    }
   }
 
   if (phase === 'action' && typeof gs.phaseStartedAt === 'number' && gs.phaseStartedAt > 0) {
@@ -185,6 +211,20 @@ function getProgressLabel(gameId: string, gs: Record<string, unknown>): string |
     if (mods.length > 0 && gs.phase && gs.phase !== 'setup') {
       const solvedCount = mods.filter((m) => Boolean(m?.solved)).length;
       return `${solvedCount} / ${mods.length} Modül`;
+    }
+  }
+  if (gameId === 'football-pair' && gs.phase && gs.phase !== 'setup') {
+    if (gs.mode === 'grid-duel') {
+      const cells = Array.isArray(gs.gridCells)
+        ? (gs.gridCells as Array<{ owner?: string | null }>)
+        : [];
+      const x = cells.filter((c) => c?.owner === 'X').length;
+      const o = cells.filter((c) => c?.owner === 'O').length;
+      return gs.phase === 'overtime' ? `⚡ Uzatma (${x}–${o})` : `3×3 (${x}–${o})`;
+    }
+    const qs = Array.isArray(gs.questions) ? gs.questions : [];
+    if (qs.length > 0) {
+      return `Tur ${Math.min(Number(gs.currentIndex || 0) + 1, qs.length)} / ${qs.length}`;
     }
   }
   return null;
@@ -256,6 +296,24 @@ function hasPlayerActedInCurrentTurn(
     return { applicable: true, acted: true, label: '📘 Uzman' };
   }
 
+  if (gameId === 'football-pair') {
+    if (phase === 'question' || phase === 'reveal') {
+      const ans = asRecord(asRecord(gs.answers)[uid]);
+      const acted = Boolean(ans.entityId);
+      return { applicable: true, acted, label: acted ? 'Seçti' : 'Düşünüyor' };
+    }
+    if (phase === 'grid_playing') {
+      const isTurn = gs.activeTurnUid === uid;
+      const teamX = Array.isArray(gs.teamXPlayers) ? (gs.teamXPlayers as string[]) : [];
+      const tag = teamX.includes(uid) ? '🔴 X' : '🔵 O';
+      return {
+        applicable: true,
+        acted: !isTurn,
+        label: isTurn ? `${tag} • Sıra Onda` : tag,
+      };
+    }
+  }
+
   return { applicable: false, acted: false, label: '' };
 }
 
@@ -299,6 +357,7 @@ export function RoomInspectorDrawer({
   const [techOpen, setTechOpen] = useState(false);
   const [confirmAction, setConfirmAction] = useState<'reset' | 'delete' | null>(null);
   const [actionBusy, setActionBusy] = useState(false);
+  const [footballDb, setFootballDb] = useState<IndexedFootballDb | null>(null);
 
   // Canlı oda + gizli kasa dinleyicisi (çekmece kapanınca temiz unsubscribe)
   useEffect(() => {
@@ -341,6 +400,23 @@ export function RoomInspectorDrawer({
   }, [roomCode, onClose]);
 
   const room = detail.room;
+
+  // Yalnızca football-pair odası incelenirken futbol veritabanını lazily yükle
+  useEffect(() => {
+    if (room?.gameId !== 'football-pair' || footballDb) return;
+    let cancelled = false;
+    loadFootballDb()
+      .then((loaded) => {
+        if (!cancelled) setFootballDb(loaded);
+      })
+      .catch(() => {
+        // sessizce atla
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [room?.gameId, footballDb]);
+
   const gs = useMemo(() => asRecord(room?.gameState), [room?.gameState]);
   const players = useMemo(() => Object.values(room?.players || {}), [room?.players]);
   const spectators = useMemo(() => Object.values(room?.spectators || {}), [room?.spectators]);
@@ -1428,6 +1504,182 @@ export function RoomInspectorDrawer({
               ⚠️ {detail.secretsError}
             </div>
           )}
+        </div>
+      );
+    }
+
+    // 11. FOOTBALL-PAIR (FUTBOLCU ÇİFTİ)
+    if (gameId === 'football-pair') {
+      const fpMode = String(gs.mode || 'criteria-pair');
+
+      if (fpMode === 'grid-duel') {
+        const rowCriteria = Array.isArray(gs.rowCriteria)
+          ? (gs.rowCriteria as GridAxisCriterion[])
+          : [];
+        const colCriteria = Array.isArray(gs.colCriteria)
+          ? (gs.colCriteria as GridAxisCriterion[])
+          : [];
+        const cells = Array.isArray(gs.gridCells) ? (gs.gridCells as GridCellState[]) : [];
+        const ot = asRecord(gs.overtime);
+        const otQuestion = ot.question as CriteriaQuestion | undefined;
+
+        return (
+          <div className="space-y-3">
+            <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
+              <span className="font-extrabold text-emerald-700 dark:text-emerald-300">
+                ⚔️ 3×3 Futbol Izgarası • {String(gs.leagueScope || 'mixed')} / {String(gs.difficulty || 'medium')}
+              </span>
+              {typeof gs.lastMoveNote === 'string' && gs.lastMoveNote && (
+                <span className="text-[11px] font-semibold text-zinc-600 dark:text-zinc-300">
+                  {gs.lastMoveNote}
+                </span>
+              )}
+            </div>
+
+            {phase === 'overtime' && otQuestion && (
+              <div className="p-3 rounded-2xl bg-amber-500/12 border border-amber-400/45 space-y-1.5 text-xs">
+                <div className="font-black text-amber-900 dark:text-amber-200">
+                  ⚡ Ani Ölüm Uzatması (Tur {Number(ot.round || 1)}): {otQuestion.leftLabel} × {otQuestion.rightLabel}
+                </div>
+                {footballDb && (
+                  <div className="text-[11px] text-zinc-700 dark:text-zinc-300">
+                    Popüler cevaplar:{' '}
+                    {getPopularAnswersForQuestion(footballDb, otQuestion, 4)
+                      .map((x) => x.name)
+                      .join(', ')}
+                  </div>
+                )}
+              </div>
+            )}
+
+            {cells.length === 9 && rowCriteria.length === 3 && colCriteria.length === 3 && (
+              <div className="grid grid-cols-4 gap-1.5 text-[11px]">
+                <div className="p-2 rounded-xl bg-zinc-100 dark:bg-zinc-900 font-black text-center flex items-center justify-center">
+                  ⚽ 3×3
+                </div>
+                {colCriteria.map((col, idx) => (
+                  <div
+                    key={`insp_col_${idx}`}
+                    className="p-2 rounded-xl bg-zinc-900 text-white font-extrabold text-center truncate"
+                  >
+                    {col.badge} {col.label}
+                  </div>
+                ))}
+                {[0, 1, 2].map((rIdx) => (
+                  <div key={`insp_row_${rIdx}`} className="contents">
+                    <div className="p-2 rounded-xl bg-zinc-900 text-white font-extrabold text-center flex items-center justify-center truncate">
+                      {rowCriteria[rIdx].badge} {rowCriteria[rIdx].label}
+                    </div>
+                    {[0, 1, 2].map((cIdx) => {
+                      const cell = cells[rIdx * 3 + cIdx];
+                      const hints =
+                        !cell?.owner && footballDb
+                          ? getPopularPlayersForGridCell(
+                              footballDb,
+                              rowCriteria[rIdx],
+                              colCriteria[cIdx],
+                              2
+                            ).map((p) => p.name)
+                          : [];
+                      return (
+                        <div
+                          key={`insp_cell_${rIdx}_${cIdx}`}
+                          className={`p-2 rounded-xl border text-center ${
+                            cell?.owner === 'X'
+                              ? 'bg-rose-500/15 border-rose-500/45 text-rose-900 dark:text-rose-200'
+                              : cell?.owner === 'O'
+                              ? 'bg-sky-500/15 border-sky-500/45 text-sky-900 dark:text-sky-200'
+                              : 'bg-white dark:bg-zinc-950 border-zinc-200 dark:border-zinc-800 text-zinc-500'
+                          }`}
+                        >
+                          {cell?.owner ? (
+                            <div className="font-black truncate">
+                              {cell.owner}: {cell.playerName}
+                            </div>
+                          ) : (
+                            <div className="text-[10px] leading-tight">
+                              {hints.length > 0 ? hints.join(', ') : 'Boş'}
+                            </div>
+                          )}
+                        </div>
+                      );
+                    })}
+                  </div>
+                ))}
+              </div>
+            )}
+          </div>
+        );
+      }
+
+      // Mod 1: Kriter Çifti
+      const questions = Array.isArray(gs.questions) ? (gs.questions as CriteriaQuestion[]) : [];
+      const curQ = questions[Number(gs.currentIndex || 0)];
+      const answers = asRecord(gs.answers);
+      if (!curQ) return <FallbackGameView gs={gs} />;
+
+      const popular = footballDb ? getPopularAnswersForQuestion(footballDb, curQ, 5) : [];
+      const validPickCounts = new Map<string, number>();
+      players.forEach((p) => {
+        const sub = asRecord(answers[p.uid]);
+        const eid = String(sub.entityId || '');
+        if (eid && footballDb && validateCriteriaAnswer(footballDb, curQ, eid).valid) {
+          validPickCounts.set(eid, (validPickCounts.get(eid) || 0) + 1);
+        }
+      });
+
+      return (
+        <div className="space-y-3">
+          <div className="p-3.5 rounded-2xl bg-zinc-50 dark:bg-zinc-900/70 border border-zinc-200 dark:border-zinc-800 space-y-2">
+            <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] font-bold text-zinc-500">
+              <span>🎯 Kriter Çifti ({curQ.type})</span>
+              <span>{curQ.validCount} doğrulanmış cevap</span>
+            </div>
+            <div className="text-sm font-black text-zinc-900 dark:text-white">
+              {curQ.leftLabel} × {curQ.rightLabel}
+            </div>
+            {popular.length > 0 && (
+              <div className="text-[11px] text-emerald-700 dark:text-emerald-300 font-semibold">
+                💡 Popüler geçerli cevaplar: {popular.map((x) => x.name).join(', ')}
+              </div>
+            )}
+          </div>
+
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+            {players.map((p) => {
+              const sub = asRecord(answers[p.uid]);
+              const eid = String(sub.entityId || '');
+              const ename = String(sub.entityName || '');
+              const check =
+                eid && footballDb ? validateCriteriaAnswer(footballDb, curQ, eid) : null;
+              const isDup = Boolean(check?.valid && (validPickCounts.get(eid) || 0) > 1);
+              return (
+                <div
+                  key={p.uid}
+                  className="px-3 py-2 rounded-xl bg-white dark:bg-zinc-900/80 border border-zinc-200 dark:border-zinc-800 flex items-center justify-between gap-2 text-xs"
+                >
+                  <span className="font-bold text-zinc-900 dark:text-white truncate">
+                    {p.avatar || '🎮'} {p.name}
+                  </span>
+                  {eid ? (
+                    <span
+                      className={`px-2 py-0.5 rounded-full text-[11px] font-extrabold shrink-0 ${
+                        check
+                          ? check.valid
+                            ? 'bg-emerald-500/15 text-emerald-700 dark:text-emerald-300'
+                            : 'bg-rose-500/15 text-rose-700 dark:text-rose-300'
+                          : 'bg-indigo-500/15 text-indigo-700 dark:text-indigo-300'
+                      }`}
+                    >
+                      {ename} {check ? (check.valid ? (isDup ? '🤝' : '🌟') : '✕') : ''}
+                    </span>
+                  ) : (
+                    <span className="text-[11px] text-zinc-400 shrink-0">⏳ Bekliyor</span>
+                  )}
+                </div>
+              );
+            })}
+          </div>
         </div>
       );
     }

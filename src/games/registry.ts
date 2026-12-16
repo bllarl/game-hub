@@ -44,6 +44,9 @@ const CodeBreaker = lazy(() =>
 const OperationZero = lazy(() =>
   import('./operation-zero/OperationZero').then((m) => ({ default: m.OperationZero }))
 );
+const FootballPair = lazy(() =>
+  import('./football-pair/FootballPair').then((m) => ({ default: m.FootballPair }))
+);
 
 const ALL_GAMES: GamePlugin[] = [
   {
@@ -234,12 +237,35 @@ const ALL_GAMES: GamePlugin[] = [
     maxPlayers: 6,
     component: OperationZero,
   },
+  {
+    id: 'football-pair',
+    name: '⚽ Futbolcu Çifti',
+    description:
+      'İki kulübü veya kulüp + ülkeyi birleştiren gerçek futbolcuyu bul; ister Kriter Çifti ile yarış, ister 3×3 Futbol Izgarası’nda taktik düelloya çık!',
+    howToPlay: [
+      'Kriter Çifti modunda ekrandaki iki kulüp, kulüp+ülke veya 2 futbolcunun ortak kulübü için gizlice seçim yap; kimsenin seçmediği doğru cevap ekstra benzersizlik bonusu verir.',
+      '3×3 Futbol Izgarası modunda 1v1 veya 2 takım halinde 9 hücreden yatay, dikey ya da çapraz 3’lü yapmaya çalış; her futbolcu maçta sadece 1 kez kullanılabilir.',
+      'Tüm cevaplar resmi A Takım maç kayıtlarıyla anında doğrulanır; 3×3’te eşitlik olursa Ani Ölüm Uzatması kazananı belirler.',
+    ],
+    category: 'duel',
+    pace: 'quick',
+    marathonEligible: true,
+    resultMode: 'ranked',
+    supportsDropIn: true,
+    defaultStatus: 'hidden',
+    addedOrder: 11,
+    minPlayers: 2,
+    maxPlayers: 12,
+    component: FootballPair,
+  },
 ];
 
 export const GAME_REGISTRY: GamePlugin[] = ALL_GAMES.filter((g) => !g.disabled);
 
 export function getMarathonEligibleGames(): GamePlugin[] {
-  return GAME_REGISTRY.filter((g) => g.marathonEligible !== false);
+  return GAME_REGISTRY.filter(
+    (g) => g.marathonEligible !== false && g.defaultStatus !== 'hidden'
+  );
 }
 
 export function getGameById(id: string): GamePlugin | undefined {
@@ -249,6 +275,7 @@ export function getGameById(id: string): GamePlugin | undefined {
 export function getNewestGameIds(limit = 2): Set<string> {
   return new Set(
     [...GAME_REGISTRY]
+      .filter((g) => g.defaultStatus !== 'hidden')
       .sort((a, b) => b.addedOrder - a.addedOrder)
       .slice(0, limit)
       .map((g) => g.id)

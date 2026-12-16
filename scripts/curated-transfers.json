@@ -1,0 +1,686 @@
+{
+  "_comment": "Yalnızca %100 tarihsel olarak kesinleşmiş ve doğrulanmış kariyer dönemleri (Transfermarkt 2012 öncesi A takım dönemleri, efsane oyuncular ve 2026 sonrası kesinleşmiş transfer düzeltmeleri).",
+  "aliasesByTmId": {
+    "8198": ["CR7", "Cristiano", "Ronaldo"],
+    "28003": ["Messi", "Leo Messi", "LM10"],
+    "68290": ["Neymar Jr", "Neymar"],
+    "342229": ["Mbappe", "KM7"],
+    "418560": ["Haaland"],
+    "371998": ["Vini", "Vini Jr", "Vinicius"],
+    "38253": ["Lewy", "Lewandowski"],
+    "88755": ["KDB", "De Bruyne"],
+    "3455": ["Ibra", "Ibrahimovic", "Zlatan"],
+    "4188": ["Q7", "Quaresma"],
+    "4673": ["Sneijder"],
+    "3924": ["Drogba"],
+    "35664": ["Ozil", "Mesut"],
+    "21369": ["Arda Turan"],
+    "68863": ["Icardi", "Mauro Icardi"],
+    "401923": ["Osimhen", "Victor Osimhen"],
+    "28396": ["Dzeko", "Edin Dzeko"],
+    "36139": ["Tadic", "Dusan Tadic"],
+    "56416": ["Mertens", "Dries Mertens"],
+    "861410": ["Arda Guler", "Arda"],
+    "148455": ["Salah", "Mo Salah"],
+    "18922": ["Benzema", "KB9"],
+    "27992": ["Modric", "Luka Modric"],
+    "31909": ["Kroos", "Toni Kroos"],
+    "44352": ["Suarez", "Luis Suarez"],
+    "132098": ["Kane", "Harry Kane"],
+    "581678": ["Bellingham", "Jude"],
+    "937958": ["Yamal", "Lamine Yamal"],
+    "34870": ["Burak Yilmaz", "Kral"],
+    "125781": ["Hakan Calhanoglu", "Calhanoglu"],
+    "58088": ["Muslera", "Fernando Muslera"],
+    "26399": ["Aguero", "Kun", "Kun Aguero"],
+    "45320": ["Di Maria"],
+    "25557": ["Ramos", "Sergio Ramos"],
+    "18944": ["Pique"],
+    "7600": ["Iniesta"],
+    "7607": ["Xavi"],
+    "5023": ["Buffon"],
+    "3979": ["Casillas"],
+    "4380": ["Robben"],
+    "22068": ["Ribery"],
+    "12692": ["Bale", "Gareth Bale"],
+    "50202": ["Hazard", "Eden Hazard"],
+    "319301": ["Kerem Akturkoglu", "Kerem"],
+    "592478": ["Ferdi Kadioglu", "Ferdi"],
+    "615698": ["Baris Alper", "Baris Alper Yilmaz"],
+    "539029": ["Kenan Yildiz", "Kenan"],
+    "385937": ["Orkun Kokcu", "Kokcu"]
+  },
+  "stintPatchesByTmId": {
+    "8198": [
+      { "clubName": "Sporting CP", "from": 2002, "to": 2003, "apps": 31 },
+      { "clubName": "Manchester United", "from": 2003, "to": 2009, "apps": 292 },
+      { "clubName": "Real Madrid", "from": 2009, "to": 2018, "apps": 438 }
+    ],
+    "28003": [
+      { "clubName": "Barcelona", "from": 2004, "to": 2021, "apps": 778 }
+    ],
+    "4673": [
+      { "clubName": "Ajax", "from": 2002, "to": 2007, "apps": 180 },
+      { "clubName": "Real Madrid", "from": 2007, "to": 2009, "apps": 66 },
+      { "clubName": "Inter", "from": 2009, "to": 2013, "apps": 116 }
+    ],
+    "3924": [
+      { "clubName": "Marsilya", "from": 2003, "to": 2004, "apps": 55 },
+      { "clubName": "Chelsea", "from": 2004, "to": 2012, "apps": 341 }
+    ],
+    "4188": [
+      { "clubName": "Sporting CP", "from": 2001, "to": 2003, "apps": 74 },
+      { "clubName": "Barcelona", "from": 2003, "to": 2004, "apps": 28 },
+      { "clubName": "Porto", "from": 2004, "to": 2008, "apps": 157 },
+      { "clubName": "Inter", "from": 2008, "to": 2010, "apps": 32 },
+      { "clubName": "Chelsea", "from": 2009, "to": 2009, "apps": 5 },
+      { "clubName": "Beşiktaş", "from": 2010, "to": 2012, "apps": 73 }
+    ],
+    "3455": [
+      { "clubName": "Ajax", "from": 2001, "to": 2004, "apps": 110 },
+      { "clubName": "Juventus", "from": 2004, "to": 2006, "apps": 92 },
+      { "clubName": "Inter", "from": 2006, "to": 2009, "apps": 117 },
+      { "clubName": "Barcelona", "from": 2009, "to": 2010, "apps": 46 },
+      { "clubName": "AC Milan", "from": 2010, "to": 2012, "apps": 85 }
+    ],
+    "35664": [
+      { "clubName": "Schalke 04", "from": 2006, "to": 2008, "apps": 39 },
+      { "clubName": "Werder Bremen", "from": 2008, "to": 2010, "apps": 108 },
+      { "clubName": "Real Madrid", "from": 2010, "to": 2013, "apps": 159 }
+    ],
+    "21369": [
+      { "clubName": "Galatasaray", "from": 2005, "to": 2011, "apps": 190 },
+      { "clubName": "Atlético Madrid", "from": 2011, "to": 2015, "apps": 178 }
+    ],
+    "34870": [
+      { "clubName": "Beşiktaş", "from": 2006, "to": 2008, "apps": 54 },
+      { "clubName": "Fenerbahçe", "from": 2008, "to": 2009, "apps": 16 },
+      { "clubName": "Trabzonspor", "from": 2010, "to": 2012, "apps": 93 }
+    ],
+    "14132": [
+      { "clubName": "Porto", "from": 2004, "to": 2007, "apps": 88 },
+      { "clubName": "Real Madrid", "from": 2007, "to": 2017, "apps": 334 }
+    ],
+    "28396": [
+      { "clubName": "Wolfsburg", "from": 2007, "to": 2011, "apps": 142 },
+      { "clubName": "Manchester City", "from": 2011, "to": 2015, "apps": 189 }
+    ],
+    "36139": [
+      { "clubName": "Twente", "from": 2012, "to": 2014, "apps": 85 },
+      { "clubName": "Southampton", "from": 2014, "to": 2018, "apps": 162 }
+    ],
+    "56416": [
+      { "clubName": "PSV", "from": 2011, "to": 2013, "apps": 88 }
+    ],
+    "18922": [
+      { "clubName": "Lyon", "from": 2004, "to": 2009, "apps": 148 },
+      { "clubName": "Real Madrid", "from": 2009, "to": 2023, "apps": 648 }
+    ],
+    "27992": [
+      { "clubName": "Tottenham", "from": 2008, "to": 2012, "apps": 160 }
+    ],
+    "44352": [
+      { "clubName": "Ajax", "from": 2007, "to": 2011, "apps": 159 },
+      { "clubName": "Liverpool", "from": 2011, "to": 2014, "apps": 133 }
+    ],
+    "4380": [
+      { "clubName": "PSV", "from": 2002, "to": 2004, "apps": 75 },
+      { "clubName": "Chelsea", "from": 2004, "to": 2007, "apps": 106 },
+      { "clubName": "Real Madrid", "from": 2007, "to": 2009, "apps": 65 },
+      { "clubName": "Bayern Münih", "from": 2009, "to": 2019, "apps": 309 }
+    ],
+    "22068": [
+      { "clubName": "Galatasaray", "from": 2005, "to": 2005, "apps": 17 },
+      { "clubName": "Marsilya", "from": 2005, "to": 2007, "apps": 89 },
+      { "clubName": "Bayern Münih", "from": 2007, "to": 2019, "apps": 425 }
+    ],
+    "31909": [
+      { "clubName": "Bayern Münih", "from": 2007, "to": 2014, "apps": 205 },
+      { "clubName": "Bayer Leverkusen", "from": 2009, "to": 2010, "apps": 48 }
+    ],
+    "45320": [
+      { "clubName": "Benfica", "from": 2007, "to": 2010, "apps": 124 },
+      { "clubName": "Real Madrid", "from": 2010, "to": 2014, "apps": 190 }
+    ],
+    "25557": [
+      { "clubName": "Sevilla", "from": 2004, "to": 2005, "apps": 49 },
+      { "clubName": "Real Madrid", "from": 2005, "to": 2021, "apps": 671 }
+    ],
+    "18944": [
+      { "clubName": "Manchester United", "from": 2004, "to": 2008, "apps": 23 },
+      { "clubName": "Barcelona", "from": 2008, "to": 2022, "apps": 616 }
+    ],
+    "4257": [
+      { "clubName": "Inter", "from": 2001, "to": 2005, "apps": 115 },
+      { "clubName": "Newcastle United", "from": 2005, "to": 2008, "apps": 82 },
+      { "clubName": "Fenerbahçe", "from": 2008, "to": 2012, "apps": 124 },
+      { "clubName": "Atlético Madrid", "from": 2012, "to": 2013, "apps": 17 }
+    ],
+    "4360": [
+      { "clubName": "Barcelona", "from": 2003, "to": 2004, "apps": 7 },
+      { "clubName": "Fenerbahçe", "from": 1994, "to": 2007, "apps": 294 },
+      { "clubName": "Beşiktaş", "from": 2007, "to": 2012, "apps": 123 }
+    ],
+    "3373": [
+      { "clubName": "Sporting CP", "from": 2005, "to": 2007, "apps": 76 },
+      { "clubName": "Manchester United", "from": 2007, "to": 2014, "apps": 230 }
+    ],
+    "3534": [
+      { "clubName": "Ajax", "from": 2001, "to": 2005, "apps": 115 },
+      { "clubName": "Arsenal", "from": 2004, "to": 2012, "apps": 278 },
+      { "clubName": "Manchester United", "from": 2012, "to": 2015, "apps": 105 }
+    ],
+    "3332": [
+      { "clubName": "Everton", "from": 2002, "to": 2004, "apps": 77 },
+      { "clubName": "Manchester United", "from": 2004, "to": 2017, "apps": 559 }
+    ],
+    "15956": [
+      { "clubName": "Sevilla", "from": 2003, "to": 2008, "apps": 250 },
+      { "clubName": "Barcelona", "from": 2008, "to": 2016, "apps": 391 }
+    ],
+    "29594": [
+      { "clubName": "Porto", "from": 2009, "to": 2011, "apps": 87 },
+      { "clubName": "Atlético Madrid", "from": 2011, "to": 2013, "apps": 91 }
+    ],
+    "4185": [
+      { "clubName": "Chelsea", "from": 2004, "to": 2010, "apps": 210 },
+      { "clubName": "Real Madrid", "from": 2010, "to": 2013, "apps": 77 }
+    ],
+    "3187": [
+      { "clubName": "Liverpool", "from": 2004, "to": 2009, "apps": 210 },
+      { "clubName": "Real Madrid", "from": 2009, "to": 2014, "apps": 236 }
+    ],
+    "14221": [
+      { "clubName": "Barcelona", "from": 2000, "to": 2009, "apps": 199 },
+      { "clubName": "Inter", "from": 2009, "to": 2011, "apps": 102 },
+      { "clubName": "Chelsea", "from": 2013, "to": 2014, "apps": 35 }
+    ]
+  },
+  "curatedLegends": [
+    {
+      "id": "legend_hagi",
+      "name": "Gheorghe Hagi",
+      "aliases": ["Hagi", "Karpatların Maradonası"],
+      "birthYear": 1965,
+      "nationality": "RO",
+      "active": false,
+      "fameScore": 96,
+      "clubs": [
+        { "clubName": "Real Madrid", "from": 1990, "to": 1992, "apps": 84 },
+        { "clubName": "Barcelona", "from": 1994, "to": 1996, "apps": 51 },
+        { "clubName": "Galatasaray", "from": 1996, "to": 2001, "apps": 192 }
+      ]
+    },
+    {
+      "id": "legend_r9",
+      "name": "Ronaldo Nazário",
+      "aliases": ["R9", "Ronaldo", "Fenomeno"],
+      "birthYear": 1976,
+      "nationality": "BR",
+      "active": false,
+      "fameScore": 99,
+      "clubs": [
+        { "clubName": "PSV", "from": 1994, "to": 1996, "apps": 57 },
+        { "clubName": "Barcelona", "from": 1996, "to": 1997, "apps": 49 },
+        { "clubName": "Inter", "from": 1997, "to": 2002, "apps": 99 },
+        { "clubName": "Real Madrid", "from": 2002, "to": 2007, "apps": 177 },
+        { "clubName": "AC Milan", "from": 2007, "to": 2008, "apps": 20 }
+      ]
+    },
+    {
+      "id": "legend_ronaldinho",
+      "name": "Ronaldinho",
+      "aliases": ["Ronaldinho Gaucho", "R10"],
+      "birthYear": 1980,
+      "nationality": "BR",
+      "active": false,
+      "fameScore": 99,
+      "clubs": [
+        { "clubName": "Paris Saint-Germain", "from": 2001, "to": 2003, "apps": 77 },
+        { "clubName": "Barcelona", "from": 2003, "to": 2008, "apps": 207 },
+        { "clubName": "AC Milan", "from": 2008, "to": 2011, "apps": 95 }
+      ]
+    },
+    {
+      "id": "legend_zidane",
+      "name": "Zinedine Zidane",
+      "aliases": ["Zizou", "Zidane"],
+      "birthYear": 1972,
+      "nationality": "FR",
+      "active": false,
+      "fameScore": 99,
+      "clubs": [
+        { "clubName": "Juventus", "from": 1996, "to": 2001, "apps": 212 },
+        { "clubName": "Real Madrid", "from": 2001, "to": 2006, "apps": 227 }
+      ]
+    },
+    {
+      "id": "legend_henry",
+      "name": "Thierry Henry",
+      "aliases": ["Henry", "Titi"],
+      "birthYear": 1977,
+      "nationality": "FR",
+      "active": false,
+      "fameScore": 98,
+      "clubs": [
+        { "clubName": "Monaco", "from": 1994, "to": 1999, "apps": 141 },
+        { "clubName": "Juventus", "from": 1999, "to": 1999, "apps": 20 },
+        { "clubName": "Arsenal", "from": 1999, "to": 2007, "apps": 377 },
+        { "clubName": "Barcelona", "from": 2007, "to": 2010, "apps": 121 }
+      ]
+    },
+    {
+      "id": "legend_roberto_carlos",
+      "name": "Roberto Carlos",
+      "aliases": ["RC3"],
+      "birthYear": 1973,
+      "nationality": "BR",
+      "active": false,
+      "fameScore": 97,
+      "clubs": [
+        { "clubName": "Inter", "from": 1995, "to": 1996, "apps": 34 },
+        { "clubName": "Real Madrid", "from": 1996, "to": 2007, "apps": 527 },
+        { "clubName": "Fenerbahçe", "from": 2007, "to": 2009, "apps": 104 }
+      ]
+    },
+    {
+      "id": "legend_alex",
+      "name": "Alex de Souza",
+      "aliases": ["Alex", "Doktor"],
+      "birthYear": 1977,
+      "nationality": "BR",
+      "active": false,
+      "fameScore": 95,
+      "clubs": [
+        { "clubName": "Fenerbahçe", "from": 2004, "to": 2012, "apps": 344 }
+      ]
+    },
+    {
+      "id": "legend_anelka",
+      "name": "Nicolas Anelka",
+      "aliases": ["Anelka"],
+      "birthYear": 1979,
+      "nationality": "FR",
+      "active": false,
+      "fameScore": 94,
+      "clubs": [
+        { "clubName": "Paris Saint-Germain", "from": 1996, "to": 2002, "apps": 69 },
+        { "clubName": "Arsenal", "from": 1997, "to": 1999, "apps": 90 },
+        { "clubName": "Real Madrid", "from": 1999, "to": 2000, "apps": 33 },
+        { "clubName": "Liverpool", "from": 2001, "to": 2002, "apps": 22 },
+        { "clubName": "Manchester City", "from": 2002, "to": 2005, "apps": 103 },
+        { "clubName": "Fenerbahçe", "from": 2005, "to": 2006, "apps": 57 },
+        { "clubName": "Chelsea", "from": 2008, "to": 2012, "apps": 184 },
+        { "clubName": "Juventus", "from": 2013, "to": 2013, "apps": 3 }
+      ]
+    },
+    {
+      "id": "legend_beckham",
+      "name": "David Beckham",
+      "aliases": ["Beckham", "Becks"],
+      "birthYear": 1975,
+      "nationality": "GB-ENG",
+      "active": false,
+      "fameScore": 98,
+      "clubs": [
+        { "clubName": "Manchester United", "from": 1992, "to": 2003, "apps": 394 },
+        { "clubName": "Real Madrid", "from": 2003, "to": 2007, "apps": 159 },
+        { "clubName": "AC Milan", "from": 2009, "to": 2010, "apps": 33 },
+        { "clubName": "Paris Saint-Germain", "from": 2013, "to": 2013, "apps": 14 }
+      ]
+    },
+    {
+      "id": "legend_kaka",
+      "name": "Kaká",
+      "aliases": ["Kaka", "Ricardo Kaka"],
+      "birthYear": 1982,
+      "nationality": "BR",
+      "active": false,
+      "fameScore": 97,
+      "clubs": [
+        { "clubName": "AC Milan", "from": 2003, "to": 2014, "apps": 307 },
+        { "clubName": "Real Madrid", "from": 2009, "to": 2013, "apps": 120 }
+      ]
+    },
+    {
+      "id": "legend_figo",
+      "name": "Luís Figo",
+      "aliases": ["Figo"],
+      "birthYear": 1972,
+      "nationality": "PT",
+      "active": false,
+      "fameScore": 97,
+      "clubs": [
+        { "clubName": "Sporting CP", "from": 1989, "to": 1995, "apps": 163 },
+        { "clubName": "Barcelona", "from": 1995, "to": 2000, "apps": 249 },
+        { "clubName": "Real Madrid", "from": 2000, "to": 2005, "apps": 245 },
+        { "clubName": "Inter", "from": 2005, "to": 2009, "apps": 140 }
+      ]
+    },
+    {
+      "id": "legend_pirlo",
+      "name": "Andrea Pirlo",
+      "aliases": ["Pirlo"],
+      "birthYear": 1979,
+      "nationality": "IT",
+      "active": false,
+      "fameScore": 97,
+      "clubs": [
+        { "clubName": "Inter", "from": 1998, "to": 2001, "apps": 40 },
+        { "clubName": "AC Milan", "from": 2001, "to": 2011, "apps": 401 },
+        { "clubName": "Juventus", "from": 2011, "to": 2015, "apps": 164 }
+      ]
+    },
+    {
+      "id": "legend_seedorf",
+      "name": "Clarence Seedorf",
+      "aliases": ["Seedorf"],
+      "birthYear": 1976,
+      "nationality": "NL",
+      "active": false,
+      "fameScore": 95,
+      "clubs": [
+        { "clubName": "Ajax", "from": 1992, "to": 1995, "apps": 90 },
+        { "clubName": "Real Madrid", "from": 1996, "to": 1999, "apps": 159 },
+        { "clubName": "Inter", "from": 2000, "to": 2002, "apps": 93 },
+        { "clubName": "AC Milan", "from": 2002, "to": 2012, "apps": 432 }
+      ]
+    },
+    {
+      "id": "legend_guti",
+      "name": "Guti",
+      "aliases": ["Guti Hernandez", "Jose Maria Gutierrez"],
+      "birthYear": 1976,
+      "nationality": "ES",
+      "active": false,
+      "fameScore": 93,
+      "clubs": [
+        { "clubName": "Real Madrid", "from": 1995, "to": 2010, "apps": 542 },
+        { "clubName": "Beşiktaş", "from": 2010, "to": 2011, "apps": 40 }
+      ]
+    },
+    {
+      "id": "legend_sergen",
+      "name": "Sergen Yalçın",
+      "aliases": ["Sergen"],
+      "birthYear": 1972,
+      "nationality": "TR",
+      "active": false,
+      "fameScore": 92,
+      "clubs": [
+        { "clubName": "Beşiktaş", "from": 1991, "to": 2006, "apps": 266 },
+        { "clubName": "Fenerbahçe", "from": 1999, "to": 1999, "apps": 24 },
+        { "clubName": "Galatasaray", "from": 2000, "to": 2002, "apps": 46 },
+        { "clubName": "Trabzonspor", "from": 2000, "to": 2001, "apps": 24 }
+      ]
+    },
+    {
+      "id": "legend_hakan_sukur",
+      "name": "Hakan Şükür",
+      "aliases": ["Kral"],
+      "birthYear": 1971,
+      "nationality": "TR",
+      "active": false,
+      "fameScore": 92,
+      "clubs": [
+        { "clubName": "Galatasaray", "from": 1992, "to": 2008, "apps": 549 },
+        { "clubName": "Inter", "from": 2000, "to": 2001, "apps": 34 }
+      ]
+    },
+    {
+      "id": "legend_tugay",
+      "name": "Tugay Kerimoğlu",
+      "aliases": ["Tugay"],
+      "birthYear": 1970,
+      "nationality": "TR",
+      "active": false,
+      "fameScore": 89,
+      "clubs": [
+        { "clubName": "Galatasaray", "from": 1987, "to": 2000, "apps": 388 },
+        { "clubName": "Rangers", "from": 2000, "to": 2001, "apps": 54 }
+      ]
+    },
+    {
+      "id": "legend_kewell",
+      "name": "Harry Kewell",
+      "aliases": ["Kewell"],
+      "birthYear": 1978,
+      "nationality": "AU",
+      "active": false,
+      "fameScore": 89,
+      "clubs": [
+        { "clubName": "Liverpool", "from": 2003, "to": 2008, "apps": 139 },
+        { "clubName": "Galatasaray", "from": 2008, "to": 2011, "apps": 91 }
+      ]
+    },
+    {
+      "id": "legend_baros",
+      "name": "Milan Baroš",
+      "aliases": ["Baros"],
+      "birthYear": 1981,
+      "nationality": "CZ",
+      "active": false,
+      "fameScore": 89,
+      "clubs": [
+        { "clubName": "Liverpool", "from": 2001, "to": 2005, "apps": 108 },
+        { "clubName": "Aston Villa", "from": 2005, "to": 2007, "apps": 51 },
+        { "clubName": "Lyon", "from": 2007, "to": 2008, "apps": 34 },
+        { "clubName": "Galatasaray", "from": 2008, "to": 2013, "apps": 116 }
+      ]
+    },
+    {
+      "id": "legend_kuyt",
+      "name": "Dirk Kuyt",
+      "aliases": ["Kuyt"],
+      "birthYear": 1980,
+      "nationality": "NL",
+      "active": false,
+      "fameScore": 91,
+      "clubs": [
+        { "clubName": "Feyenoord", "from": 2003, "to": 2017, "apps": 192 },
+        { "clubName": "Liverpool", "from": 2006, "to": 2012, "apps": 285 },
+        { "clubName": "Fenerbahçe", "from": 2012, "to": 2015, "apps": 130 }
+      ]
+    },
+    {
+      "id": "legend_taffarel",
+      "name": "Cláudio Taffarel",
+      "aliases": ["Taffarel"],
+      "birthYear": 1966,
+      "nationality": "BR",
+      "active": false,
+      "fameScore": 90,
+      "clubs": [
+        { "clubName": "Galatasaray", "from": 1998, "to": 2001, "apps": 141 }
+      ]
+    },
+    {
+      "id": "legend_popescu",
+      "name": "Gheorghe Popescu",
+      "aliases": ["Popescu"],
+      "birthYear": 1967,
+      "nationality": "RO",
+      "active": false,
+      "fameScore": 90,
+      "clubs": [
+        { "clubName": "PSV", "from": 1990, "to": 1994, "apps": 136 },
+        { "clubName": "Tottenham", "from": 1994, "to": 1995, "apps": 28 },
+        { "clubName": "Barcelona", "from": 1995, "to": 1997, "apps": 94 },
+        { "clubName": "Galatasaray", "from": 1997, "to": 2001, "apps": 159 }
+      ]
+    },
+    {
+      "id": "legend_ortega",
+      "name": "Ariel Ortega",
+      "aliases": ["Ortega"],
+      "birthYear": 1974,
+      "nationality": "AR",
+      "active": false,
+      "fameScore": 89,
+      "clubs": [
+        { "clubName": "Valencia", "from": 1997, "to": 1998, "apps": 36 },
+        { "clubName": "Fenerbahçe", "from": 2002, "to": 2003, "apps": 21 }
+      ]
+    },
+    {
+      "id": "legend_okocha",
+      "name": "Jay-Jay Okocha",
+      "aliases": ["Okocha"],
+      "birthYear": 1973,
+      "nationality": "NG",
+      "active": false,
+      "fameScore": 93,
+      "clubs": [
+        { "clubName": "Eintracht Frankfurt", "from": 1992, "to": 1996, "apps": 116 },
+        { "clubName": "Fenerbahçe", "from": 1996, "to": 1998, "apps": 76 },
+        { "clubName": "Paris Saint-Germain", "from": 1998, "to": 2002, "apps": 113 }
+      ]
+    },
+    {
+      "id": "legend_hoojdonk",
+      "name": "Pierre van Hooijdonk",
+      "aliases": ["Van Hooijdonk", "PvH"],
+      "birthYear": 1969,
+      "nationality": "NL",
+      "active": false,
+      "fameScore": 90,
+      "clubs": [
+        { "clubName": "Celtic", "from": 1995, "to": 1997, "apps": 84 },
+        { "clubName": "Benfica", "from": 2000, "to": 2001, "apps": 33 },
+        { "clubName": "Feyenoord", "from": 2001, "to": 2007, "apps": 135 },
+        { "clubName": "Fenerbahçe", "from": 2003, "to": 2005, "apps": 61 }
+      ]
+    },
+    {
+      "id": "legend_ballack",
+      "name": "Michael Ballack",
+      "aliases": ["Ballack"],
+      "birthYear": 1976,
+      "nationality": "DE",
+      "active": false,
+      "fameScore": 94,
+      "clubs": [
+        { "clubName": "Bayer Leverkusen", "from": 1999, "to": 2012, "apps": 155 },
+        { "clubName": "Bayern Münih", "from": 2002, "to": 2006, "apps": 157 },
+        { "clubName": "Chelsea", "from": 2006, "to": 2010, "apps": 167 }
+      ]
+    },
+    {
+      "id": "legend_shevchenko",
+      "name": "Andriy Shevchenko",
+      "aliases": ["Sheva", "Shevchenko"],
+      "birthYear": 1976,
+      "nationality": "UA",
+      "active": false,
+      "fameScore": 96,
+      "clubs": [
+        { "clubName": "Dynamo Kyiv", "from": 1994, "to": 2012, "apps": 249 },
+        { "clubName": "AC Milan", "from": 1999, "to": 2009, "apps": 322 },
+        { "clubName": "Chelsea", "from": 2006, "to": 2008, "apps": 77 }
+      ]
+    },
+    {
+      "id": "legend_del_piero",
+      "name": "Alessandro Del Piero",
+      "aliases": ["Del Piero", "ADP"],
+      "birthYear": 1974,
+      "nationality": "IT",
+      "active": false,
+      "fameScore": 96,
+      "clubs": [
+        { "clubName": "Juventus", "from": 1993, "to": 2012, "apps": 705 }
+      ]
+    },
+    {
+      "id": "legend_totti",
+      "name": "Francesco Totti",
+      "aliases": ["Totti"],
+      "birthYear": 1976,
+      "nationality": "IT",
+      "active": false,
+      "fameScore": 96,
+      "clubs": [
+        { "clubName": "AS Roma", "from": 1993, "to": 2017, "apps": 786 }
+      ]
+    },
+    {
+      "id": "legend_raul",
+      "name": "Raúl González",
+      "aliases": ["Raul"],
+      "birthYear": 1977,
+      "nationality": "ES",
+      "active": false,
+      "fameScore": 96,
+      "clubs": [
+        { "clubName": "Real Madrid", "from": 1994, "to": 2010, "apps": 741 },
+        { "clubName": "Schalke 04", "from": 2010, "to": 2012, "apps": 98 }
+      ]
+    },
+    {
+      "id": "legend_rivaldo",
+      "name": "Rivaldo",
+      "aliases": ["Rivaldo"],
+      "birthYear": 1972,
+      "nationality": "BR",
+      "active": false,
+      "fameScore": 96,
+      "clubs": [
+        { "clubName": "Barcelona", "from": 1997, "to": 2002, "apps": 235 },
+        { "clubName": "AC Milan", "from": 2002, "to": 2003, "apps": 40 },
+        { "clubName": "Olympiacos", "from": 2004, "to": 2007, "apps": 100 }
+      ]
+    },
+    {
+      "id": "legend_cafu",
+      "name": "Cafu",
+      "aliases": ["Cafu"],
+      "birthYear": 1970,
+      "nationality": "BR",
+      "active": false,
+      "fameScore": 95,
+      "clubs": [
+        { "clubName": "AS Roma", "from": 1997, "to": 2003, "apps": 218 },
+        { "clubName": "AC Milan", "from": 2003, "to": 2008, "apps": 166 }
+      ]
+    },
+    {
+      "id": "legend_maldini",
+      "name": "Paolo Maldini",
+      "aliases": ["Maldini"],
+      "birthYear": 1968,
+      "nationality": "IT",
+      "active": false,
+      "fameScore": 97,
+      "clubs": [
+        { "clubName": "AC Milan", "from": 1985, "to": 2009, "apps": 902 }
+      ]
+    },
+    {
+      "id": "legend_gerrard",
+      "name": "Steven Gerrard",
+      "aliases": ["Gerrard"],
+      "birthYear": 1980,
+      "nationality": "GB-ENG",
+      "active": false,
+      "fameScore": 96,
+      "clubs": [
+        { "clubName": "Liverpool", "from": 1998, "to": 2015, "apps": 710 },
+        { "clubName": "LA Galaxy", "from": 2015, "to": 2016, "apps": 38 }
+      ]
+    },
+    {
+      "id": "legend_lampard",
+      "name": "Frank Lampard",
+      "aliases": ["Lampard"],
+      "birthYear": 1978,
+      "nationality": "GB-ENG",
+      "active": false,
+      "fameScore": 95,
+      "clubs": [
+        { "clubName": "West Ham", "from": 1995, "to": 2001, "apps": 187 },
+        { "clubName": "Chelsea", "from": 2001, "to": 2014, "apps": 648 },
+        { "clubName": "Manchester City", "from": 2014, "to": 2015, "apps": 38 }
+      ]
+    }
+  ]
+}

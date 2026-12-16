@@ -165,6 +165,18 @@ rules_version = '2';
 //      - updatedAt: int (admin update only, > 0, epoch ms)
 //      - updatedBy: string (admin update only, <= 120 chars)
 //
+// 9. Document: config/football_patches
+//    Access: Herkes okuyabilir (`allow read: if true`, istemci tarafında `public/data/football-db.json`
+//            ile birlikte oturum açılmadan önce veya anonim oturum sırasında canlı transfer/oyuncu yamaları yüklenir).
+//            Oluşturma, güncelleme ve silme yalnızca yetkili yöneticilere (`isAdmin`) açıktır.
+//            NOT: Herkese açık okunduğu için bu belgede kişisel veri (PII) saklanmamalıdır.
+//    Fields (yalnızca bu 5 anahtar):
+//      - stintPatches: list (optional, <= 500 items) - canlı transfer/kulüp dönemi yamaları
+//      - playerUpdates: map (optional, <= 500 keys) - mevcut oyuncu kayıt güncellemeleri
+//      - addedPlayers: list (optional, <= 300 items) - canlı olarak eklenen yeni oyuncu kayıtları
+//      - updatedAt: int (optional, > 0, epoch ms)
+//      - updatedBy: string (optional, <= 120 chars)
+//
 // ===============================================================
 
 service cloud.firestore {
@@ -319,6 +331,22 @@ service cloud.firestore {
         && 'emails' in data
         && data.emails is list
         && data.emails.size() <= 50
+        && (!('updatedAt' in data) || (data.updatedAt is int && data.updatedAt > 0))
+        && (!('updatedBy' in data) || (data.updatedBy is string && data.updatedBy.size() <= 120));
+    }
+
+    function isValidFootballPatchesDoc(data) {
+      return data is map
+        && hasOnlyAllowedFields(data, [
+          'stintPatches',
+          'playerUpdates',
+          'addedPlayers',
+          'updatedAt',
+          'updatedBy'
+        ])
+        && (!('stintPatches' in data) || (data.stintPatches is list && data.stintPatches.size() <= 500))
+        && (!('playerUpdates' in data) || (data.playerUpdates is map && data.playerUpdates.size() <= 500))
+        && (!('addedPlayers' in data) || (data.addedPlayers is list && data.addedPlayers.size() <= 300))
         && (!('updatedAt' in data) || (data.updatedAt is int && data.updatedAt > 0))
         && (!('updatedBy' in data) || (data.updatedBy is string && data.updatedBy.size() <= 120));
     }
@@ -707,6 +735,16 @@ service cloud.firestore {
       allow read: if isAdmin();
       allow create, update: if isRootAdmin() && isValidAdminsConfig(request.resource.data);
       allow delete: if isRootAdmin();
+    }
+
+    // ===============================================================
+    // Futbolcu Çifti — Canlı Transfer & Oyuncu Yamaları (`config/football_patches`)
+    // ===============================================================
+    // Herkes okuyabilir (oturum açılmadan önce dahi; PII içermez); yalnızca yetkili yöneticiler yazabilir/silebilir.
+    match /config/football_patches {
+      allow read: if true;
+      allow create, update: if isAdmin() && isValidFootballPatchesDoc(request.resource.data);
+      allow delete: if isAdmin();
     }
 
     // ===============================================================

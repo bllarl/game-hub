@@ -432,6 +432,20 @@ function getGameMeta(
     });
   }
 
+  if (key.includes('football-pair') || key.includes('futbolcu') || key.includes('⚽')) {
+    return applyOverrides({
+      tag: 'Futbol Düellosu',
+      duration: '~5 dk',
+      icon: '⚽',
+      accentBar: 'from-emerald-500 via-teal-500 to-lime-400',
+      badge: 'bg-emerald-500/15 text-emerald-800 dark:text-emerald-200 border-emerald-400/45',
+      glow: 'hover:border-emerald-400/80 hover:shadow-[0_14px_34px_-16px_rgba(16,185,129,0.45)]',
+      btn: 'bg-emerald-600 hover:bg-emerald-500 dark:bg-emerald-500 dark:hover:bg-emerald-400 text-white dark:text-zinc-950 shadow-[0_4px_0_#065f46]',
+      ambientTop: 'bg-emerald-500/20 dark:bg-emerald-500/20',
+      ambientBottom: 'bg-lime-400/18 dark:bg-teal-500/18',
+    });
+  }
+
   if (key.includes('eşini') || key.includes('memory') || key.includes('🃏')) {
     return applyOverrides({
       ...FALLBACK_THEMES[3],
@@ -1036,8 +1050,22 @@ export default function App({
       gs.tiedPlayerIds.length > 0
   );
 
-  const activeGame = room?.status === 'PLAYING' ? getResolvedGame(room.gameId) : undefined;
+  const rawActiveGame = room?.status === 'PLAYING' ? getResolvedGame(room.gameId) : undefined;
+  const isActiveGameHiddenForUser = Boolean(
+    rawActiveGame &&
+      rawActiveGame.status === 'hidden' &&
+      !(adminAuth.isAdmin && showDraftGames)
+  );
+  const activeGame = isActiveGameHiddenForUser ? undefined : rawActiveGame;
   const newestGameIds = useMemo(() => getNewestGameIds(), [getNewestGameIds]);
+
+  const handleSafeStartGame = (targetGameId: string) => {
+    const target = getResolvedGame(targetGameId);
+    if (!target || target.status === 'maintenance') return;
+    if (target.status === 'hidden' && !(adminAuth.isAdmin && showDraftGames)) return;
+    sound.swoosh();
+    void startGame(targetGameId);
+  };
 
   useEffect(() => {
     if (!room) {
@@ -2820,6 +2848,7 @@ export default function App({
                           !isMaintenance && !isHiddenPreview && newestGameIds.has(game.id);
                         const canStart =
                           !isMaintenance &&
+                          (!isHiddenPreview || (adminAuth.isAdmin && showDraftGames)) &&
                           players.length >= game.minPlayers &&
                           players.length <= game.maxPlayers;
                         const displayTitle = getDisplayGameTitle(game.name);
@@ -2896,8 +2925,7 @@ export default function App({
                                   type="button"
                                   onClick={() => {
                                     if (!canStart) return;
-                                    sound.swoosh();
-                                    startGame(game.id);
+                                    handleSafeStartGame(game.id);
                                   }}
                                   disabled={!canStart}
                                   className={`shrink-0 py-2 sm:py-2.5 px-3 sm:px-4 rounded-full font-display font-extrabold text-[11px] sm:text-xs tracking-wide whitespace-nowrap transition bento-press cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed disabled:shadow-none ${meta.btn}`}
@@ -2935,6 +2963,7 @@ export default function App({
                       const isNewGame = !isMaintenance && !isHiddenPreview && newestGameIds.has(game.id);
                       const canStart =
                         !isMaintenance &&
+                        (!isHiddenPreview || (adminAuth.isAdmin && showDraftGames)) &&
                         players.length >= game.minPlayers &&
                         players.length <= game.maxPlayers;
                       const displayTitle = getDisplayGameTitle(game.name);
@@ -3015,8 +3044,7 @@ export default function App({
                               <button
                                 onClick={() => {
                                   if (!canStart) return;
-                                  sound.swoosh();
-                                  startGame(game.id);
+                                  handleSafeStartGame(game.id);
                                 }}
                                 disabled={!canStart}
                                 className={`w-full py-2 sm:py-2.5 px-2.5 sm:px-4 rounded-full font-display font-extrabold text-[11px] sm:text-xs tracking-wide transition bento-press cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed disabled:shadow-none ${meta.btn}`}

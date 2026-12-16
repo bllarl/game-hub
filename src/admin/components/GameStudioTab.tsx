@@ -20,14 +20,16 @@ import {
   type SetupOptionValue,
 } from '../../core/configSchema';
 import type { GameCategory, GamePace } from '../../core/types';
+import { FootballPatchesPanel } from './FootballPatchesPanel';
 
 interface GameStudioTabProps {
   draft: GlobalAppConfig;
+  adminEmail: string;
   onChangeGame: (gameId: string, updater: (prev: GameConfigOverride) => GameConfigOverride) => void;
   onNotify: (msg: string, tone?: 'success' | 'error' | 'info') => void;
 }
 
-type EditorSubTab = 'showcase' | 'modes' | 'setup' | 'mechanics';
+type EditorSubTab = 'showcase' | 'modes' | 'setup' | 'mechanics' | 'football-patches';
 
 const STATUS_META: Record<
   GameStatus,
@@ -62,7 +64,7 @@ function formatOptionChipLabel(schema: SetupOptionSchemaDef, val: SetupOptionVal
   return String(val);
 }
 
-export function GameStudioTab({ draft, onChangeGame, onNotify }: GameStudioTabProps) {
+export function GameStudioTab({ draft, adminEmail, onChangeGame, onNotify }: GameStudioTabProps) {
   const gameEntries = useMemo(
     () =>
       Object.entries(draft.games).sort(
@@ -736,26 +738,31 @@ export function GameStudioTab({ draft, onChangeGame, onNotify }: GameStudioTabPr
               </button>
             </div>
 
-            {/* 4 Alt Sekme */}
+            {/* Alt Sekmeler (Futbolcu Çifti seçiliyken ek ⚽ Futbol Yaması sekmesi) */}
             <div className="px-3 sm:px-5 pt-3 border-b border-zinc-200 dark:border-zinc-800 flex items-center gap-1 overflow-x-auto no-scrollbar">
-              {(
-                [
-                  { id: 'showcase', label: '🏷️ Vitrin & Durum' },
-                  {
-                    id: 'modes',
-                    label: `🧩 Alt Modlar (${modeSchemas.length})`,
-                  },
-                  {
-                    id: 'setup',
-                    label: `🎛️ Kurulum Havuzu (${setupSchemas.length}${lockedSetupCount > 0 ? ` • 🔒${lockedSetupCount}` : ''})`,
-                  },
-                  {
-                    id: 'mechanics',
-                    label: `⚙️ Mekanik & Puan (${paramDefs.length})`,
-                  },
-                ] as const
-              ).map((t) => {
-                const active = subTab === t.id;
+              {[
+                { id: 'showcase' as EditorSubTab, label: '🏷️ Vitrin & Durum' },
+                {
+                  id: 'modes' as EditorSubTab,
+                  label: `🧩 Alt Modlar (${modeSchemas.length})`,
+                },
+                {
+                  id: 'setup' as EditorSubTab,
+                  label: `🎛️ Kurulum Havuzu (${setupSchemas.length}${lockedSetupCount > 0 ? ` • 🔒${lockedSetupCount}` : ''})`,
+                },
+                {
+                  id: 'mechanics' as EditorSubTab,
+                  label: `⚙️ Mekanik & Puan (${paramDefs.length})`,
+                },
+                ...(activeGameId === 'football-pair'
+                  ? [{ id: 'football-patches' as EditorSubTab, label: '⚽ Futbol Yaması' }]
+                  : []),
+              ].map((t) => {
+                const effectiveTab: EditorSubTab =
+                  subTab === 'football-patches' && activeGameId !== 'football-pair'
+                    ? 'showcase'
+                    : subTab;
+                const active = effectiveTab === t.id;
                 return (
                   <button
                     key={t.id}
@@ -776,7 +783,8 @@ export function GameStudioTab({ draft, onChangeGame, onNotify }: GameStudioTabPr
             {/* Alt Sekme İçeriği */}
             <div className="p-4 sm:p-5 space-y-5">
               {/* 1. VİTRİN & DURUM + NASIL OYNANIR */}
-              {subTab === 'showcase' && (
+              {(subTab === 'showcase' ||
+                (subTab === 'football-patches' && activeGameId !== 'football-pair')) && (
                 <div className="space-y-4">
                   <div className="flex items-center justify-between gap-2">
                     <p className="text-xs text-zinc-500 dark:text-zinc-400">
@@ -1619,6 +1627,11 @@ export function GameStudioTab({ draft, onChangeGame, onNotify }: GameStudioTabPr
                     </div>
                   )}
                 </div>
+              )}
+
+              {/* 5. FUTBOL VERİSİ YAMASI (YALNIZCA football-pair) */}
+              {subTab === 'football-patches' && activeGameId === 'football-pair' && (
+                <FootballPatchesPanel adminEmail={adminEmail} onNotify={onNotify} />
               )}
             </div>
           </div>

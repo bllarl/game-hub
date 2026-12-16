@@ -1,11 +1,12 @@
 {
   "name": "game-hub",
   "private": true,
-  "version": "2.6.4",
+  "version": "2.7.0",
   "type": "module",
   "scripts": {
     "dev": "vite",
     "build": "tsc -b && vite build",
+    "build:football-db": "node scripts/build-football-db.mjs",
     "lint": "eslint .",
     "preview": "vite preview"
   },

@@ -29,6 +29,12 @@ import type {
 } from '../core/feedback';
 import type { PushPlatform, PushSubscriptionDoc } from '../core/pushNotifications';
 import type { Room } from '../core/types';
+import {
+  EMPTY_FOOTBALL_PATCHES,
+  invalidateFootballDbCache,
+  sanitizeFootballPatches,
+} from '../games/football-pair/footballDb';
+import type { FootballPatchDoc } from '../games/football-pair/types';
 
 export type FeedbackSourceCollection = 'feedback_reports' | 'game_ideas';
 
@@ -810,4 +816,44 @@ export async function sendPushBatchAsAdmin(params: {
       : [],
     errors: Array.isArray(data?.errors) ? data.errors : [],
   };
+}
+
+// =========================================================================
+// FUTBOLCU ÇİFTİ — CANLI VERİTABANI YAMASI (`config/football_patches`)
+// =========================================================================
+
+export function subscribeFootballPatches(
+  onUpdate: (patches: FootballPatchDoc) => void,
+  onError?: (err: Error) => void
+): () => void {
+  const ref = doc(db, 'config', 'football_patches');
+  return onSnapshot(
+    ref,
+    (snap) => {
+      if (!snap.exists()) {
+        onUpdate({ ...EMPTY_FOOTBALL_PATCHES });
+      } else {
+        onUpdate(sanitizeFootballPatches(snap.data()));
+      }
+    },
+    (err) => {
+      if (onError) onError(err);
+    }
+  );
+}
+
+export async function saveFootballPatches(
+  patches: FootballPatchDoc,
+  adminEmail: string
+): Promise<void> {
+  const sanitized = sanitizeFootballPatches(patches);
+  const payload = stripUndefinedDeep({
+    stintPatches: sanitized.stintPatches.slice(0, 500),
+    playerUpdates: sanitized.playerUpdates,
+    addedPlayers: sanitized.addedPlayers.slice(0, 300),
+    updatedAt: Date.now(),
+    updatedBy: adminEmail.trim().toLowerCase().slice(0, 120) || 'admin',
+  });
+  await setDoc(doc(db, 'config', 'football_patches'), payload);
+  invalidateFootballDbCache();
 }

@@ -147,6 +147,7 @@ export interface GamePlugin {
   marathonEligible?: boolean;
   resultMode?: GameResultMode;
   supportsDropIn?: boolean;
+  defaultStatus?: 'active' | 'hidden' | 'maintenance';
   disabled?: boolean;
   addedOrder: number;
   minPlayers: number;

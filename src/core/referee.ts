@@ -331,6 +331,21 @@ export function buildSingleGameMatchFacts(params: {
     }
   }
 
+  if (game.id === 'football-pair') {
+    const fpMode =
+      gameState.mode === 'grid-duel' ? '3×3 Futbol Izgarası' : 'Kriter Çifti';
+    highlights.push(`Oyun modu: ${fpMode}.`);
+    if (gameState.mode === 'grid-duel' && Array.isArray(gameState.gridCells)) {
+      const cells = gameState.gridCells as Array<{ owner?: string | null }>;
+      const xCount = cells.filter((c) => c?.owner === 'X').length;
+      const oCount = cells.filter((c) => c?.owner === 'O').length;
+      highlights.push(`3×3 Tahta Skoru: Kırmızı (X) ${xCount} – ${oCount} Mavi (O).`);
+      if (gameState.finishReason === 'overtime_win' || gameState.finishReason === 'overtime_speed_tiebreak') {
+        highlights.push('Maç Ani Ölüm Uzatması ile sonuçlandı!');
+      }
+    }
+  }
+
   const shieldsLeft = (gameState.shieldsLeft as Record<string, number> | undefined) || undefined;
   const pairsFound = (gameState.pairsFound as Record<string, number> | undefined) || undefined;
 
