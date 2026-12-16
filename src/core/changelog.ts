@@ -8,6 +8,17 @@ export interface ReleaseNote {
 
 export const RELEASES: ReleaseNote[] = [
 {
+    version: '2.7.1',
+    date: '17.12.2026',
+    title: '⚽ Yeni Oyun: Futbolcu Çifti!',
+    highlights: [
+      '⚽ Futbolcu Çifti iki farklı modla vitrinde yayında!',
+      '🎯 Kriter Çifti (2–12 Kişi): Kulüp + Kulüp, Kulüp + Ülke ve 2 Futbolcu → Ortak Kulüp sorularında hızlı ve kimsenin seçmediği benzersiz tahminlerle ekstra puan topla; her tur sonunda resmi kariyer kanıtlarını gör.',
+      '⚔️ 3×3 Futbol Izgarası (2–8 Kişi): 1v1 veya 2 takımlı (X vs O) kapışmada her hücreye farklı futbolcu yerleştir, 3’lü sırayı kap ya da eşitlikte açılan Ani Ölüm uzatmasında maçı kazan!',
+      '🔎 Akıllı Arama & Lig Seçimi: Süper Lig Ağırlıklı, 5 Büyük Lig veya Karışık havuzda; sadece güncel oyuncular ya da efsaneler dahil seçenekleriyle anlık arama yap.',
+    ],
+},
+{
     version: '2.6.4',
     date: '17.12.2026',
     title: 'Oyun Kurulum Seçenekleri & Mod Tutarlılığı Güncellemesi',

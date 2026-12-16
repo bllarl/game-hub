@@ -2419,7 +2419,7 @@ export const DEFAULT_GAMES_META: Record<
     ],
   },
   'football-pair': {
-    status: 'hidden',
+    status: 'active',
     maintenanceMessage:
       '⚽ Futbolcu Çifti şu an bakım ve test aşamasında, çok yakında açılıyor!',
     name: '⚽ Futbolcu Çifti',

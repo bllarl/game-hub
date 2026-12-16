@@ -252,7 +252,7 @@ const ALL_GAMES: GamePlugin[] = [
     marathonEligible: true,
     resultMode: 'ranked',
     supportsDropIn: true,
-    defaultStatus: 'hidden',
+    defaultStatus: 'active',
     addedOrder: 11,
     minPlayers: 2,
     maxPlayers: 12,
