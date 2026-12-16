@@ -163,6 +163,7 @@ export interface GameComponentProps {
   room: Room;
   uid: string;
   isHost: boolean;
+  showDraftModes?: boolean;
   roomSyncMeta?: RoomSyncMeta;
   updateGameState: (newState: Record<string, unknown>) => Promise<void>;
   patchGameState: (path: string, value: unknown) => Promise<void>;

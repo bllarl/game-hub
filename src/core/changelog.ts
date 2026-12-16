@@ -8,6 +8,20 @@ export interface ReleaseNote {
 
 export const RELEASES: ReleaseNote[] = [
 {
+    version: '2.6.4',
+    date: '17.12.2026',
+    title: 'Oyun Kurulum Seçenekleri & Mod Tutarlılığı Güncellemesi',
+    highlights: [
+      'Oyun kurulum seçenekleri, mod geçişleri ve maç içi kural tutarlılığı tüm 10 oyunda iyileştirildi.',
+      'Alt modlu oyunlarda tek aktif mod otomatik seçilir; bakımda olan modlar net bilgilendirme kartıyla görünür ve devam eden maçların kuralları tur boyunca korunur.',
+      'Mayına Bastın, Kutu Düellosu, Eşini Bul, İsim Şehir, Şifre Avcısı ve Operasyon: Sıfır kurulum ekranlarına yeni esnek tur, süre, mayın/bomba ve mod seçenekleri kazandırıldı.',
+    ],
+    fixes: [
+      'Mayına Bastın hamle geri sayım çubuğunun maç süresine göre doğru ölçeklenmesi düzeltildi.',
+      'Şifre Avcısı 12 hak ve esnek tur süresi seçeneklerinde puan ve süre hesaplamaları eksiksiz uyumlu hale getirildi.',
+    ],
+},
+{
     version: '2.6.3',
     date: '09.12.2026',
     title: 'Birleşik Geri Bildirim & Fikir Atölyesi',

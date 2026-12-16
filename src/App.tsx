@@ -2313,6 +2313,7 @@ export default function App({
                       room={room}
                       uid={uid}
                       isHost={isHost && !isSpectator}
+                      showDraftModes={adminAuth.isAdmin && showDraftGames}
                       roomSyncMeta={roomSyncMeta}
                       updateGameState={updateGameState}
                       patchGameState={patchGameState}

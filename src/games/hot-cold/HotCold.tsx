@@ -2,7 +2,12 @@ import { useEffect, useRef, useState } from 'react';
 import { AnimatedScoreBadge, GamePodium } from '../../core/components/GameUI';
 import { getMuted, setMuted, sound } from '../../core/sound';
 import { getNumParam } from '../../core/configSchema';
-import { useAppConfig, useGameParams } from '../../core/useAppConfig';
+import { useAppConfig, useGameRuntimeConfig } from '../../core/useAppConfig';
+import {
+  LockedOptionBadge,
+  ModeMaintenanceBanner,
+  SetupModeSelector,
+} from '../../core/components/GameSetupHelpers';
 import type { GameComponentProps } from '../../core/types';
 
 type MineMode = 'range' | 'grid';
@@ -187,20 +192,29 @@ export function HotCold({
   room,
   uid,
   isHost,
+  showDraftModes,
   updateGameState,
   patchGameState,
   updateRoomStatus,
 }: GameComponentProps) {
   const { buildGameSnapshot } = useAppConfig();
-  const gameParams = useGameParams('hot-cold', room.gameState);
+  const runtime = useGameRuntimeConfig('hot-cold', room.gameState, { showDraftModes });
+  const gameParams = runtime.params;
+  const gridSizeOpt = runtime.getOption<number>('gridSize');
+  const rangeMaxOpt = runtime.getOption<number>('rangeMax');
+  const mineCountOpt = runtime.getOption<number>('mineCount');
+  const showHintsOpt = runtime.getOption<boolean>('showHints');
+  const roundsOpt = runtime.getOption<number>('totalRounds');
+
   const turnDuration = getNumParam(gameParams, 'turnDurationSec', TURN_DURATION);
   const defaultMinRange = getNumParam(gameParams, 'defaultMinRange', 1);
-  const defaultMaxRange = getNumParam(gameParams, 'defaultMaxRange', 100);
-  const defaultGridSize = getNumParam(gameParams, 'defaultGridSize', 25);
+  const defaultMaxRange = rangeMaxOpt?.defaultValue ?? 100;
+  const defaultGridSize = gridSizeOpt?.defaultValue ?? 25;
   const survivalPoints = getNumParam(gameParams, 'survivalPoints', 100);
   const boomPenalty = getNumParam(gameParams, 'boomPenalty', 0);
+  const reverseCardCount = getNumParam(gameParams, 'reverseCardCount', 1);
+  const skipCardCount = getNumParam(gameParams, 'skipCardCount', 1);
 
-  const [localCustomRange, setLocalCustomRange] = useState<string>('');
   const [guessInput, setGuessInput] = useState<string>('');
   const [inputError, setInputError] = useState<string>('');
   const [muted, setMutedState] = useState<boolean>(getMuted());
@@ -218,13 +232,21 @@ export function HotCold({
         ...(rawState || {}),
       };
 
-  const selectedMode: MineMode = state.mode || 'grid';
-  const selectedRange: number =
-    state.maxRange || (selectedMode === 'grid' ? defaultGridSize : defaultMaxRange);
-  const selectedMineCount: number = state.mineCount ?? 2;
-  const showHints: boolean = state.showHints ?? true;
-  const selectedRounds: number = state.totalRounds || 5;
-  const displayCustomRange = isHost ? localCustomRange : state.setupCustomRange || '';
+  const activeModeId = runtime.resolveMode(state.mode) as MineMode | null;
+  const selectedMode: MineMode = activeModeId || 'grid';
+  const activeSizeOpt = selectedMode === 'grid' ? gridSizeOpt : rangeMaxOpt;
+  const selectedRange: number = activeSizeOpt
+    ? activeSizeOpt.resolve(state.maxRange)
+    : state.maxRange || (selectedMode === 'grid' ? defaultGridSize : defaultMaxRange);
+  const selectedMineCount: number = mineCountOpt
+    ? mineCountOpt.resolve(state.mineCount)
+    : state.mineCount ?? 2;
+  const showHints: boolean = showHintsOpt
+    ? showHintsOpt.resolve(state.showHints)
+    : state.showHints ?? true;
+  const selectedRounds: number = roundsOpt
+    ? roundsOpt.resolve(state.totalRounds)
+    : state.totalRounds || 5;
 
   const players = Object.values(room.players || {});
   const playersMap = room.players || {};
@@ -250,25 +272,9 @@ export function HotCold({
     setMutedState(next);
   }
 
-  useEffect(() => {
-    if (state.phase === 'setup') {
-      setLocalCustomRange(state.setupCustomRange || '');
-    }
-  }, [state.phase, isHost]);
-
-  useEffect(() => {
-    if (!isHost || state.phase !== 'setup') return;
-    if (localCustomRange === (state.setupCustomRange || '')) return;
-    const timer = setTimeout(() => {
-      void patchGameState('setupCustomRange', localCustomRange);
-    }, 250);
-    return () => clearTimeout(timer);
-  }, [isHost, state.phase, localCustomRange, state.setupCustomRange]);
-
   function handleModeSwitch(nextMode: MineMode) {
-    if (!isHost) return;
+    if (!isHost || !runtime.isModeSelectable(nextMode)) return;
     sound.select();
-    setLocalCustomRange('');
     const nextRange = nextMode === 'grid' ? defaultGridSize : defaultMaxRange;
     void updateGameState({
       ...state,
@@ -391,32 +397,35 @@ export function HotCold({
     overrideMines?: number,
     overrideHints?: boolean
   ) {
-    if (!isHost) return;
+    if (!isHost || !runtime.hasPlayableMode) return;
+    const mode = (runtime.resolveMode(overrideMode ?? selectedMode) as MineMode | null) || 'grid';
     sound.swoosh();
 
-    const mode = overrideMode ?? selectedMode;
-    const parsedCustom = parseInt(localCustomRange.trim(), 10);
-    const rawRange =
-      overrideRange ??
-      (!Number.isNaN(parsedCustom) && localCustomRange.trim() !== ''
-        ? parsedCustom
-        : selectedRange);
-
+    const sizeOpt = mode === 'grid' ? gridSizeOpt : rangeMaxOpt;
+    const resolvedRange = sizeOpt
+      ? sizeOpt.resolve(overrideRange ?? selectedRange)
+      : overrideRange ?? selectedRange;
     const range =
       mode === 'grid'
-        ? Math.min(64, Math.max(9, rawRange))
-        : Math.min(5000, Math.max(10, rawRange));
+        ? Math.min(64, Math.max(9, resolvedRange))
+        : Math.min(5000, Math.max(10, resolvedRange));
 
-    const rounds = overrideRounds ?? selectedRounds;
-    const mineCnt = overrideMines ?? selectedMineCount;
-    const hints = overrideHints ?? showHints;
+    const rounds = roundsOpt
+      ? roundsOpt.resolve(overrideRounds ?? selectedRounds)
+      : overrideRounds ?? selectedRounds;
+    const mineCnt = mineCountOpt
+      ? mineCountOpt.resolve(overrideMines ?? selectedMineCount)
+      : overrideMines ?? selectedMineCount;
+    const hints = showHintsOpt
+      ? showHintsOpt.resolve(overrideHints ?? showHints)
+      : overrideHints ?? showHints;
 
     const order = players.map((p) => p.uid);
     const initialScores: Record<string, number> = {};
     const initialPowers: Record<string, PowerUps> = {};
     players.forEach((p) => {
       initialScores[p.uid] = 0;
-      initialPowers[p.uid] = { reverse: 1, skip: 1 };
+      initialPowers[p.uid] = { reverse: reverseCardCount, skip: skipCardCount };
     });
 
     autoBoomKeyRef.current = '';
@@ -426,7 +435,7 @@ export function HotCold({
       phase: 'playing',
       mode,
       maxRange: range,
-      setupCustomRange: localCustomRange,
+      setupCustomRange: '',
       totalRounds: rounds,
       currentRound: 1,
       ...board,
@@ -443,7 +452,7 @@ export function HotCold({
       powerUps: initialPowers,
       scores: initialScores,
       tiedPlayerIds: [],
-      configSnapshot: buildGameSnapshot('hot-cold'),
+      configSnapshot: buildGameSnapshot('hot-cold', mode),
     });
   }
 
@@ -759,7 +768,16 @@ export function HotCold({
 
   // --- EKRAN 1: KURULUM (CANLI İZLENEBİLİR) ---
   if (state.phase === 'setup') {
-    const activePresets = selectedMode === 'grid' ? GRID_PRESETS : RANGE_PRESETS;
+    const activePresets =
+      selectedMode === 'grid'
+        ? gridSizeOpt?.options ?? GRID_PRESETS
+        : rangeMaxOpt?.options ?? RANGE_PRESETS;
+    const sizeEditable = isHost && (activeSizeOpt?.allowHostOverride ?? true);
+    const mineEditable = isHost && (mineCountOpt?.allowHostOverride ?? true);
+    const hintsEditable = isHost && (showHintsOpt?.allowHostOverride ?? true);
+    const roundsEditable = isHost && (roundsOpt?.allowHostOverride ?? true);
+    const availableMines = mineCountOpt?.options ?? MINE_COUNTS;
+    const availableRounds = roundsOpt?.options ?? [3, 5, 7];
 
     return (
       <div className="space-y-5 animate-fade-in-up">
@@ -787,112 +805,55 @@ export function HotCold({
           </div>
         </div>
 
+        {!runtime.hasPlayableMode && (
+          <ModeMaintenanceBanner message={runtime.maintenanceBannerMessage} />
+        )}
+
         <div className="space-y-5">
           {/* MOD SEÇİCİ */}
-          <div className="space-y-2">
-            <label className="block text-xs font-bold text-zinc-600 dark:text-zinc-400 uppercase tracking-wider">
-              Oyun Modu
-            </label>
-            <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
-              <button
-                type="button"
-                disabled={!isHost}
-                onClick={() => handleModeSwitch('grid')}
-                className={`text-left p-3.5 rounded-2xl border-2 transition ${
-                  isHost ? 'bento-press cursor-pointer' : 'cursor-default'
-                } ${
-                  selectedMode === 'grid'
-                    ? 'bg-rose-500/12 dark:bg-rose-500/18 border-rose-500 shadow-sm'
-                    : 'bg-zinc-100 dark:bg-[#27272a] border-zinc-300 dark:border-zinc-700'
-                }`}
-              >
-                <div className="flex items-center justify-between mb-1">
-                  <span className="font-black text-sm text-zinc-900 dark:text-white">
-                    💣 Mayın Tarlası Modu
-                  </span>
-                  <span className="text-[10px] font-extrabold px-2 py-0.5 rounded-full bg-rose-600 text-white">
-                    YENİ
-                  </span>
-                </div>
-                <p className="text-xs text-zinc-600 dark:text-zinc-300">
-                  Seçilen aralıkta kutular açılır, sırayla kutu seçilir; bombaya basan patlar!
-                </p>
-              </button>
-
-              <button
-                type="button"
-                disabled={!isHost}
-                onClick={() => handleModeSwitch('range')}
-                className={`text-left p-3.5 rounded-2xl border-2 transition ${
-                  isHost ? 'bento-press cursor-pointer' : 'cursor-default'
-                } ${
-                  selectedMode === 'range'
-                    ? 'bg-rose-500/12 dark:bg-rose-500/18 border-rose-500 shadow-sm'
-                    : 'bg-zinc-100 dark:bg-[#27272a] border-zinc-300 dark:border-zinc-700'
-                }`}
-              >
-                <div className="flex items-center justify-between mb-1">
-                  <span className="font-black text-sm text-zinc-900 dark:text-white">
-                    🎯 Aralık Modu
-                  </span>
-                  <span className="text-[10px] font-bold px-2 py-0.5 rounded-full bg-zinc-200 dark:bg-zinc-700 text-zinc-700 dark:text-zinc-300">
-                    KLASİK
-                  </span>
-                </div>
-                <p className="text-xs text-zinc-600 dark:text-zinc-300">
-                  Sırayla sayı söyleyip aralığı daraltın; gizli mayın sayısını söyleyen patlar!
-                </p>
-              </button>
-            </div>
-          </div>
+          <SetupModeSelector
+            modes={runtime.visibleModes}
+            selectedModeId={activeModeId}
+            isHost={isHost}
+            accent="rose"
+            onSelect={(id) => handleModeSwitch(id as MineMode)}
+          />
 
           {/* ARALIK / KUTU SAYISI */}
           <div className="space-y-2">
-            <label className="block text-xs font-bold text-zinc-600 dark:text-zinc-400 uppercase tracking-wider">
-              {selectedMode === 'grid' ? 'Kutu Aralığı (1 – N)' : 'Mayın Tarlası Aralığı'}
-            </label>
-            <div className="grid grid-cols-2 sm:grid-cols-5 gap-2">
+            <div className="flex items-center justify-between gap-2">
+              <label className="block text-xs font-bold text-zinc-600 dark:text-zinc-400 uppercase tracking-wider">
+                {selectedMode === 'grid'
+                  ? 'Kutu Aralığı (1 – N)'
+                  : `Sayı Aralığı (${defaultMinRange} – N)`}
+              </label>
+              {!(activeSizeOpt?.allowHostOverride ?? true) && <LockedOptionBadge />}
+            </div>
+            <div className="flex flex-wrap gap-2">
               {activePresets.map((rng) => {
-                const active = displayCustomRange === '' && selectedRange === rng;
+                const active = selectedRange === rng;
                 return (
                   <button
                     key={rng}
                     type="button"
-                    disabled={!isHost}
+                    disabled={!sizeEditable}
                     onClick={() => {
-                      if (!isHost) return;
-                      setLocalCustomRange('');
+                      if (!sizeEditable) return;
                       sound.select();
                       void patchGameState('maxRange', rng);
-                      void patchGameState('setupCustomRange', '');
                     }}
-                    className={`py-2.5 px-2 rounded-full font-extrabold text-xs sm:text-sm border transition ${
-                      isHost ? 'bento-press cursor-pointer' : 'cursor-default'
+                    className={`flex-1 min-w-[78px] py-2.5 px-3 rounded-full font-extrabold text-xs sm:text-sm border transition ${
+                      sizeEditable ? 'bento-press cursor-pointer' : 'cursor-default'
                     } ${
                       active
                         ? 'bg-rose-600 dark:bg-rose-500 border-rose-700 dark:border-rose-400 text-white shadow-[0_3px_0_#881337]'
                         : 'bg-zinc-100 dark:bg-[#27272a] border-zinc-300 dark:border-zinc-700 text-zinc-800 dark:text-zinc-300'
                     }`}
                   >
-                    1 – {rng}
+                    {selectedMode === 'grid' ? `1 – ${rng}` : `${defaultMinRange} – ${rng}`}
                   </button>
                 );
               })}
-              <input
-                type="number"
-                inputMode="numeric"
-                readOnly={!isHost}
-                min={selectedMode === 'grid' ? 9 : 10}
-                max={selectedMode === 'grid' ? 64 : 5000}
-                value={displayCustomRange}
-                onChange={(e) => {
-                  if (isHost) setLocalCustomRange(e.target.value);
-                }}
-                placeholder={selectedMode === 'grid' ? 'Özel (9-64)' : 'Özel'}
-                className={`col-span-2 sm:col-span-1 min-w-0 py-2 px-3 rounded-full text-center font-mono font-extrabold text-xs bg-zinc-100 dark:bg-[#27272a] border border-zinc-300 dark:border-zinc-700 text-zinc-900 dark:text-white focus:outline-none ${
-                  isHost ? 'focus:border-rose-500' : 'cursor-default'
-                }`}
-              />
             </div>
           </div>
 
@@ -900,22 +861,25 @@ export function HotCold({
           {selectedMode === 'grid' && (
             <div className="p-4 rounded-2xl bg-zinc-100/90 dark:bg-[#27272a]/70 border border-zinc-200 dark:border-zinc-700/80 space-y-3.5">
               <div className="space-y-2">
-                <label className="block text-xs font-bold text-zinc-600 dark:text-zinc-400 uppercase tracking-wider">
-                  Gizli Mayın Sayısı
-                </label>
-                <div className="grid grid-cols-4 gap-2">
-                  {MINE_COUNTS.map((cnt) => (
+                <div className="flex items-center justify-between gap-2">
+                  <label className="block text-xs font-bold text-zinc-600 dark:text-zinc-400 uppercase tracking-wider">
+                    Gizli Mayın Sayısı
+                  </label>
+                  {!(mineCountOpt?.allowHostOverride ?? true) && <LockedOptionBadge />}
+                </div>
+                <div className="flex flex-wrap gap-2">
+                  {availableMines.map((cnt) => (
                     <button
                       key={cnt}
                       type="button"
-                      disabled={!isHost}
+                      disabled={!mineEditable}
                       onClick={() => {
-                        if (!isHost) return;
+                        if (!mineEditable) return;
                         sound.select();
                         void patchGameState('mineCount', cnt);
                       }}
-                      className={`py-2 rounded-full font-extrabold text-xs border transition ${
-                        isHost ? 'bento-press cursor-pointer' : 'cursor-default'
+                      className={`flex-1 min-w-[64px] py-2 px-3 rounded-full font-extrabold text-xs border transition ${
+                        mineEditable ? 'bento-press cursor-pointer' : 'cursor-default'
                       } ${
                         selectedMineCount === cnt
                           ? 'bg-amber-500 border-amber-600 text-zinc-950'
@@ -930,8 +894,9 @@ export function HotCold({
 
               <div className="flex items-center justify-between gap-3 pt-2 border-t border-zinc-200 dark:border-zinc-700">
                 <div>
-                  <div className="text-xs font-extrabold text-zinc-900 dark:text-white">
-                    🧭 Komşu İpuçları (0-1-2)
+                  <div className="text-xs font-extrabold text-zinc-900 dark:text-white flex items-center gap-1.5">
+                    <span>🧭 Komşu İpuçları (0-1-2)</span>
+                    {!(showHintsOpt?.allowHostOverride ?? true) && <LockedOptionBadge />}
                   </div>
                   <div className="text-[11px] text-zinc-500 dark:text-zinc-400">
                     Açılan kutuda etrafındaki 8 komşuda kaç bomba olduğu yazar
@@ -939,14 +904,16 @@ export function HotCold({
                 </div>
                 <button
                   type="button"
-                  disabled={!isHost}
+                  disabled={!hintsEditable || (showHintsOpt?.options.length ?? 2) <= 1}
                   onClick={() => {
-                    if (!isHost) return;
+                    if (!hintsEditable || (showHintsOpt?.options.length ?? 2) <= 1) return;
                     sound.select();
                     void patchGameState('showHints', !showHints);
                   }}
                   className={`shrink-0 px-3.5 py-1.5 rounded-full text-xs font-extrabold transition ${
-                    isHost ? 'cursor-pointer' : 'cursor-default'
+                    hintsEditable && (showHintsOpt?.options.length ?? 2) > 1
+                      ? 'cursor-pointer'
+                      : 'cursor-default'
                   } ${
                     showHints
                       ? 'bg-emerald-500 text-zinc-950'
@@ -961,22 +928,25 @@ export function HotCold({
 
           {/* TUR SAYISI */}
           <div className="space-y-2">
-            <label className="block text-xs font-bold text-zinc-600 dark:text-zinc-400 uppercase tracking-wider">
-              Tur Sayısı
-            </label>
-            <div className="grid grid-cols-3 gap-2.5">
-              {[3, 5, 7].map((rnd) => (
+            <div className="flex items-center justify-between gap-2">
+              <label className="block text-xs font-bold text-zinc-600 dark:text-zinc-400 uppercase tracking-wider">
+                Tur Sayısı
+              </label>
+              {!(roundsOpt?.allowHostOverride ?? true) && <LockedOptionBadge />}
+            </div>
+            <div className="flex flex-wrap gap-2">
+              {availableRounds.map((rnd) => (
                 <button
                   key={rnd}
                   type="button"
-                  disabled={!isHost}
+                  disabled={!roundsEditable}
                   onClick={() => {
-                    if (!isHost) return;
+                    if (!roundsEditable) return;
                     sound.select();
                     void patchGameState('totalRounds', rnd);
                   }}
-                  className={`py-2.5 rounded-full font-extrabold text-sm border transition ${
-                    isHost ? 'bento-press cursor-pointer' : 'cursor-default'
+                  className={`flex-1 min-w-[76px] py-2.5 px-3 rounded-full font-extrabold text-sm border transition ${
+                    roundsEditable ? 'bento-press cursor-pointer' : 'cursor-default'
                   } ${
                     selectedRounds === rnd
                       ? 'bg-rose-600 dark:bg-rose-500 border-rose-700 dark:border-rose-400 text-white shadow-[0_3px_0_#881337]'
@@ -992,7 +962,8 @@ export function HotCold({
           {isHost ? (
             <button
               onClick={() => handleStartGame()}
-              className="w-full py-3.5 rounded-full bg-rose-600 hover:bg-rose-500 dark:bg-rose-500 dark:hover:bg-rose-400 font-display font-extrabold text-white shadow-[0_4px_0_#881337] bento-press transition cursor-pointer"
+              disabled={!runtime.hasPlayableMode}
+              className="w-full py-3.5 rounded-full bg-rose-600 hover:bg-rose-500 dark:bg-rose-500 dark:hover:bg-rose-400 disabled:opacity-40 disabled:cursor-not-allowed font-display font-extrabold text-white shadow-[0_4px_0_#881337] bento-press transition cursor-pointer"
             >
               {selectedMode === 'grid' ? 'Mayın Tarlasını Kur ve Başla →' : 'Mayını Kur ve Başla →'}
             </button>
@@ -1008,7 +979,7 @@ export function HotCold({
 
   // --- EKRAN 2: AKTİF OYUN ---
   if (state.phase === 'playing') {
-    const progressPct = (timeLeft / TURN_DURATION) * 100;
+    const progressPct = (timeLeft / Math.max(1, turnDuration)) * 100;
     const openedCells = state.openedCells || {};
     const openedCount = Object.keys(openedCells).length;
     const remainingSafe = state.maxRange - state.mineCount - openedCount;

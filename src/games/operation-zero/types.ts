@@ -237,15 +237,16 @@ export type TeamGrade = 'S' | 'A' | 'B' | 'C' | 'F';
 
 export interface OperationZeroState {
   phase?: 'setup' | 'playing' | 'finished';
+  modeId?: string;
   briefingPassed?: boolean;
   readyPlayers?: Record<string, boolean>;
   configSnapshot?: GameConfigSnapshot;
   matchId?: string;
   manualRevision?: string;
   difficulty?: OperationDifficulty;
-  moduleCount?: 3 | 4 | 5;
+  moduleCount?: number;
   timeLimitSec?: number;
-  maxStrikes?: 2 | 3;
+  maxStrikes?: number;
   /** Kurulumda seçilen teknisyen: 'random' veya oyuncu UID */
   selectedTechnician?: string;
   /** Aktif maçta cihazı tutan oyuncu UID */

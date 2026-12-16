@@ -2,6 +2,9 @@ import type { GameCategory, GamePace, MatchSummaryTone } from './types';
 
 export type GameStatus = 'active' | 'hidden' | 'maintenance';
 export type AnnouncementType = 'info' | 'warning' | 'event';
+export type ConfigParamGroup = 'timing' | 'scoring' | 'rules';
+export type GameModeKind = 'mode' | 'module' | 'difficulty';
+export type SetupOptionValue = number | string | boolean;
 
 export interface ConfigParamOption {
   value: string | number;
@@ -12,6 +15,7 @@ export interface ConfigParamDef {
   key: string;
   label: string;
   description: string;
+  group: ConfigParamGroup;
   type: 'number' | 'boolean' | 'select' | 'text';
   min?: number;
   max?: number;
@@ -19,6 +23,86 @@ export interface ConfigParamDef {
   unit?: string;
   options?: ConfigParamOption[];
   defaultValue: number | boolean | string;
+}
+
+export interface GameModeSchemaDef {
+  id: string;
+  label: string;
+  description: string;
+  icon: string;
+  defaultStatus: GameStatus;
+  defaultIsDefault?: boolean;
+  defaultMinPlayers: number;
+  defaultMaxPlayers: number;
+  badge?: string;
+  kind?: GameModeKind;
+}
+
+export interface GameModeOverride {
+  status: GameStatus;
+  maintenanceMessage?: string;
+  isDefault?: boolean;
+  minPlayers?: number;
+  maxPlayers?: number;
+}
+
+export interface ResolvedGameMode {
+  id: string;
+  label: string;
+  description: string;
+  icon: string;
+  badge?: string;
+  kind: GameModeKind;
+  status: GameStatus;
+  maintenanceMessage: string;
+  isDefault: boolean;
+  minPlayers: number;
+  maxPlayers: number;
+  isDraftPreview: boolean;
+}
+
+export interface SetupOptionChoiceMeta {
+  value: SetupOptionValue;
+  label: string;
+  shortDesc?: string;
+}
+
+export interface SetupOptionSchemaDef {
+  key: string;
+  label: string;
+  description: string;
+  valueType: 'number' | 'string' | 'boolean';
+  min?: number;
+  max?: number;
+  step?: number;
+  unit?: string;
+  catalog?: SetupOptionChoiceMeta[];
+  allowCustomNumericChips?: boolean;
+  defaultOptions: SetupOptionValue[];
+  defaultValue: SetupOptionValue;
+  defaultAllowHostOverride: boolean;
+  legacyParamKey?: string;
+}
+
+export interface SetupOptionOverride {
+  options: SetupOptionValue[];
+  defaultValue: SetupOptionValue;
+  allowHostOverride: boolean;
+}
+
+export interface ResolvedSetupOption<T extends SetupOptionValue = SetupOptionValue> {
+  key: string;
+  label: string;
+  description: string;
+  valueType: 'number' | 'string' | 'boolean';
+  unit?: string;
+  min?: number;
+  max?: number;
+  options: T[];
+  defaultValue: T;
+  allowHostOverride: boolean;
+  resolve: (candidate: unknown) => T;
+  getLabel: (val: T) => string;
 }
 
 export interface AnnouncementConfig {
@@ -72,13 +156,19 @@ export interface GameConfigOverride {
   marathonEligible: boolean;
   supportsDropIn: boolean;
   howToPlay: string[];
+  modes: Record<string, GameModeOverride>;
+  setupOptions: Record<string, SetupOptionOverride>;
   params: GameParamValues;
 }
 
 export interface GameConfigSnapshot {
   gameId: string;
   capturedAt: number;
+  schemaVersion?: number;
+  selectedModeId?: string;
   params: GameParamValues;
+  modes?: Record<string, GameModeOverride>;
+  setupOptions?: Record<string, SetupOptionOverride>;
 }
 
 export interface GlobalAppConfig {
@@ -92,7 +182,43 @@ export interface GlobalAppConfig {
   updatedBy?: string;
 }
 
-export const CONFIG_SCHEMA_VERSION = 1;
+export interface GameRuntimeConfig {
+  gameId: string;
+  isFromSnapshot: boolean;
+  params: GameParamValues;
+  /** Oyun alt modları (kind !== 'module') */
+  allModes: ResolvedGameMode[];
+  visibleModes: ResolvedGameMode[];
+  activeModes: ResolvedGameMode[];
+  defaultModeId: string | null;
+  hasPlayableMode: boolean;
+  maintenanceBannerMessage: string;
+  /** Cihaz/alt bileşen modülleri (örn. operation-zero 5 modül) */
+  allModules: ResolvedGameMode[];
+  visibleModules: ResolvedGameMode[];
+  activeModules: ResolvedGameMode[];
+  /** Kurulum seçenek havuzları ve host kilidi */
+  setupOptions: Record<string, ResolvedSetupOption>;
+  getOption: <T extends SetupOptionValue = SetupOptionValue>(
+    key: string
+  ) => ResolvedSetupOption<T> | undefined;
+  resolveMode: (candidate: unknown) => string | null;
+  isModeSelectable: (modeId: string) => boolean;
+}
+
+export const CONFIG_SCHEMA_VERSION = 2;
+
+export const CONFIG_PARAM_GROUPS: Array<{
+  id: ConfigParamGroup;
+  icon: string;
+  label: string;
+}> = [
+  { id: 'timing', icon: '⏱️', label: 'Süreler' },
+  { id: 'scoring', icon: '🏆', label: 'Puanlama' },
+  { id: 'rules', icon: '⚙️', label: 'Oyun Kuralları' },
+];
+
+export const DEFAULT_MODE_MAINTENANCE_MSG = 'Bu mod şu an bakımda, kısa süre içinde açılacak.';
 
 export const DEFAULT_ANNOUNCEMENT: AnnouncementConfig = {
   enabled: false,
@@ -150,12 +276,822 @@ export const DEFAULT_CATEGORIES: Record<GameCategory, CategoryConfig> = {
   },
 };
 
+// =========================================================================
+// KATMAN 1: ALT MOD & VARYANT ŞEMALARI (10/10 OYUN)
+// =========================================================================
+
+export const GAME_MODE_SCHEMAS: Record<string, GameModeSchemaDef[]> = {
+  'everything-quiz': [
+    {
+      id: 'classic',
+      label: 'Klasik Yarışma',
+      description: 'Kendi konunu yaz veya Ortaya Karışık seçerek 4 şıklı yarış.',
+      icon: '🎯',
+      defaultStatus: 'active',
+      defaultIsDefault: true,
+      defaultMinPlayers: 2,
+      defaultMaxPlayers: 12,
+      kind: 'mode',
+    },
+  ],
+  'closest-guess': [
+    {
+      id: 'classic',
+      label: 'Klasik Tahmin',
+      description: 'Cevabı sayı olan sorularda en yakın tahmini yapan puanı kapar.',
+      icon: '📏',
+      defaultStatus: 'active',
+      defaultIsDefault: true,
+      defaultMinPlayers: 2,
+      defaultMaxPlayers: 12,
+      kind: 'mode',
+    },
+  ],
+  'true-or-bluff': [
+    {
+      id: 'classic',
+      label: 'Klasik Sezgi',
+      description: 'Kulağa tuhaf gelen iddiaların gerçek mi blöf mü olduğunu çöz.',
+      icon: '🎭',
+      defaultStatus: 'active',
+      defaultIsDefault: true,
+      defaultMinPlayers: 2,
+      defaultMaxPlayers: 12,
+      kind: 'mode',
+    },
+  ],
+  'isim-sehir': [
+    {
+      id: 'classic',
+      label: 'Klasik İsim Şehir',
+      description: 'Standart tempo ile açık kategorileri doldurup özgün kelimelerle puan topla.',
+      icon: '📝',
+      defaultStatus: 'active',
+      defaultIsDefault: true,
+      defaultMinPlayers: 2,
+      defaultMaxPlayers: 12,
+      badge: 'Klasik',
+      kind: 'mode',
+    },
+    {
+      id: 'blitz',
+      label: 'Hızlı Tur (Blitz)',
+      description: 'Kısa yazma süresi ve hızlı erken bitiş geri sayımıyla yüksek tempolu kelime yarışı.',
+      icon: '⚡',
+      defaultStatus: 'active',
+      defaultIsDefault: false,
+      defaultMinPlayers: 2,
+      defaultMaxPlayers: 12,
+      badge: 'Hızlı',
+      kind: 'mode',
+    },
+  ],
+  'hot-cold': [
+    {
+      id: 'grid',
+      label: 'Mayın Tarlası Modu',
+      description: 'Seçilen aralıkta kutular açılır, sırayla kutu seçilir; bombaya basan patlar!',
+      icon: '💣',
+      defaultStatus: 'active',
+      defaultIsDefault: true,
+      defaultMinPlayers: 2,
+      defaultMaxPlayers: 12,
+      badge: 'Izgara',
+      kind: 'mode',
+    },
+    {
+      id: 'range',
+      label: 'Aralık Modu',
+      description: 'Sırayla sayı söyleyip aralığı daraltın; gizli mayın sayısını söyleyen patlar!',
+      icon: '🎯',
+      defaultStatus: 'active',
+      defaultIsDefault: false,
+      defaultMinPlayers: 2,
+      defaultMaxPlayers: 12,
+      badge: 'Klasik',
+      kind: 'mode',
+    },
+  ],
+  'memory-match': [
+    {
+      id: 'classic',
+      label: 'Klasik Hafıza',
+      description: 'Sırayla iki kart aç, eşleşeni buldukça seri bonusuyla devam et.',
+      icon: '🃏',
+      defaultStatus: 'active',
+      defaultIsDefault: true,
+      defaultMinPlayers: 2,
+      defaultMaxPlayers: 12,
+      badge: 'Klasik',
+      kind: 'mode',
+    },
+    {
+      id: 'speed',
+      label: 'Hızlı Hafıza',
+      description: 'Daha kısa hamle süresi ve hızlı kapanan kartlarla refleks odaklı hafıza yarışı.',
+      icon: '⚡',
+      defaultStatus: 'active',
+      defaultIsDefault: false,
+      defaultMinPlayers: 2,
+      defaultMaxPlayers: 12,
+      badge: 'Hızlı',
+      kind: 'mode',
+    },
+  ],
+  'box-duel': [
+    {
+      id: 'classic',
+      label: 'Klasik Kutu Düellosu',
+      description: 'Kutunu gizlice gör, kalkan veya takasla stratejik hamle yap.',
+      icon: '👀',
+      defaultStatus: 'active',
+      defaultIsDefault: true,
+      defaultMinPlayers: 3,
+      defaultMaxPlayers: 12,
+      badge: 'Klasik',
+      kind: 'mode',
+    },
+    {
+      id: 'chaos',
+      label: 'Kaos Modu',
+      description: 'Masada ekstra bomba dolaşır — blöf, kalkan ve zorla takas çok daha tehlikeli!',
+      icon: '💥',
+      defaultStatus: 'active',
+      defaultIsDefault: false,
+      defaultMinPlayers: 3,
+      defaultMaxPlayers: 12,
+      badge: 'Yüksek Risk',
+      kind: 'mode',
+    },
+  ],
+  'flag-quiz': [
+    {
+      id: 'easy',
+      label: 'Kolay',
+      description: 'Tanıdık ve popüler dünya bayrakları gelir.',
+      icon: '🌱',
+      defaultStatus: 'active',
+      defaultIsDefault: false,
+      defaultMinPlayers: 2,
+      defaultMaxPlayers: 12,
+      kind: 'difficulty',
+    },
+    {
+      id: 'medium',
+      label: 'Orta',
+      description: 'Klasik ve orta seviye bayraklar karışık gelir; arada kafa karıştıran şıklar çıkar.',
+      icon: '⚡',
+      defaultStatus: 'active',
+      defaultIsDefault: true,
+      defaultMinPlayers: 2,
+      defaultMaxPlayers: 12,
+      kind: 'difficulty',
+    },
+    {
+      id: 'hard',
+      label: 'Zor',
+      description: 'Nadir bayraklar ve birbirine ikiz kadar benzeyen bayrak çeldiricileri masaya düşer!',
+      icon: '🔥',
+      defaultStatus: 'active',
+      defaultIsDefault: false,
+      defaultMinPlayers: 2,
+      defaultMaxPlayers: 12,
+      kind: 'difficulty',
+    },
+  ],
+  'code-breaker': [
+    {
+      id: 'race',
+      label: 'Ortak Kasa Yarışı',
+      description:
+        'Herkes ortak süre boyunca aynı gizli şifreyi kırmaya çalışır — hızlı ve az denemede kıran zirveye çıkar.',
+      icon: '🏁',
+      defaultStatus: 'active',
+      defaultIsDefault: true,
+      defaultMinPlayers: 2,
+      defaultMaxPlayers: 12,
+      badge: '2–12 Kişi',
+      kind: 'mode',
+    },
+    {
+      id: 'duel',
+      label: 'Şifre Kur & Çöz',
+      description: 'İki oyuncu sırayla birbirine gizli şifre kurup kırmaya çalışır.',
+      icon: '⚔️',
+      defaultStatus: 'active',
+      defaultIsDefault: false,
+      defaultMinPlayers: 2,
+      defaultMaxPlayers: 2,
+      badge: '2 Kişi',
+      kind: 'mode',
+    },
+  ],
+  'operation-zero': [
+    {
+      id: 'standard',
+      label: 'Standart Operasyon',
+      description: '1 Teknisyen cihazın başında, diğerleri gizli kılavuz sayfalarında ekipçe kilitleri çözer.',
+      icon: '💣',
+      defaultStatus: 'active',
+      defaultIsDefault: true,
+      defaultMinPlayers: 2,
+      defaultMaxPlayers: 6,
+      kind: 'mode',
+    },
+    {
+      id: 'wires',
+      label: 'Kablo Devresi',
+      description: 'Dinamik renk ve seri no koşullarıyla doğru kabloyu kesme modülü.',
+      icon: '🔌',
+      defaultStatus: 'active',
+      defaultMinPlayers: 2,
+      defaultMaxPlayers: 6,
+      kind: 'module',
+    },
+    {
+      id: 'keypad',
+      label: 'Sembol Tuş Takımı',
+      description: '5 sütunlu dinamik sembol tablosunda doğru sırayı tuşlama modülü.',
+      icon: '🔣',
+      defaultStatus: 'active',
+      defaultMinPlayers: 2,
+      defaultMaxPlayers: 6,
+      kind: 'module',
+    },
+    {
+      id: 'button',
+      label: 'Güvenlik Butonu',
+      description: 'Pil, gösterge ve LED şerit rengine göre tek tık veya basılı tutma modülü.',
+      icon: '🔴',
+      defaultStatus: 'active',
+      defaultMinPlayers: 2,
+      defaultMaxPlayers: 6,
+      kind: 'module',
+    },
+    {
+      id: 'cipher',
+      label: 'Şifre Çarkı',
+      description: '3 harfli dönen kadranlardan geçerli taktik kodu bulma modülü.',
+      icon: '🔐',
+      defaultStatus: 'active',
+      defaultMinPlayers: 2,
+      defaultMaxPlayers: 6,
+      kind: 'module',
+    },
+    {
+      id: 'signal',
+      label: 'Sinyal Frekansı',
+      description: 'Kısa-uzun sinyal desenini eşleşen MHz frekansına ayarlama modülü.',
+      icon: '📡',
+      defaultStatus: 'active',
+      defaultMinPlayers: 2,
+      defaultMaxPlayers: 6,
+      kind: 'module',
+    },
+  ],
+};
+
+// =========================================================================
+// KATMAN 2: HOST KURULUM SEÇENEK HAVUZLARI & HOST KİLİDİ (10/10 OYUN)
+// =========================================================================
+
+const DIFFICULTY_CATALOG: SetupOptionChoiceMeta[] = [
+  { value: 'easy', label: '🌱 Kolay' },
+  { value: 'medium', label: '⚡ Orta' },
+  { value: 'hard', label: '🔥 Zor' },
+];
+
+const TOPIC_MODE_CATALOG: SetupOptionChoiceMeta[] = [
+  { value: 'custom', label: '✍️ Konu Yaz' },
+  { value: 'mixed', label: '🎲 Ortaya Karışık' },
+];
+
+export const GAME_SETUP_OPTION_SCHEMAS: Record<string, SetupOptionSchemaDef[]> = {
+  'everything-quiz': [
+    {
+      key: 'topicMode',
+      label: 'Konu Seçim Tipi',
+      description: 'Hostun özel konu yazıp yazamayacağı veya Ortaya Karışık seçebileceği havuz.',
+      valueType: 'string',
+      catalog: TOPIC_MODE_CATALOG,
+      defaultOptions: ['custom', 'mixed'],
+      defaultValue: 'custom',
+      defaultAllowHostOverride: true,
+    },
+    {
+      key: 'difficulty',
+      label: 'Zorluk Seçenekleri',
+      description: 'Kurulum ekranında seçilebilecek zorluk seviyeleri.',
+      valueType: 'string',
+      catalog: DIFFICULTY_CATALOG,
+      defaultOptions: ['easy', 'medium', 'hard'],
+      defaultValue: 'medium',
+      defaultAllowHostOverride: true,
+    },
+    {
+      key: 'questionCount',
+      label: 'Soru Sayısı Seçenekleri',
+      description: 'Hosta sunulan soru adedi butonları.',
+      valueType: 'number',
+      min: 3,
+      max: 25,
+      step: 1,
+      unit: 'soru',
+      allowCustomNumericChips: true,
+      defaultOptions: [5, 10, 15, 20],
+      defaultValue: 10,
+      defaultAllowHostOverride: true,
+      legacyParamKey: 'defaultQuestionCount',
+    },
+    {
+      key: 'questionDurationSec',
+      label: 'Soru Süresi Seçenekleri',
+      description: 'Her soru için kurulumda seçilebilecek süre seçenekleri.',
+      valueType: 'number',
+      min: 8,
+      max: 60,
+      step: 1,
+      unit: 'sn',
+      allowCustomNumericChips: true,
+      defaultOptions: [15, 20, 30],
+      defaultValue: 20,
+      defaultAllowHostOverride: true,
+      legacyParamKey: 'questionDurationSec',
+    },
+  ],
+  'closest-guess': [
+    {
+      key: 'topicMode',
+      label: 'Konu Seçim Tipi',
+      description: 'Hostun özel konu yazıp yazamayacağı veya Ortaya Karışık seçebileceği havuz.',
+      valueType: 'string',
+      catalog: TOPIC_MODE_CATALOG,
+      defaultOptions: ['custom', 'mixed'],
+      defaultValue: 'custom',
+      defaultAllowHostOverride: true,
+    },
+    {
+      key: 'difficulty',
+      label: 'Zorluk Seçenekleri',
+      description: 'Kurulum ekranında seçilebilecek zorluk seviyeleri.',
+      valueType: 'string',
+      catalog: DIFFICULTY_CATALOG,
+      defaultOptions: ['easy', 'medium', 'hard'],
+      defaultValue: 'medium',
+      defaultAllowHostOverride: true,
+    },
+    {
+      key: 'questionCount',
+      label: 'Tur Sayısı Seçenekleri',
+      description: 'Hosta sunulan sayısal tahmin soru sayısı seçenekleri.',
+      valueType: 'number',
+      min: 3,
+      max: 25,
+      step: 1,
+      unit: 'tur',
+      allowCustomNumericChips: true,
+      defaultOptions: [5, 10, 15, 20],
+      defaultValue: 10,
+      defaultAllowHostOverride: true,
+      legacyParamKey: 'defaultQuestionCount',
+    },
+    {
+      key: 'questionDurationSec',
+      label: 'Tahmin Süresi Seçenekleri',
+      description: 'Her tur için kurulumda seçilebilecek tahmin süreleri.',
+      valueType: 'number',
+      min: 8,
+      max: 60,
+      step: 1,
+      unit: 'sn',
+      allowCustomNumericChips: true,
+      defaultOptions: [15, 20, 30],
+      defaultValue: 20,
+      defaultAllowHostOverride: true,
+      legacyParamKey: 'questionDurationSec',
+    },
+  ],
+  'true-or-bluff': [
+    {
+      key: 'topicMode',
+      label: 'Konu Seçim Tipi',
+      description: 'Hostun özel konu yazıp yazamayacağı veya Ortaya Karışık seçebileceği havuz.',
+      valueType: 'string',
+      catalog: TOPIC_MODE_CATALOG,
+      defaultOptions: ['custom', 'mixed'],
+      defaultValue: 'custom',
+      defaultAllowHostOverride: true,
+    },
+    {
+      key: 'difficulty',
+      label: 'Zorluk Seçenekleri',
+      description: 'Kurulum ekranında seçilebilecek zorluk seviyeleri.',
+      valueType: 'string',
+      catalog: DIFFICULTY_CATALOG,
+      defaultOptions: ['easy', 'medium', 'hard'],
+      defaultValue: 'medium',
+      defaultAllowHostOverride: true,
+    },
+    {
+      key: 'questionCount',
+      label: 'Tur Sayısı Seçenekleri',
+      description: 'Hosta sunulan ifade/tur sayısı butonları.',
+      valueType: 'number',
+      min: 3,
+      max: 25,
+      step: 1,
+      unit: 'tur',
+      allowCustomNumericChips: true,
+      defaultOptions: [5, 10, 15, 20],
+      defaultValue: 10,
+      defaultAllowHostOverride: true,
+      legacyParamKey: 'defaultQuestionCount',
+    },
+    {
+      key: 'questionDurationSec',
+      label: 'Karar Süresi Seçenekleri',
+      description: 'Her iddia için kurulumda seçilebilecek karar süreleri.',
+      valueType: 'number',
+      min: 6,
+      max: 45,
+      step: 1,
+      unit: 'sn',
+      allowCustomNumericChips: true,
+      defaultOptions: [10, 15, 20, 30],
+      defaultValue: 15,
+      defaultAllowHostOverride: true,
+      legacyParamKey: 'questionDurationSec',
+    },
+  ],
+  'isim-sehir': [
+    {
+      key: 'totalRounds',
+      label: 'Tur Sayısı Seçenekleri',
+      description: 'Kurulumda hosta sunulan tur sayısı havuzu.',
+      valueType: 'number',
+      min: 1,
+      max: 28,
+      step: 1,
+      unit: 'tur',
+      allowCustomNumericChips: true,
+      defaultOptions: [3, 5, 10, 15],
+      defaultValue: 5,
+      defaultAllowHostOverride: true,
+      legacyParamKey: 'defaultRounds',
+    },
+    {
+      key: 'roundDuration',
+      label: 'Yazma Süresi Seçenekleri',
+      description: 'Klasik modda hostun seçebileceği yazma süreleri.',
+      valueType: 'number',
+      min: 20,
+      max: 120,
+      step: 5,
+      unit: 'sn',
+      allowCustomNumericChips: true,
+      defaultOptions: [45, 60, 90],
+      defaultValue: 60,
+      defaultAllowHostOverride: true,
+      legacyParamKey: 'writingDurationSec',
+    },
+  ],
+  'hot-cold': [
+    {
+      key: 'gridSize',
+      label: 'Izgara Boyutu Seçenekleri',
+      description: 'Mayın Tarlası modunda seçilebilecek toplam kutu sayıları.',
+      valueType: 'number',
+      min: 9,
+      max: 64,
+      step: 1,
+      unit: 'kutu',
+      catalog: [
+        { value: 16, label: '4×4 (16 Kutu)' },
+        { value: 25, label: '5×5 (25 Kutu)' },
+        { value: 36, label: '6×6 (36 Kutu)' },
+        { value: 49, label: '7×7 (49 Kutu)' },
+        { value: 64, label: '8×8 (64 Kutu)' },
+      ],
+      allowCustomNumericChips: true,
+      defaultOptions: [16, 25, 36, 49],
+      defaultValue: 25,
+      defaultAllowHostOverride: true,
+      legacyParamKey: 'defaultGridSize',
+    },
+    {
+      key: 'rangeMax',
+      label: 'Sayı Aralığı Üst Sınır Seçenekleri',
+      description: 'Aralık modunda hostun seçebileceği üst sınırlar.',
+      valueType: 'number',
+      min: 20,
+      max: 5000,
+      step: 10,
+      allowCustomNumericChips: true,
+      defaultOptions: [100, 200, 500],
+      defaultValue: 100,
+      defaultAllowHostOverride: true,
+      legacyParamKey: 'defaultMaxRange',
+    },
+    {
+      key: 'mineCount',
+      label: 'Gizli Mayın Sayısı Seçenekleri',
+      description: 'Mayın Tarlası modunda seçilebilecek gizli mayın sayıları.',
+      valueType: 'number',
+      min: 1,
+      max: 15,
+      step: 1,
+      unit: 'mayın',
+      allowCustomNumericChips: true,
+      defaultOptions: [1, 2, 3, 5],
+      defaultValue: 2,
+      defaultAllowHostOverride: true,
+    },
+    {
+      key: 'showHints',
+      label: 'Komşu İpuçları (0-1-2)',
+      description: 'Açılan kutunun etrafındaki mayın sayısını gösterme ayarı.',
+      valueType: 'boolean',
+      catalog: [
+        { value: true, label: '🧭 Açık' },
+        { value: false, label: '🚫 Kapalı' },
+      ],
+      defaultOptions: [true, false],
+      defaultValue: true,
+      defaultAllowHostOverride: true,
+    },
+    {
+      key: 'totalRounds',
+      label: 'Tur Sayısı Seçenekleri',
+      description: 'Kurulumda hosta sunulan tur adedi havuzu.',
+      valueType: 'number',
+      min: 1,
+      max: 15,
+      step: 1,
+      unit: 'tur',
+      allowCustomNumericChips: true,
+      defaultOptions: [3, 5, 7],
+      defaultValue: 5,
+      defaultAllowHostOverride: true,
+    },
+  ],
+  'memory-match': [
+    {
+      key: 'gridSize',
+      label: 'Izgara Boyutu Seçenekleri',
+      description: 'Kurulumda seçilebilecek kart masası boyutları.',
+      valueType: 'string',
+      catalog: [
+        { value: '4x4', label: '4 × 4 (16 Kart)' },
+        { value: '4x5', label: '4 × 5 (20 Kart)' },
+        { value: '4x6', label: '4 × 6 (24 Kart)' },
+        { value: '6x6', label: '6 × 6 (36 Kart)' },
+      ],
+      defaultOptions: ['4x4', '4x5', '6x6'],
+      defaultValue: '4x4',
+      defaultAllowHostOverride: true,
+      legacyParamKey: 'defaultGridSize',
+    },
+    {
+      key: 'themeId',
+      label: 'Kart Teması Seçenekleri',
+      description: 'Hostun seçebileceği kart simge paketleri.',
+      valueType: 'string',
+      catalog: [
+        { value: 'distinct', label: '🎯 Süper Belirgin' },
+        { value: 'animals', label: '🐾 Hayvanlar' },
+        { value: 'food', label: '🍕 Yiyecekler' },
+        { value: 'space', label: '🚀 Uzay & Macera' },
+      ],
+      defaultOptions: ['distinct', 'animals', 'food', 'space'],
+      defaultValue: 'distinct',
+      defaultAllowHostOverride: true,
+    },
+  ],
+  'box-duel': [
+    {
+      key: 'totalRounds',
+      label: 'Tur Sayısı Seçenekleri',
+      description: 'Kurulumda seçilebilecek toplam tur sayıları.',
+      valueType: 'number',
+      min: 2,
+      max: 12,
+      step: 1,
+      unit: 'tur',
+      allowCustomNumericChips: true,
+      defaultOptions: [4, 5, 7],
+      defaultValue: 5,
+      defaultAllowHostOverride: true,
+      legacyParamKey: 'defaultRounds',
+    },
+    {
+      key: 'bombCount',
+      label: 'Garantili Bomba Sayısı Seçenekleri',
+      description: 'Her turda masaya dağıtılan garantili bomba sayısı seçenekleri.',
+      valueType: 'number',
+      min: 1,
+      max: 5,
+      step: 1,
+      unit: 'bomba',
+      allowCustomNumericChips: true,
+      defaultOptions: [1, 2, 3],
+      defaultValue: 1,
+      defaultAllowHostOverride: true,
+    },
+  ],
+  'flag-quiz': [
+    {
+      key: 'questionCount',
+      label: 'Bayrak Sayısı Seçenekleri',
+      description: 'Kurulumda seçilebilecek bayrak adedi butonları.',
+      valueType: 'number',
+      min: 5,
+      max: 30,
+      step: 1,
+      unit: 'bayrak',
+      allowCustomNumericChips: true,
+      defaultOptions: [10, 15, 20],
+      defaultValue: 10,
+      defaultAllowHostOverride: true,
+      legacyParamKey: 'defaultQuestionCount',
+    },
+    {
+      key: 'questionDurationSec',
+      label: 'Bayrak Süresi Seçenekleri',
+      description: 'Her ülke bayrağı için kurulumda seçilebilecek süreler.',
+      valueType: 'number',
+      min: 8,
+      max: 45,
+      step: 1,
+      unit: 'sn',
+      allowCustomNumericChips: true,
+      defaultOptions: [15, 20, 30],
+      defaultValue: 20,
+      defaultAllowHostOverride: true,
+      legacyParamKey: 'questionDurationSec',
+    },
+  ],
+  'code-breaker': [
+    {
+      key: 'codeLength',
+      label: 'Hane Uzunluğu Seçenekleri',
+      description: 'Gizli şifrenin kaç haneli olabileceğini belirler.',
+      valueType: 'number',
+      min: 4,
+      max: 5,
+      step: 1,
+      unit: 'hane',
+      catalog: [
+        { value: 4, label: '4 Hane' },
+        { value: 5, label: '5 Hane' },
+      ],
+      defaultOptions: [4, 5],
+      defaultValue: 4,
+      defaultAllowHostOverride: true,
+      legacyParamKey: 'defaultCodeLength',
+    },
+    {
+      key: 'maxAttempts',
+      label: 'Tahmin Hakkı Seçenekleri',
+      description: 'Oyunculara tanınan toplam tahmin hakkı seçenekleri.',
+      valueType: 'number',
+      min: 6,
+      max: 15,
+      step: 1,
+      unit: 'hak',
+      catalog: [
+        { value: 8, label: '8 Hak' },
+        { value: 10, label: '10 Hak' },
+        { value: 12, label: '12 Hak' },
+      ],
+      allowCustomNumericChips: true,
+      defaultOptions: [8, 10, 12],
+      defaultValue: 8,
+      defaultAllowHostOverride: true,
+      legacyParamKey: 'defaultMaxAttempts',
+    },
+    {
+      key: 'roundDurationSec',
+      label: 'Tur Süresi Seçenekleri',
+      description: 'Ortak kasa veya düello çözme süresi seçenekleri.',
+      valueType: 'number',
+      min: 60,
+      max: 420,
+      step: 30,
+      unit: 'sn',
+      catalog: [
+        { value: 120, label: '2 dk (120 sn)' },
+        { value: 180, label: '3 dk (180 sn)' },
+        { value: 240, label: '4 dk (240 sn)' },
+        { value: 300, label: '5 dk (300 sn)' },
+      ],
+      allowCustomNumericChips: true,
+      defaultOptions: [120, 180, 240],
+      defaultValue: 180,
+      defaultAllowHostOverride: true,
+      legacyParamKey: 'defaultRoundDurationSec',
+    },
+    {
+      key: 'allowRepeats',
+      label: 'Tekrarlı Renk İzni',
+      description: 'Aynı renk/şeklin şifrede birden fazla kez bulunma seçeneği.',
+      valueType: 'boolean',
+      catalog: [
+        { value: false, label: 'Kapalı' },
+        { value: true, label: 'Açık' },
+      ],
+      defaultOptions: [false, true],
+      defaultValue: false,
+      defaultAllowHostOverride: true,
+      legacyParamKey: 'defaultAllowRepeats',
+    },
+  ],
+  'operation-zero': [
+    {
+      key: 'difficulty',
+      label: 'Zorluk Seçenekleri',
+      description: 'Kablo sayısı ve modül karışımını belirleyen zorluk havuzu.',
+      valueType: 'string',
+      catalog: DIFFICULTY_CATALOG,
+      defaultOptions: ['easy', 'medium', 'hard'],
+      defaultValue: 'medium',
+      defaultAllowHostOverride: true,
+      legacyParamKey: 'defaultDifficulty',
+    },
+    {
+      key: 'moduleCount',
+      label: 'Modül Sayısı Seçenekleri',
+      description: 'Cihaz üzerinde kaç kilit modülü oluşturulabileceğini belirler.',
+      valueType: 'number',
+      min: 1,
+      max: 5,
+      step: 1,
+      unit: 'modül',
+      catalog: [
+        { value: 3, label: '3 Modül' },
+        { value: 4, label: '4 Modül' },
+        { value: 5, label: '5 Modül' },
+      ],
+      allowCustomNumericChips: true,
+      defaultOptions: [3, 4, 5],
+      defaultValue: 4,
+      defaultAllowHostOverride: true,
+      legacyParamKey: 'defaultModuleCount',
+    },
+    {
+      key: 'timeLimitSec',
+      label: 'Görev Süresi Seçenekleri',
+      description: 'Ekibin cihazı çözmesi için verilen süre havuzu.',
+      valueType: 'number',
+      min: 90,
+      max: 600,
+      step: 30,
+      unit: 'sn',
+      catalog: [
+        { value: 180, label: '3 dk (180 sn)' },
+        { value: 240, label: '4 dk (240 sn)' },
+        { value: 300, label: '5 dk (300 sn)' },
+        { value: 360, label: '6 dk (360 sn)' },
+      ],
+      allowCustomNumericChips: true,
+      defaultOptions: [180, 240, 300],
+      defaultValue: 240,
+      defaultAllowHostOverride: true,
+      legacyParamKey: 'defaultTimeSec',
+    },
+    {
+      key: 'maxStrikes',
+      label: 'Hata Hakkı (Strike) Seçenekleri',
+      description: 'Cihaz patlamadan önce izin verilen yanlış hamle sayısı seçenekleri.',
+      valueType: 'number',
+      min: 1,
+      max: 5,
+      step: 1,
+      unit: 'hata',
+      catalog: [
+        { value: 1, label: '1 Hata' },
+        { value: 2, label: '2 Hata' },
+        { value: 3, label: '3 Hata' },
+      ],
+      allowCustomNumericChips: true,
+      defaultOptions: [2, 3],
+      defaultValue: 3,
+      defaultAllowHostOverride: true,
+      legacyParamKey: 'defaultMaxStrikes',
+    },
+  ],
+};
+
+// =========================================================================
+// KATMAN 3: İÇ MEKANİK & PUANLAMA PARAMETRELERİ (10/10 OYUN)
+// =========================================================================
+
 export const GAME_PARAM_SCHEMAS: Record<string, ConfigParamDef[]> = {
   'everything-quiz': [
     {
       key: 'questionDurationSec',
-      label: 'Soru Süresi',
-      description: 'Her soru için oyunculara verilen cevaplama süresi.',
+      label: 'Yedek Soru Süresi',
+      description: 'Kurulumda süre belirtilmezse kullanılan varsayılan cevaplama süresi.',
+      group: 'timing',
       type: 'number',
       min: 8,
       max: 60,
@@ -164,20 +1100,22 @@ export const GAME_PARAM_SCHEMAS: Record<string, ConfigParamDef[]> = {
       defaultValue: 20,
     },
     {
-      key: 'defaultQuestionCount',
-      label: 'Varsayılan Soru Sayısı',
-      description: 'Kurulum ekranında seçili gelen soru adedi.',
+      key: 'revealDurationSec',
+      label: 'Otomatik Açıklama Süresi',
+      description: '0 iken kurucu elle geçer; >0 ise bu süre sonunda sonraki soruya geçer.',
+      group: 'timing',
       type: 'number',
-      min: 3,
-      max: 25,
+      min: 0,
+      max: 20,
       step: 1,
-      unit: 'soru',
-      defaultValue: 10,
+      unit: 'sn',
+      defaultValue: 0,
     },
     {
       key: 'baseCorrectPoints',
       label: 'Doğru Cevap Taban Puanı',
       description: 'Doğru şıkkı bilen her oyuncuya eklenen puan.',
+      group: 'scoring',
       type: 'number',
       min: 10,
       max: 500,
@@ -189,6 +1127,7 @@ export const GAME_PARAM_SCHEMAS: Record<string, ConfigParamDef[]> = {
       key: 'speedBonusMax',
       label: 'Maksimum Hız Bonusu',
       description: '0 iken kapalıdır; açıldığında hızlı doğru cevaplara ek puan verir.',
+      group: 'scoring',
       type: 'number',
       min: 0,
       max: 100,
@@ -196,23 +1135,13 @@ export const GAME_PARAM_SCHEMAS: Record<string, ConfigParamDef[]> = {
       unit: 'puan',
       defaultValue: 0,
     },
-    {
-      key: 'revealDurationSec',
-      label: 'Otomatik Açıklama Süresi',
-      description: '0 iken kurucu elle geçer; >0 ise bu süre sonunda sonraki soruya geçer.',
-      type: 'number',
-      min: 0,
-      max: 20,
-      step: 1,
-      unit: 'sn',
-      defaultValue: 0,
-    },
   ],
   'closest-guess': [
     {
       key: 'questionDurationSec',
-      label: 'Tahmin Süresi',
-      description: 'Her sayısal soru için tahmin gönderme süresi.',
+      label: 'Yedek Tahmin Süresi',
+      description: 'Kurulumda süre belirtilmezse kullanılan varsayılan tahmin süresi.',
+      group: 'timing',
       type: 'number',
       min: 8,
       max: 60,
@@ -221,20 +1150,22 @@ export const GAME_PARAM_SCHEMAS: Record<string, ConfigParamDef[]> = {
       defaultValue: 20,
     },
     {
-      key: 'defaultQuestionCount',
-      label: 'Varsayılan Tur Sayısı',
-      description: 'Kurulum ekranında seçili gelen varsayılan soru adedi.',
+      key: 'revealDurationSec',
+      label: 'Otomatik Açıklama Süresi',
+      description: '0 iken kurucu elle geçer; >0 ise süre sonunda sonraki tura geçer.',
+      group: 'timing',
       type: 'number',
-      min: 3,
-      max: 25,
+      min: 0,
+      max: 20,
       step: 1,
-      unit: 'tur',
-      defaultValue: 10,
+      unit: 'sn',
+      defaultValue: 0,
     },
     {
       key: 'winnerPoints',
       label: 'Kazanan Puanı',
       description: 'En yakın tahmini yapan (veya eşitlikte en hızlı) oyuncunun puanı.',
+      group: 'scoring',
       type: 'number',
       min: 5,
       max: 200,
@@ -246,6 +1177,7 @@ export const GAME_PARAM_SCHEMAS: Record<string, ConfigParamDef[]> = {
       key: 'tiePoints',
       label: 'Eşitlik Puanı',
       description: 'Aynı uzaklıkta tahmin yapan diğer oyuncuların aldığı puan.',
+      group: 'scoring',
       type: 'number',
       min: 0,
       max: 150,
@@ -257,6 +1189,7 @@ export const GAME_PARAM_SCHEMAS: Record<string, ConfigParamDef[]> = {
       key: 'exactHitPoints',
       label: 'Tam İsabet Puanı',
       description: 'Sayıyı birebir tutturan en hızlı oyuncunun puanı.',
+      group: 'scoring',
       type: 'number',
       min: 10,
       max: 300,
@@ -264,23 +1197,13 @@ export const GAME_PARAM_SCHEMAS: Record<string, ConfigParamDef[]> = {
       unit: 'puan',
       defaultValue: 20,
     },
-    {
-      key: 'revealDurationSec',
-      label: 'Otomatik Açıklama Süresi',
-      description: '0 iken kurucu elle geçer; >0 ise süre sonunda sonraki tura geçer.',
-      type: 'number',
-      min: 0,
-      max: 20,
-      step: 1,
-      unit: 'sn',
-      defaultValue: 0,
-    },
   ],
   'true-or-bluff': [
     {
       key: 'questionDurationSec',
-      label: 'Soru Süresi',
-      description: 'Her iddia için karar verme süresi.',
+      label: 'Yedek Karar Süresi',
+      description: 'Kurulumda süre belirtilmezse kullanılan varsayılan karar süresi.',
+      group: 'timing',
       type: 'number',
       min: 6,
       max: 45,
@@ -289,20 +1212,22 @@ export const GAME_PARAM_SCHEMAS: Record<string, ConfigParamDef[]> = {
       defaultValue: 15,
     },
     {
-      key: 'defaultQuestionCount',
-      label: 'Varsayılan Tur Sayısı',
-      description: 'Kurulum ekranında seçili gelen varsayılan ifade sayısı.',
+      key: 'revealDurationSec',
+      label: 'Otomatik Açıklama Süresi',
+      description: '0 iken kurucu elle geçer; >0 ise süre sonunda sonraki tura geçer.',
+      group: 'timing',
       type: 'number',
-      min: 3,
-      max: 25,
+      min: 0,
+      max: 20,
       step: 1,
-      unit: 'tur',
-      defaultValue: 10,
+      unit: 'sn',
+      defaultValue: 0,
     },
     {
       key: 'baseCorrectPoints',
       label: 'Doğru Sezgi Puanı',
       description: 'Doğru tahminde bulunan oyunculara verilen taban puan.',
+      group: 'scoring',
       type: 'number',
       min: 10,
       max: 500,
@@ -314,6 +1239,7 @@ export const GAME_PARAM_SCHEMAS: Record<string, ConfigParamDef[]> = {
       key: 'speedBonusMax',
       label: 'Maksimum Hız Bonusu',
       description: '0 iken kapalıdır; açıldığında hızlı doğru kararlara ek puan verir.',
+      group: 'scoring',
       type: 'number',
       min: 0,
       max: 100,
@@ -322,33 +1248,24 @@ export const GAME_PARAM_SCHEMAS: Record<string, ConfigParamDef[]> = {
       defaultValue: 0,
     },
     {
-      key: 'revealDurationSec',
-      label: 'Otomatik Açıklama Süresi',
-      description: '0 iken kurucu elle geçer; >0 ise süre sonunda sonraki tura geçer.',
+      key: 'wrongAnswerPenalty',
+      label: 'Yanlış Tahmin Cezası',
+      description: 'Yanlış seçen oyuncudan düşülen puan (0 = ceza yok; puan 0 altına düşmez).',
+      group: 'scoring',
       type: 'number',
       min: 0,
-      max: 20,
-      step: 1,
-      unit: 'sn',
+      max: 200,
+      step: 10,
+      unit: 'puan',
       defaultValue: 0,
     },
   ],
   'isim-sehir': [
     {
-      key: 'writingDurationSec',
-      label: 'Varsayılan Yazma Süresi',
-      description: 'Kurulum ekranında seçili gelen tur yazma süresi.',
-      type: 'number',
-      min: 25,
-      max: 120,
-      step: 5,
-      unit: 'sn',
-      defaultValue: 60,
-    },
-    {
       key: 'hurryCountdownSec',
-      label: '6/6 Erken Bitiş Geri Sayımı',
-      description: 'Bir oyuncu 6 alanı doldurup bitirdiğinde kalan sürenin ineceği değer.',
+      label: 'Erken Bitiş Geri Sayımı',
+      description: 'Bir oyuncu tüm açık alanları doldurup bitirdiğinde kalan sürenin ineceği değer.',
+      group: 'timing',
       type: 'number',
       min: 5,
       max: 25,
@@ -357,20 +1274,34 @@ export const GAME_PARAM_SCHEMAS: Record<string, ConfigParamDef[]> = {
       defaultValue: 10,
     },
     {
-      key: 'defaultRounds',
-      label: 'Varsayılan Tur Sayısı',
-      description: 'Kurulum ekranında seçili gelen tur adedi.',
+      key: 'blitzDurationSec',
+      label: 'Hızlı Tur (Blitz) Süresi',
+      description: 'Hızlı Tur modunda kullanılan sabit yazma süresi.',
+      group: 'timing',
       type: 'number',
-      min: 2,
-      max: 15,
-      step: 1,
-      unit: 'tur',
-      defaultValue: 5,
+      min: 15,
+      max: 60,
+      step: 5,
+      unit: 'sn',
+      defaultValue: 30,
+    },
+    {
+      key: 'appealVoteDurationSec',
+      label: 'İtiraz Oylama Süresi',
+      description: '0 iken çoğunlukla kapanır; >0 ise bu süre sonunda açık itirazlar sonuçlanır.',
+      group: 'timing',
+      type: 'number',
+      min: 0,
+      max: 60,
+      step: 5,
+      unit: 'sn',
+      defaultValue: 0,
     },
     {
       key: 'uniqueWordPoints',
       label: 'Tekil Kelime Puanı',
       description: 'Yalnızca bir oyuncunun yazdığı geçerli cevabın puanı.',
+      group: 'scoring',
       type: 'number',
       min: 5,
       max: 50,
@@ -382,6 +1313,7 @@ export const GAME_PARAM_SCHEMAS: Record<string, ConfigParamDef[]> = {
       key: 'duplicateWordPoints',
       label: 'Pişti Kelime Puanı',
       description: 'İki veya daha fazla oyuncunun aynı yazdığı geçerli cevabın puanı.',
+      group: 'scoring',
       type: 'number',
       min: 0,
       max: 25,
@@ -390,22 +1322,72 @@ export const GAME_PARAM_SCHEMAS: Record<string, ConfigParamDef[]> = {
       defaultValue: 5,
     },
     {
-      key: 'appealVoteDurationSec',
-      label: 'İtiraz Oylama Süresi',
-      description: '0 iken çoğunlukla kapanır; >0 ise bu süre sonunda açık itirazlar sonuçlanır.',
+      key: 'emptyWordPenalty',
+      label: 'Boş / Geçersiz Cevap Cezası',
+      description: 'Boş bırakılan veya geçersiz sayılan her alan için düşülen puan (0 = ceza yok).',
+      group: 'scoring',
       type: 'number',
       min: 0,
-      max: 60,
-      step: 5,
-      unit: 'sn',
+      max: 10,
+      step: 1,
+      unit: 'puan',
       defaultValue: 0,
+    },
+    {
+      key: 'catIsim',
+      label: '🧑 İsim Kategorisi',
+      description: 'İsim kategorisinin oyunda açık olup olmayacağı.',
+      group: 'rules',
+      type: 'boolean',
+      defaultValue: true,
+    },
+    {
+      key: 'catSehir',
+      label: '🏙️ Şehir Kategorisi',
+      description: 'Şehir kategorisinin oyunda açık olup olmayacağı.',
+      group: 'rules',
+      type: 'boolean',
+      defaultValue: true,
+    },
+    {
+      key: 'catHayvan',
+      label: '🐾 Hayvan Kategorisi',
+      description: 'Hayvan kategorisinin oyunda açık olup olmayacağı.',
+      group: 'rules',
+      type: 'boolean',
+      defaultValue: true,
+    },
+    {
+      key: 'catBitki',
+      label: '🌿 Bitki Kategorisi',
+      description: 'Bitki kategorisinin oyunda açık olup olmayacağı.',
+      group: 'rules',
+      type: 'boolean',
+      defaultValue: true,
+    },
+    {
+      key: 'catEsya',
+      label: '🪑 Eşya Kategorisi',
+      description: 'Eşya kategorisinin oyunda açık olup olmayacağı.',
+      group: 'rules',
+      type: 'boolean',
+      defaultValue: true,
+    },
+    {
+      key: 'catUnlu',
+      label: '⭐ Ünlü Kategorisi',
+      description: 'Ünlü kategorisinin oyunda açık olup olmayacağı.',
+      group: 'rules',
+      type: 'boolean',
+      defaultValue: true,
     },
   ],
   'flag-quiz': [
     {
       key: 'questionDurationSec',
-      label: 'Bayrak Süresi',
-      description: 'Her ülke bayrağı için tanınan cevap süresi.',
+      label: 'Yedek Bayrak Süresi',
+      description: 'Kurulumda süre belirtilmezse kullanılan varsayılan bayrak süresi.',
+      group: 'timing',
       type: 'number',
       min: 8,
       max: 45,
@@ -414,33 +1396,22 @@ export const GAME_PARAM_SCHEMAS: Record<string, ConfigParamDef[]> = {
       defaultValue: 20,
     },
     {
-      key: 'defaultQuestionCount',
-      label: 'Varsayılan Bayrak Sayısı',
-      description: 'Kurulumda ilk seçili gelen bayrak sayısı.',
-      type: 'select',
-      options: [
-        { value: 10, label: '10 Bayrak' },
-        { value: 15, label: '15 Bayrak' },
-        { value: 20, label: '20 Bayrak' },
-      ],
-      defaultValue: 10,
-    },
-    {
-      key: 'defaultDifficulty',
-      label: 'Varsayılan Zorluk',
-      description: 'Kurulumda ilk seçili gelen zorluk seviyesi.',
-      type: 'select',
-      options: [
-        { value: 'easy', label: 'Kolay' },
-        { value: 'medium', label: 'Orta' },
-        { value: 'hard', label: 'Zor' },
-      ],
-      defaultValue: 'medium',
+      key: 'revealDurationSec',
+      label: 'Otomatik Açıklama Süresi',
+      description: '0 iken kurucu elle geçer; >0 ise süre sonunda sonraki bayrağa geçer.',
+      group: 'timing',
+      type: 'number',
+      min: 0,
+      max: 20,
+      step: 1,
+      unit: 'sn',
+      defaultValue: 0,
     },
     {
       key: 'baseCorrectPoints',
       label: 'Doğru Cevap Puanı',
       description: 'Doğru ülkeyi bilen oyuncunun taban puanı.',
+      group: 'scoring',
       type: 'number',
       min: 5,
       max: 100,
@@ -452,6 +1423,7 @@ export const GAME_PARAM_SCHEMAS: Record<string, ConfigParamDef[]> = {
       key: 'speedBonusMax',
       label: 'Maksimum Hız Bonusu',
       description: 'Hızlı doğru cevaba verilebilecek en yüksek ek puan.',
+      group: 'scoring',
       type: 'number',
       min: 0,
       max: 20,
@@ -459,23 +1431,13 @@ export const GAME_PARAM_SCHEMAS: Record<string, ConfigParamDef[]> = {
       unit: 'puan',
       defaultValue: 3,
     },
-    {
-      key: 'revealDurationSec',
-      label: 'Otomatik Açıklama Süresi',
-      description: '0 iken kurucu elle geçer; >0 ise süre sonunda sonraki bayrağa geçer.',
-      type: 'number',
-      min: 0,
-      max: 20,
-      step: 1,
-      unit: 'sn',
-      defaultValue: 0,
-    },
   ],
   'hot-cold': [
     {
       key: 'turnDurationSec',
       label: 'Hamle Süresi',
       description: 'Sırası gelen oyuncunun hamle yapması gereken süre.',
+      group: 'timing',
       type: 'number',
       min: 5,
       max: 30,
@@ -484,42 +1446,10 @@ export const GAME_PARAM_SCHEMAS: Record<string, ConfigParamDef[]> = {
       defaultValue: 12,
     },
     {
-      key: 'defaultMinRange',
-      label: 'Varsayılan Alt Sınır',
-      description: 'Aralık modunda sayı tahmininin başlangıç alt sınırı.',
-      type: 'number',
-      min: 1,
-      max: 50,
-      step: 1,
-      defaultValue: 1,
-    },
-    {
-      key: 'defaultMaxRange',
-      label: 'Varsayılan Üst Sınır (Aralık)',
-      description: 'Aralık moduna geçildiğinde seçili gelen üst sayı sınırı.',
-      type: 'number',
-      min: 20,
-      max: 1000,
-      step: 10,
-      defaultValue: 100,
-    },
-    {
-      key: 'defaultGridSize',
-      label: 'Varsayılan Izgara Boyutu',
-      description: 'Mayın Tarlası modunda varsayılan kutu sayısı.',
-      type: 'select',
-      options: [
-        { value: 16, label: '4×4 (16 Kutu)' },
-        { value: 25, label: '5×5 (25 Kutu)' },
-        { value: 36, label: '6×6 (36 Kutu)' },
-        { value: 49, label: '7×7 (49 Kutu)' },
-      ],
-      defaultValue: 25,
-    },
-    {
       key: 'survivalPoints',
       label: 'Hayatta Kalma Puanı',
       description: 'Biri patladığında hayatta kalan diğer her oyuncuya eklenen puan.',
+      group: 'scoring',
       type: 'number',
       min: 20,
       max: 500,
@@ -531,6 +1461,7 @@ export const GAME_PARAM_SCHEMAS: Record<string, ConfigParamDef[]> = {
       key: 'boomPenalty',
       label: 'Patlama Puan Cezası',
       description: 'Mayına basan veya süresi dolan oyuncudan düşülen puan (0 = düşmez).',
+      group: 'scoring',
       type: 'number',
       min: 0,
       max: 200,
@@ -538,12 +1469,48 @@ export const GAME_PARAM_SCHEMAS: Record<string, ConfigParamDef[]> = {
       unit: 'puan',
       defaultValue: 0,
     },
+    {
+      key: 'defaultMinRange',
+      label: 'Aralık Modu Alt Sınırı',
+      description: 'Aralık modunda sayı tahmininin başlangıç alt sınırı.',
+      group: 'rules',
+      type: 'number',
+      min: 1,
+      max: 50,
+      step: 1,
+      defaultValue: 1,
+    },
+    {
+      key: 'reverseCardCount',
+      label: '🔄 Yön Değiştir Kart Hakkı',
+      description: 'Her oyuncunun maç boyu sahip olduğu Yön Değiştir kart sayısı.',
+      group: 'rules',
+      type: 'number',
+      min: 0,
+      max: 3,
+      step: 1,
+      unit: 'adet',
+      defaultValue: 1,
+    },
+    {
+      key: 'skipCardCount',
+      label: '⏭️ Pas Geç Kart Hakkı',
+      description: 'Her oyuncunun maç boyu sahip olduğu Pas Geç kart sayısı.',
+      group: 'rules',
+      type: 'number',
+      min: 0,
+      max: 3,
+      step: 1,
+      unit: 'adet',
+      defaultValue: 1,
+    },
   ],
   'memory-match': [
     {
       key: 'turnDurationSec',
       label: 'Hamle Süresi',
       description: 'Sırası gelen oyuncunun kart açması gereken süre.',
+      group: 'timing',
       type: 'number',
       min: 6,
       max: 40,
@@ -555,6 +1522,7 @@ export const GAME_PARAM_SCHEMAS: Record<string, ConfigParamDef[]> = {
       key: 'mismatchDelayMs',
       label: 'Kart Kapanma Gecikmesi',
       description: 'Eşleşmeyen iki kartın geri kapanmadan önce açık kalma süresi.',
+      group: 'timing',
       type: 'number',
       min: 500,
       max: 3000,
@@ -563,21 +1531,10 @@ export const GAME_PARAM_SCHEMAS: Record<string, ConfigParamDef[]> = {
       defaultValue: 1250,
     },
     {
-      key: 'defaultGridSize',
-      label: 'Varsayılan Izgara Boyutu',
-      description: 'Kurulumda ilk seçili gelen kart masası boyutu.',
-      type: 'select',
-      options: [
-        { value: '4x4', label: '4 × 4 (16 Kart)' },
-        { value: '4x5', label: '4 × 5 (20 Kart)' },
-        { value: '6x6', label: '6 × 6 (36 Kart)' },
-      ],
-      defaultValue: '4x4',
-    },
-    {
       key: 'matchPoints',
       label: 'Eşleşme Taban Puanı',
       description: 'Doğru eşleştirilen her çift için verilen taban puan.',
+      group: 'scoring',
       type: 'number',
       min: 20,
       max: 500,
@@ -587,8 +1544,9 @@ export const GAME_PARAM_SCHEMAS: Record<string, ConfigParamDef[]> = {
     },
     {
       key: 'streakBonus',
-      label: 'Seri Bonusu',
+      label: 'Seri (Combo) Bonusu',
       description: 'Üst üste yapılan her ekstra eşleşmede artan kombo puanı.',
+      group: 'scoring',
       type: 'number',
       min: 0,
       max: 200,
@@ -602,6 +1560,7 @@ export const GAME_PARAM_SCHEMAS: Record<string, ConfigParamDef[]> = {
       key: 'actionDurationSec',
       label: 'Aksiyon Süresi',
       description: 'Her turda Kalkan / Takas / Barışçıl hamlesini seçme süresi.',
+      group: 'timing',
       type: 'number',
       min: 8,
       max: 45,
@@ -610,31 +1569,10 @@ export const GAME_PARAM_SCHEMAS: Record<string, ConfigParamDef[]> = {
       defaultValue: 20,
     },
     {
-      key: 'defaultRounds',
-      label: 'Varsayılan Tur Sayısı',
-      description: 'Kurulumda ilk seçili gelen tur adedi.',
-      type: 'number',
-      min: 2,
-      max: 12,
-      step: 1,
-      unit: 'tur',
-      defaultValue: 5,
-    },
-    {
-      key: 'initialShields',
-      label: 'Başlangıç Kalkanı',
-      description: 'Maç başında her oyuncuya verilen kalkan hakkı.',
-      type: 'number',
-      min: 0,
-      max: 5,
-      step: 1,
-      unit: 'adet',
-      defaultValue: 2,
-    },
-    {
       key: 'peaceBonus',
       label: 'Barışçıl Kal Bonusu',
       description: 'Barışçıl seçip takasa uğramayan oyuncuya verilen cesaret bonusu.',
+      group: 'scoring',
       type: 'number',
       min: 0,
       max: 200,
@@ -644,8 +1582,9 @@ export const GAME_PARAM_SCHEMAS: Record<string, ConfigParamDef[]> = {
     },
     {
       key: 'bombPenalty',
-      label: 'Bomba Cezası',
+      label: 'Bomba Hasarı / Cezası',
       description: 'Tur sonunda elinde bomba kalan oyuncunun puan kaybı.',
+      group: 'scoring',
       type: 'number',
       min: 20,
       max: 300,
@@ -654,9 +1593,22 @@ export const GAME_PARAM_SCHEMAS: Record<string, ConfigParamDef[]> = {
       defaultValue: 100,
     },
     {
+      key: 'initialShields',
+      label: 'Başlangıç Kalkanı',
+      description: 'Maç başında her oyuncuya verilen kalkan hakkı.',
+      group: 'rules',
+      type: 'number',
+      min: 0,
+      max: 5,
+      step: 1,
+      unit: 'adet',
+      defaultValue: 2,
+    },
+    {
       key: 'tieExtraShields',
       label: 'Uzatma Ek Kalkanı',
       description: 'Uzatma turuna kalkanı bitmiş giren liderlere tanımlanan kalkan sayısı.',
+      group: 'rules',
       type: 'number',
       min: 0,
       max: 3,
@@ -667,50 +1619,22 @@ export const GAME_PARAM_SCHEMAS: Record<string, ConfigParamDef[]> = {
   ],
   'code-breaker': [
     {
-      key: 'defaultCodeLength',
-      label: 'Varsayılan Hane Uzunluğu',
-      description: 'Kurulumda ilk seçili gelen gizli şifre hane sayısı.',
-      type: 'select',
-      options: [
-        { value: 4, label: '4 Haneli' },
-        { value: 5, label: '5 Haneli' },
-      ],
-      defaultValue: 4,
-    },
-    {
-      key: 'defaultMaxAttempts',
-      label: 'Varsayılan Tahmin Hakkı',
-      description: 'Kurulumda ilk seçili gelen toplam tahmin hakkı.',
-      type: 'select',
-      options: [
-        { value: 8, label: '8 Hak' },
-        { value: 10, label: '10 Hak' },
-      ],
-      defaultValue: 8,
-    },
-    {
-      key: 'defaultRoundDurationSec',
-      label: 'Varsayılan Tur Süresi',
-      description: 'Kurulumda ilk seçili gelen ortak kasa / çözme süresi.',
-      type: 'select',
-      options: [
-        { value: 120, label: '2 Dakika (120 sn)' },
-        { value: 180, label: '3 Dakika (180 sn)' },
-        { value: 240, label: '4 Dakika (240 sn)' },
-      ],
-      defaultValue: 180,
-    },
-    {
-      key: 'defaultAllowRepeats',
-      label: 'Varsayılan Tekrarlı Renk İzni',
-      description: 'Aynı renk/şeklin gizli şifrede birden fazla kez bulunmasına varsayılan izin.',
-      type: 'boolean',
-      defaultValue: false,
+      key: 'duelSettingDurationSec',
+      label: 'Düello Şifre Kurma Süresi',
+      description: '2 kişilik Şifre Kur & Çöz modunda şifre belirleme süresi.',
+      group: 'timing',
+      type: 'number',
+      min: 30,
+      max: 120,
+      step: 5,
+      unit: 'sn',
+      defaultValue: 60,
     },
     {
       key: 'crackBasePoints',
       label: 'Kırma Taban Puanı',
       description: 'Gizli şifreyi başarıyla kıran her oyuncuya verilen taban puan.',
+      group: 'scoring',
       type: 'number',
       min: 100,
       max: 1000,
@@ -722,6 +1646,7 @@ export const GAME_PARAM_SCHEMAS: Record<string, ConfigParamDef[]> = {
       key: 'remainingAttemptBonus',
       label: 'Kalan Hak Bonusu',
       description: 'Şifreyi kırdıktan sonra artan her tahmin hakkı başına ek puan.',
+      group: 'scoring',
       type: 'number',
       min: 0,
       max: 150,
@@ -733,6 +1658,7 @@ export const GAME_PARAM_SCHEMAS: Record<string, ConfigParamDef[]> = {
       key: 'speedBonusMax',
       label: 'Maksimum Hız Bonusu',
       description: 'Kalan sürenin toplam süreye oranına göre verilen tavan hız bonusu.',
+      group: 'scoring',
       type: 'number',
       min: 0,
       max: 500,
@@ -743,7 +1669,8 @@ export const GAME_PARAM_SCHEMAS: Record<string, ConfigParamDef[]> = {
     {
       key: 'firstCrackBonus',
       label: 'İlk Kıran Liderlik Bonusu',
-      description: 'Ortak kasa yarışında şifreyi ilk kıran oyuncuya verilen küçük ekstra bonus.',
+      description: 'Ortak kasa yarışında şifreyi ilk kıran oyuncuya verilen ekstra bonus.',
+      group: 'scoring',
       type: 'number',
       min: 0,
       max: 200,
@@ -754,7 +1681,8 @@ export const GAME_PARAM_SCHEMAS: Record<string, ConfigParamDef[]> = {
     {
       key: 'exactMatchPoints',
       label: 'Yakın Tahmin: Tam İsabet',
-      description: 'Şifreyi kıramayanlarda en iyi denemedeki her tam isabet (doğru yer & renk) puanı.',
+      description: 'Şifreyi kıramayanlarda en iyi denemedeki her tam isabet puanı.',
+      group: 'scoring',
       type: 'number',
       min: 10,
       max: 150,
@@ -766,6 +1694,7 @@ export const GAME_PARAM_SCHEMAS: Record<string, ConfigParamDef[]> = {
       key: 'colorMatchPoints',
       label: 'Yakın Tahmin: Renk İsabeti',
       description: 'Şifreyi kıramayanlarda en iyi denemedeki her doğru renk (yanlış yer) puanı.',
+      group: 'scoring',
       type: 'number',
       min: 5,
       max: 75,
@@ -776,61 +1705,31 @@ export const GAME_PARAM_SCHEMAS: Record<string, ConfigParamDef[]> = {
   ],
   'operation-zero': [
     {
-      key: 'defaultTimeSec',
-      label: 'Varsayılan Görev Süresi',
-      description: 'Kurulum ekranında ilk seçili gelen cihaz çözme süresi.',
-      type: 'select',
-      options: [
-        { value: 180, label: '3 Dakika (180 sn)' },
-        { value: 240, label: '4 Dakika (240 sn)' },
-        { value: 300, label: '5 Dakika (300 sn)' },
-      ],
-      defaultValue: 240,
-    },
-    {
-      key: 'defaultModuleCount',
-      label: 'Varsayılan Modül Sayısı',
-      description: 'Cihaz üzerinde kaç adet kilit modülü oluşturulacağı.',
-      type: 'select',
-      options: [
-        { value: 3, label: '3 Modül' },
-        { value: 4, label: '4 Modül' },
-        { value: 5, label: '5 Modül' },
-      ],
-      defaultValue: 4,
-    },
-    {
-      key: 'defaultMaxStrikes',
-      label: 'Varsayılan Hata Hakkı',
-      description: 'Cihaz patlamadan önce izin verilen yanlış hamle sayısı.',
-      type: 'select',
-      options: [
-        { value: 2, label: '2 Hata Hakkı' },
-        { value: 3, label: '3 Hata Hakkı' },
-      ],
-      defaultValue: 3,
-    },
-    {
-      key: 'defaultDifficulty',
-      label: 'Varsayılan Zorluk',
-      description: 'Kablo sayısı ve modül karışımını belirleyen varsayılan seviye.',
-      type: 'select',
-      options: [
-        { value: 'easy', label: 'Kolay' },
-        { value: 'medium', label: 'Orta' },
-        { value: 'hard', label: 'Zor' },
-      ],
-      defaultValue: 'medium',
-    },
-    {
       key: 'allowRolePick',
       label: 'Teknisyen Elle Seçilebilsin',
       description: 'Kapalıysa teknisyen her maçta otomatik rastgele atanır.',
+      group: 'rules',
       type: 'boolean',
       defaultValue: true,
     },
   ],
 };
+
+// =========================================================================
+// VARSAYILANLAR & SANİTİZASYON YARDIMCILARI
+// =========================================================================
+
+function clampInt(val: unknown, fallback: number, min: number, max: number): number {
+  const n = Math.round(Number(val));
+  if (!Number.isFinite(n)) return fallback;
+  return Math.min(max, Math.max(min, n));
+}
+
+function asRecord(value: unknown): Record<string, unknown> {
+  return value && typeof value === 'object' && !Array.isArray(value)
+    ? (value as Record<string, unknown>)
+    : {};
+}
 
 export function getDefaultParamsForGame(gameId: string): GameParamValues {
   const defs = GAME_PARAM_SCHEMAS[gameId] || [];
@@ -885,7 +1784,225 @@ export function sanitizeParamsForGame(
   return result;
 }
 
-export const DEFAULT_GAMES_META: Record<string, Omit<GameConfigOverride, 'params'>> = {
+export function getDefaultModesForGame(gameId: string): Record<string, GameModeOverride> {
+  const defs = GAME_MODE_SCHEMAS[gameId] || [];
+  const result: Record<string, GameModeOverride> = {};
+  defs.forEach((def) => {
+    const entry: GameModeOverride = {
+      status: def.defaultStatus,
+      minPlayers: def.defaultMinPlayers,
+      maxPlayers: def.defaultMaxPlayers,
+    };
+    if (def.defaultIsDefault) {
+      entry.isDefault = true;
+    }
+    result[def.id] = entry;
+  });
+  return result;
+}
+
+export function sanitizeModesForGame(
+  gameId: string,
+  rawModes?: Record<string, unknown>,
+  legacyRawParams?: Record<string, unknown>
+): Record<string, GameModeOverride> {
+  const defs = GAME_MODE_SCHEMAS[gameId] || [];
+  const src = asRecord(rawModes);
+  const result: Record<string, GameModeOverride> = {};
+
+  // Eski flag-quiz.params.defaultDifficulty değerini v1'den v2'ye sorunsuz taşı
+  const legacyDefaultModeId =
+    gameId === 'flag-quiz' &&
+    typeof legacyRawParams?.defaultDifficulty === 'string' &&
+    ['easy', 'medium', 'hard'].includes(legacyRawParams.defaultDifficulty)
+      ? legacyRawParams.defaultDifficulty
+      : null;
+
+  const hasExplicitDefault = defs.some((def) => {
+    const rawM = asRecord(src[def.id]);
+    return (def.kind || 'mode') !== 'module' && rawM.isDefault === true;
+  });
+
+  defs.forEach((def) => {
+    const rawM = asRecord(src[def.id]);
+    const status: GameStatus =
+      rawM.status === 'active' || rawM.status === 'hidden' || rawM.status === 'maintenance'
+        ? rawM.status
+        : def.defaultStatus;
+    const minPlayers = clampInt(rawM.minPlayers, def.defaultMinPlayers, 2, 20);
+    const maxPlayers = clampInt(rawM.maxPlayers, def.defaultMaxPlayers, minPlayers, 20);
+    const entry: GameModeOverride = {
+      status,
+      minPlayers,
+      maxPlayers,
+    };
+    if (typeof rawM.maintenanceMessage === 'string' && rawM.maintenanceMessage.trim()) {
+      entry.maintenanceMessage = rawM.maintenanceMessage.trim().slice(0, 200);
+    }
+    if ((def.kind || 'mode') !== 'module') {
+      if (hasExplicitDefault) {
+        if (rawM.isDefault === true) entry.isDefault = true;
+      } else if (legacyDefaultModeId) {
+        if (def.id === legacyDefaultModeId) entry.isDefault = true;
+      } else if (def.defaultIsDefault) {
+        entry.isDefault = true;
+      }
+    }
+    result[def.id] = entry;
+  });
+
+  // Seçilebilir modlarda (kind !== 'module') birden fazla isDefault varsa ilkini tut
+  let defaultSeen = false;
+  defs.forEach((def) => {
+    if ((def.kind || 'mode') === 'module') return;
+    if (result[def.id]?.isDefault) {
+      if (defaultSeen) {
+        delete result[def.id].isDefault;
+      } else {
+        defaultSeen = true;
+      }
+    }
+  });
+
+  return result;
+}
+
+function coerceOptionValue(
+  def: SetupOptionSchemaDef,
+  raw: unknown
+): SetupOptionValue | null {
+  if (raw === undefined || raw === null) return null;
+
+  if (def.valueType === 'boolean') {
+    if (typeof raw === 'boolean') return raw;
+    if (raw === 'true') return true;
+    if (raw === 'false') return false;
+    return null;
+  }
+
+  if (def.valueType === 'number') {
+    const num = Number(raw);
+    if (!Number.isFinite(num)) return null;
+    const rounded = Math.round(num);
+    if (typeof def.min === 'number' && rounded < def.min) return null;
+    if (typeof def.max === 'number' && rounded > def.max) return null;
+    if (def.catalog && !def.allowCustomNumericChips) {
+      const matched = def.catalog.find((c) => Number(c.value) === rounded);
+      return matched ? Number(matched.value) : null;
+    }
+    return rounded;
+  }
+
+  // string
+  const str = String(raw).trim();
+  if (!str) return null;
+  if (def.catalog && def.catalog.length > 0) {
+    const matched = def.catalog.find((c) => String(c.value) === str);
+    return matched ? String(matched.value) : null;
+  }
+  return str.slice(0, 60);
+}
+
+function isSameOptionValue(a: SetupOptionValue, b: SetupOptionValue): boolean {
+  return typeof a === typeof b && a === b;
+}
+
+export function getDefaultSetupOptionsForGame(
+  gameId: string
+): Record<string, SetupOptionOverride> {
+  const defs = GAME_SETUP_OPTION_SCHEMAS[gameId] || [];
+  const result: Record<string, SetupOptionOverride> = {};
+  defs.forEach((def) => {
+    result[def.key] = {
+      options: [...def.defaultOptions],
+      defaultValue: def.defaultValue,
+      allowHostOverride: def.defaultAllowHostOverride,
+    };
+  });
+  return result;
+}
+
+export function sanitizeSetupOptionsForGame(
+  gameId: string,
+  rawSetupOptions?: Record<string, unknown>,
+  legacyRawParams?: Record<string, unknown>
+): Record<string, SetupOptionOverride> {
+  const defs = GAME_SETUP_OPTION_SCHEMAS[gameId] || [];
+  const src = asRecord(rawSetupOptions);
+  const result: Record<string, SetupOptionOverride> = {};
+
+  defs.forEach((def) => {
+    const rawOpt = asRecord(src[def.key]);
+    const hasRawOpt = Object.keys(rawOpt).length > 0;
+
+    let options: SetupOptionValue[] = [];
+    if (Array.isArray(rawOpt.options)) {
+      const seen = new Set<string>();
+      rawOpt.options.forEach((item) => {
+        const coerced = coerceOptionValue(def, item);
+        if (coerced !== null) {
+          const sig = `${typeof coerced}:${String(coerced)}`;
+          if (!seen.has(sig)) {
+            seen.add(sig);
+            options.push(coerced);
+          }
+        }
+      });
+    }
+
+    if (options.length === 0) {
+      options = [...def.defaultOptions];
+    }
+
+    // Sayısal havuzları düzenli gösterim için küçükten büyüğe sırala
+    if (def.valueType === 'number') {
+      options = [...(options as number[])].sort((a, b) => a - b);
+    }
+
+    // Varsayılan değeri oku (yoksa eski v1 params'tan devral)
+    let rawDefault: unknown = rawOpt.defaultValue;
+    if (!hasRawOpt && rawDefault === undefined && def.legacyParamKey && legacyRawParams) {
+      rawDefault = legacyRawParams[def.legacyParamKey];
+    }
+
+    let defaultValue = coerceOptionValue(def, rawDefault);
+
+    // Eski v1 paramı geçerli bir sayı ama varsayılan havuzda yoksa havuza ekle
+    if (
+      !hasRawOpt &&
+      defaultValue !== null &&
+      def.valueType === 'number' &&
+      def.allowCustomNumericChips &&
+      !options.some((o) => isSameOptionValue(o, defaultValue!))
+    ) {
+      options = [...(options as number[]), defaultValue as number].sort((a, b) => a - b);
+    }
+
+    // Varsayılan değer mutlaka aktif seçenek havuzu içinde yer almalı
+    if (defaultValue === null || !options.some((o) => isSameOptionValue(o, defaultValue!))) {
+      const fallbackMatch = options.find((o) => isSameOptionValue(o, def.defaultValue));
+      defaultValue = fallbackMatch !== undefined ? fallbackMatch : options[0];
+    }
+
+    const allowHostOverride =
+      typeof rawOpt.allowHostOverride === 'boolean'
+        ? rawOpt.allowHostOverride
+        : def.defaultAllowHostOverride;
+
+    result[def.key] = {
+      options,
+      defaultValue,
+      allowHostOverride,
+    };
+  });
+
+  return result;
+}
+
+export const DEFAULT_GAMES_META: Record<
+  string,
+  Omit<GameConfigOverride, 'params' | 'modes' | 'setupOptions'>
+> = {
   'everything-quiz': {
     status: 'active',
     maintenanceMessage: 'Bu oyun kısa süreli bakımda, birazdan tekrar açılacak.',
@@ -1127,12 +2244,16 @@ export function buildDefaultGameConfig(gameId: string): GameConfigOverride {
       marathonEligible: true,
       supportsDropIn: false,
       howToPlay: [],
+      modes: getDefaultModesForGame(gameId),
+      setupOptions: getDefaultSetupOptionsForGame(gameId),
       params: getDefaultParamsForGame(gameId),
     };
   }
   return {
     ...base,
     howToPlay: [...base.howToPlay],
+    modes: getDefaultModesForGame(gameId),
+    setupOptions: getDefaultSetupOptionsForGame(gameId),
     params: getDefaultParamsForGame(gameId),
   };
 }
@@ -1161,18 +2282,6 @@ export function buildDefaultGlobalConfig(): GlobalAppConfig {
     categories,
     games,
   };
-}
-
-function clampInt(val: unknown, fallback: number, min: number, max: number): number {
-  const n = Math.round(Number(val));
-  if (!Number.isFinite(n)) return fallback;
-  return Math.min(max, Math.max(min, n));
-}
-
-function asRecord(value: unknown): Record<string, unknown> {
-  return value && typeof value === 'object' && !Array.isArray(value)
-    ? (value as Record<string, unknown>)
-    : {};
 }
 
 export function mergeGlobalConfig(raw: unknown): GlobalAppConfig {
@@ -1283,12 +2392,13 @@ export function mergeGlobalConfig(raw: unknown): GlobalAppConfig {
     };
   });
 
-  // Games
+  // Games (100% v1 -> v2 geriye uyumlu)
   const rawGames = asRecord(src.games);
   const games: Record<string, GameConfigOverride> = {};
   Object.keys(defaults.games).forEach((gameId) => {
     const defGame = defaults.games[gameId];
     const rawGame = asRecord(rawGames[gameId]);
+    const rawParams = asRecord(rawGame.params);
     const status: GameStatus =
       rawGame.status === 'active' ||
       rawGame.status === 'hidden' ||
@@ -1349,7 +2459,9 @@ export function mergeGlobalConfig(raw: unknown): GlobalAppConfig {
           ? rawGame.supportsDropIn
           : defGame.supportsDropIn,
       howToPlay,
-      params: sanitizeParamsForGame(gameId, asRecord(rawGame.params)),
+      modes: sanitizeModesForGame(gameId, asRecord(rawGame.modes), rawParams),
+      setupOptions: sanitizeSetupOptionsForGame(gameId, asRecord(rawGame.setupOptions), rawParams),
+      params: sanitizeParamsForGame(gameId, rawParams),
     };
   });
 
@@ -1372,8 +2484,65 @@ export function mergeGlobalConfig(raw: unknown): GlobalAppConfig {
   return merged;
 }
 
+// =========================================================================
+// SNAPSHOT & CANLI ÇALIŞMA ZAMANI ÇÖZÜMLEYİCİSİ (Config Engine v2)
+// =========================================================================
+
+function cloneModesMap(
+  modes: Record<string, GameModeOverride>
+): Record<string, GameModeOverride> {
+  const out: Record<string, GameModeOverride> = {};
+  Object.entries(modes).forEach(([k, v]) => {
+    const clean: GameModeOverride = {
+      status: v.status,
+      ...(typeof v.minPlayers === 'number' ? { minPlayers: v.minPlayers } : {}),
+      ...(typeof v.maxPlayers === 'number' ? { maxPlayers: v.maxPlayers } : {}),
+      ...(v.isDefault ? { isDefault: true } : {}),
+      ...(v.maintenanceMessage ? { maintenanceMessage: v.maintenanceMessage } : {}),
+    };
+    out[k] = clean;
+  });
+  return out;
+}
+
+function cloneSetupOptionsMap(
+  setupOptions: Record<string, SetupOptionOverride>
+): Record<string, SetupOptionOverride> {
+  const out: Record<string, SetupOptionOverride> = {};
+  Object.entries(setupOptions).forEach(([k, v]) => {
+    out[k] = {
+      options: [...v.options],
+      defaultValue: v.defaultValue,
+      allowHostOverride: v.allowHostOverride,
+    };
+  });
+  return out;
+}
+
+export function buildGameConfigSnapshot(
+  gameId: string,
+  gameConfig: GameConfigOverride,
+  selectedModeId?: string
+): GameConfigSnapshot {
+  const safeParams = sanitizeParamsForGame(gameId, gameConfig.params);
+  const safeModes = sanitizeModesForGame(gameId, gameConfig.modes);
+  const safeSetup = sanitizeSetupOptionsForGame(gameId, gameConfig.setupOptions);
+  const snapshot: GameConfigSnapshot = {
+    gameId,
+    capturedAt: Date.now(),
+    schemaVersion: CONFIG_SCHEMA_VERSION,
+    params: { ...safeParams },
+    modes: cloneModesMap(safeModes),
+    setupOptions: cloneSetupOptionsMap(safeSetup),
+  };
+  if (selectedModeId) {
+    snapshot.selectedModeId = selectedModeId;
+  }
+  return snapshot;
+}
+
 /**
- * Aktif maç koruması: Önce gameState.configSnapshot?.params okunur,
+ * Aktif maç koruması: Önce gameState.configSnapshot?.params okunur (maç başlamışsa),
  * yoksa canlı global ayar (liveParams), o da yoksa şema varsayılanı döner.
  */
 export function resolveGameParams(
@@ -1381,11 +2550,198 @@ export function resolveGameParams(
   gameState?: Record<string, unknown> | null,
   liveParams?: GameParamValues | null
 ): GameParamValues {
-  const snapshot = asRecord(asRecord(gameState).configSnapshot);
+  const gs = asRecord(gameState);
+  const phase = typeof gs.phase === 'string' ? gs.phase : '';
+  const isStartedMatch = Boolean(phase && phase !== 'setup');
+  const snapshot = asRecord(gs.configSnapshot);
   const snapshotParams = asRecord(snapshot.params);
   const hasSnapshot = Object.keys(snapshotParams).length > 0;
-  const source = hasSnapshot ? snapshotParams : liveParams || {};
+  const source = isStartedMatch && hasSnapshot ? snapshotParams : liveParams || snapshotParams;
   return sanitizeParamsForGame(gameId, source);
+}
+
+export function resolveSetupOptionValue<T extends SetupOptionValue>(
+  option: Pick<ResolvedSetupOption<T>, 'options' | 'defaultValue' | 'allowHostOverride'>,
+  candidate: unknown
+): T {
+  if (!option.allowHostOverride) {
+    return option.defaultValue;
+  }
+  if (candidate === undefined || candidate === null || candidate === '') {
+    return option.defaultValue;
+  }
+  const matched = option.options.find((opt) => {
+    if (typeof opt === 'number') {
+      const n = Number(candidate);
+      return Number.isFinite(n) && Math.round(n) === opt;
+    }
+    if (typeof opt === 'boolean') {
+      if (typeof candidate === 'boolean') return candidate === opt;
+      if (candidate === 'true') return opt === true;
+      if (candidate === 'false') return opt === false;
+      return false;
+    }
+    return String(candidate) === String(opt);
+  });
+  return matched !== undefined ? matched : option.defaultValue;
+}
+
+export function resolveGameRuntimeConfig(
+  gameId: string,
+  gameState?: Record<string, unknown> | null,
+  liveGameConfig?: GameConfigOverride | null,
+  options?: { showDraftModes?: boolean }
+): GameRuntimeConfig {
+  const showDraftModes = Boolean(options?.showDraftModes);
+  const fallbackConfig = buildDefaultGameConfig(gameId);
+  const live = liveGameConfig || fallbackConfig;
+  const gs = asRecord(gameState);
+  const phase = typeof gs.phase === 'string' ? gs.phase : '';
+  const isStartedMatch = Boolean(phase && phase !== 'setup');
+  const snapshot = asRecord(gs.configSnapshot);
+
+  const snapshotParams = asRecord(snapshot.params);
+  const snapshotModes = asRecord(snapshot.modes);
+  const snapshotSetup = asRecord(snapshot.setupOptions);
+
+  const useSnapshot =
+    isStartedMatch &&
+    (Object.keys(snapshotParams).length > 0 ||
+      Object.keys(snapshotModes).length > 0 ||
+      Object.keys(snapshotSetup).length > 0);
+
+  const effectiveParams = sanitizeParamsForGame(
+    gameId,
+    useSnapshot && Object.keys(snapshotParams).length > 0 ? snapshotParams : live.params
+  );
+
+  const effectiveModesRaw =
+    useSnapshot && Object.keys(snapshotModes).length > 0
+      ? sanitizeModesForGame(gameId, snapshotModes, snapshotParams)
+      : sanitizeModesForGame(gameId, live.modes, live.params);
+
+  const effectiveSetupRaw =
+    useSnapshot && Object.keys(snapshotSetup).length > 0
+      ? sanitizeSetupOptionsForGame(gameId, snapshotSetup, snapshotParams)
+      : sanitizeSetupOptionsForGame(gameId, live.setupOptions, live.params);
+
+  // Alt modları ve modülleri çözümle
+  const modeDefs = GAME_MODE_SCHEMAS[gameId] || [];
+  const resolvedEntries: ResolvedGameMode[] = modeDefs.map((def) => {
+    const ov = effectiveModesRaw[def.id] || {
+      status: def.defaultStatus,
+      minPlayers: def.defaultMinPlayers,
+      maxPlayers: def.defaultMaxPlayers,
+    };
+    return {
+      id: def.id,
+      label: def.label,
+      description: def.description,
+      icon: def.icon,
+      badge: def.badge,
+      kind: def.kind || 'mode',
+      status: ov.status,
+      maintenanceMessage: ov.maintenanceMessage || DEFAULT_MODE_MAINTENANCE_MSG,
+      isDefault: Boolean(ov.isDefault),
+      minPlayers: ov.minPlayers ?? def.defaultMinPlayers,
+      maxPlayers: ov.maxPlayers ?? def.defaultMaxPlayers,
+      isDraftPreview: ov.status === 'hidden' && showDraftModes,
+    };
+  });
+
+  const allModes = resolvedEntries.filter((m) => m.kind !== 'module');
+  const allModules = resolvedEntries.filter((m) => m.kind === 'module');
+
+  const filterVisible = (list: ResolvedGameMode[]) =>
+    list.filter((m) => m.status !== 'hidden' || showDraftModes);
+  const filterPlayable = (list: ResolvedGameMode[]) =>
+    list.filter((m) => m.status === 'active' || (showDraftModes && m.status === 'hidden'));
+
+  const visibleModes = filterVisible(allModes);
+  const activeModes = allModes.filter((m) => m.status === 'active');
+  const playableModes = filterPlayable(allModes);
+
+  const visibleModules = filterVisible(allModules);
+  const activeModules = allModules.filter((m) => m.status === 'active');
+
+  const explicitDefault = playableModes.find((m) => m.isDefault);
+  const defaultModeId = explicitDefault
+    ? explicitDefault.id
+    : playableModes[0]?.id ?? null;
+
+  const hasPlayableMode =
+    playableModes.length > 0 && (allModules.length === 0 || activeModules.length > 0);
+
+  let maintenanceBannerMessage = '';
+  if (playableModes.length === 0) {
+    const maint = allModes.find((m) => m.status === 'maintenance');
+    maintenanceBannerMessage =
+      maint?.maintenanceMessage ||
+      'Bu oyunun tüm modları şu an bakımda veya kapalı. Kısa süre sonra tekrar dene.';
+  } else if (allModules.length > 0 && activeModules.length === 0) {
+    const maintMod = allModules.find((m) => m.status === 'maintenance');
+    maintenanceBannerMessage =
+      maintMod?.maintenanceMessage ||
+      'Cihaz modüllerinin tamamı şu an bakımda. En az 1 modül aktif olduğunda görev başlatılabilir.';
+  }
+
+  // Kurulum seçenek havuzlarını çözümle
+  const setupDefs = GAME_SETUP_OPTION_SCHEMAS[gameId] || [];
+  const setupOptions: Record<string, ResolvedSetupOption> = {};
+  setupDefs.forEach((def) => {
+    const ov = effectiveSetupRaw[def.key] || {
+      options: [...def.defaultOptions],
+      defaultValue: def.defaultValue,
+      allowHostOverride: def.defaultAllowHostOverride,
+    };
+    const resolvedOpt: ResolvedSetupOption = {
+      key: def.key,
+      label: def.label,
+      description: def.description,
+      valueType: def.valueType,
+      unit: def.unit,
+      min: def.min,
+      max: def.max,
+      options: [...ov.options],
+      defaultValue: ov.defaultValue,
+      allowHostOverride: ov.allowHostOverride,
+      resolve: (candidate: unknown) => resolveSetupOptionValue(ov, candidate),
+      getLabel: (val: SetupOptionValue) => {
+        const catMatch = def.catalog?.find((c) => isSameOptionValue(c.value, val));
+        if (catMatch) return catMatch.label;
+        if (typeof val === 'boolean') return val ? 'Açık' : 'Kapalı';
+        return def.unit ? `${val} ${def.unit}` : String(val);
+      },
+    };
+    setupOptions[def.key] = resolvedOpt;
+  });
+
+  const playableModeIds = new Set(playableModes.map((m) => m.id));
+
+  return {
+    gameId,
+    isFromSnapshot: useSnapshot,
+    params: effectiveParams,
+    allModes,
+    visibleModes,
+    activeModes,
+    defaultModeId,
+    hasPlayableMode,
+    maintenanceBannerMessage,
+    allModules,
+    visibleModules,
+    activeModules,
+    setupOptions,
+    getOption: <T extends SetupOptionValue = SetupOptionValue>(key: string) =>
+      setupOptions[key] as unknown as ResolvedSetupOption<T> | undefined,
+    resolveMode: (candidate: unknown) => {
+      if (typeof candidate === 'string' && playableModeIds.has(candidate)) {
+        return candidate;
+      }
+      return defaultModeId;
+    },
+    isModeSelectable: (modeId: string) => playableModeIds.has(modeId),
+  };
 }
 
 export function getNumParam(

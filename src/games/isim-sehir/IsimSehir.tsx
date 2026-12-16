@@ -3,8 +3,13 @@ import { AnimatedScoreBadge, GamePodium, SmartAILoading } from '../../core/compo
 import { getApiAuthHeaders } from '../../core/firebase';
 import { resolveEffectiveSummaryPersona } from '../../core/referee';
 import { getMuted, setMuted, sound } from '../../core/sound';
-import { getNumParam } from '../../core/configSchema';
-import { useAppConfig, useGameParams } from '../../core/useAppConfig';
+import { getBoolParam, getNumParam } from '../../core/configSchema';
+import { useAppConfig, useGameRuntimeConfig } from '../../core/useAppConfig';
+import {
+  LockedOptionBadge,
+  ModeMaintenanceBanner,
+  SetupModeSelector,
+} from '../../core/components/GameSetupHelpers';
 import type { GameComponentProps, Player } from '../../core/types';
 
 type CategoryKey = 'isim' | 'sehir' | 'hayvan' | 'bitki' | 'esya' | 'unlu';
@@ -38,8 +43,12 @@ interface CellAppeal {
   status: 'open' | 'approved' | 'rejected';
 }
 
+type IsimSehirMode = 'classic' | 'blitz';
+
 interface IsimSehirState {
   phase: 'setup' | 'spinning' | 'writing' | 'evaluating' | 'round_result' | 'finished';
+  mode?: IsimSehirMode;
+  activeCategoryKeys?: CategoryKey[];
   setupRoundMode?: 'preset' | 'custom';
   setupCustomRounds?: string;
   totalRounds: number;
@@ -143,7 +152,9 @@ function recalculateRoundWithAppeals(
   appealsMap: Record<string, CellAppeal>,
   fallbackParticipants: Player[],
   uniquePoints = 10,
-  duplicatePoints = 5
+  duplicatePoints = 5,
+  emptyPenalty = 0,
+  activeCats: CategoryDef[] = CATEGORIES
 ): {
   roundResults: Record<string, Record<CategoryKey, CellResult>>;
   roundTotals: Record<string, number>;
@@ -161,14 +172,14 @@ function recalculateRoundWithAppeals(
   participantIds.forEach((pid) => {
     const existingRow = latest.roundResults?.[pid] || ({} as Record<CategoryKey, CellResult>);
     nextRoundResults[pid] = {} as Record<CategoryKey, CellResult>;
-    CATEGORIES.forEach((c) => {
+    activeCats.forEach((c) => {
       const cell = existingRow[c.key];
       nextRoundResults[pid][c.key] = cell
         ? { ...cell }
         : {
             answer: '',
             valid: false,
-            points: 0,
+            points: emptyPenalty > 0 ? -emptyPenalty : 0,
             reason: 'Boş bırakıldı',
             isDuplicate: false,
             normalizedKey: '',
@@ -200,7 +211,7 @@ function recalculateRoundWithAppeals(
   };
 
   participantIds.forEach((pid) => {
-    CATEGORIES.forEach((c) => {
+    activeCats.forEach((c) => {
       const cell = nextRoundResults[pid]?.[c.key];
       if (cell?.valid) {
         const key = cell.normalizedKey || normalizeTr(cell.answer);
@@ -216,10 +227,10 @@ function recalculateRoundWithAppeals(
 
   participantIds.forEach((pid) => {
     let total = 0;
-    CATEGORIES.forEach((c) => {
+    activeCats.forEach((c) => {
       const cell = nextRoundResults[pid][c.key];
       if (!cell.valid) {
-        cell.points = 0;
+        cell.points = emptyPenalty > 0 ? -emptyPenalty : 0;
         cell.isDuplicate = false;
         if (cell.overriddenByVote === 'approved') {
           cell.reason = 'Oylamayla reddedildi';
@@ -243,7 +254,7 @@ function recalculateRoundWithAppeals(
     });
 
     nextRoundTotals[pid] = total;
-    nextScores[pid] = (latest.baseScores?.[pid] || 0) + total;
+    nextScores[pid] = Math.max(0, (latest.baseScores?.[pid] || 0) + total);
   });
 
   return {
@@ -257,21 +268,44 @@ export function IsimSehir({
   room,
   uid,
   isHost,
+  showDraftModes,
   updateGameState,
   patchGameState,
   updateRoomStatus,
   promoteWaitingSpectators,
 }: GameComponentProps) {
   const { config: appConfig, buildGameSnapshot } = useAppConfig();
-  const gameParams = useGameParams('isim-sehir', room.gameState);
-  const defaultWritingDuration = getNumParam(gameParams, 'writingDurationSec', 60);
-  const hurryCountdownSec = getNumParam(gameParams, 'hurryCountdownSec', 10);
-  const defaultRounds = getNumParam(gameParams, 'defaultRounds', 5);
+  const runtime = useGameRuntimeConfig('isim-sehir', room.gameState, { showDraftModes });
+  const gameParams = runtime.params;
+  const roundsOpt = runtime.getOption<number>('totalRounds');
+  const durationOpt = runtime.getOption<number>('roundDuration');
+
+  const defaultWritingDuration = durationOpt?.defaultValue ?? 60;
+  const baseHurryCountdownSec = getNumParam(gameParams, 'hurryCountdownSec', 10);
+  const blitzDurationSec = getNumParam(gameParams, 'blitzDurationSec', 30);
+  const defaultRounds = roundsOpt?.defaultValue ?? 5;
   const uniqueWordPoints = getNumParam(gameParams, 'uniqueWordPoints', 10);
   const duplicateWordPoints = getNumParam(gameParams, 'duplicateWordPoints', 5);
+  const emptyWordPenalty = getNumParam(gameParams, 'emptyWordPenalty', 0);
   const appealVoteDurationSec = getNumParam(gameParams, 'appealVoteDurationSec', 0);
 
-  const [localCustomRounds, setLocalCustomRounds] = useState<string>('8');
+  const enabledParamCats = CATEGORIES.filter((cat) => {
+    const paramKey =
+      cat.key === 'isim'
+        ? 'catIsim'
+        : cat.key === 'sehir'
+        ? 'catSehir'
+        : cat.key === 'hayvan'
+        ? 'catHayvan'
+        : cat.key === 'bitki'
+        ? 'catBitki'
+        : cat.key === 'esya'
+        ? 'catEsya'
+        : 'catUnlu';
+    return getBoolParam(gameParams, paramKey, true);
+  });
+  const configCategories = enabledParamCats.length > 0 ? enabledParamCats : CATEGORIES;
+
   const [draft, setDraft] = useState<Record<CategoryKey, string>>({ ...EMPTY_ANSWERS });
   const [slotIndex, setSlotIndex] = useState<number>(0);
   const [spinStepKey, setSpinStepKey] = useState<number>(0);
@@ -289,10 +323,25 @@ export function IsimSehir({
         ...(rawState || {}),
       };
 
-  const roundMode: 'preset' | 'custom' = state.setupRoundMode || 'preset';
-  const selectedRounds: number = state.totalRounds || defaultRounds;
-  const selectedDuration: number = state.roundDuration || defaultWritingDuration;
-  const displayCustomRounds = isHost ? localCustomRounds : state.setupCustomRounds || '8';
+  const activeModeId = runtime.resolveMode(state.mode) as IsimSehirMode | null;
+  const effectiveMode: IsimSehirMode = activeModeId === 'blitz' ? 'blitz' : 'classic';
+  const hurryCountdownSec =
+    effectiveMode === 'blitz' ? Math.min(baseHurryCountdownSec, 5) : baseHurryCountdownSec;
+
+  const activeCategories: CategoryDef[] =
+    state.phase !== 'setup' && Array.isArray(state.activeCategoryKeys) && state.activeCategoryKeys.length > 0
+      ? CATEGORIES.filter((c) => state.activeCategoryKeys!.includes(c.key))
+      : configCategories;
+
+  const selectedRounds: number = roundsOpt
+    ? roundsOpt.resolve(state.totalRounds)
+    : state.totalRounds || defaultRounds;
+  const selectedDuration: number =
+    effectiveMode === 'blitz'
+      ? blitzDurationSec
+      : durationOpt
+      ? durationOpt.resolve(state.roundDuration)
+      : state.roundDuration || defaultWritingDuration;
 
   const players = Object.values(room.players || {});
   const isTieBreaker = (state.tiedPlayerIds?.length || 0) > 0;
@@ -308,7 +357,7 @@ export function IsimSehir({
     activePlayers.length > 0 &&
     activePlayers.every((p) => state.submissions?.[p.uid] !== undefined);
 
-  const filledCount = CATEGORIES.filter((c) => draft[c.key].trim().length > 0).length;
+  const filledCount = activeCategories.filter((c) => draft[c.key].trim().length > 0).length;
 
   const stateRef = useRef<IsimSehirState>(state);
   stateRef.current = state;
@@ -341,26 +390,14 @@ export function IsimSehir({
   }
 
   useEffect(() => {
-    if (state.phase === 'setup') {
-      setLocalCustomRounds(state.setupCustomRounds || '8');
-    }
     if (state.phase === 'spinning' || state.phase === 'setup') {
       setDraft({ ...EMPTY_ANSWERS });
       autoSubmitKeyRef.current = '';
       evalTriggeredKeyRef.current = '';
-      setTimeLeft(state.roundDuration || 60);
+      setTimeLeft(state.roundDuration || defaultWritingDuration);
     }
     nextBusyRef.current = false;
-  }, [state.currentRound, state.phase, isHost]);
-
-  useEffect(() => {
-    if (!isHost || state.phase !== 'setup') return;
-    if (localCustomRounds === (state.setupCustomRounds || '8')) return;
-    const timer = setTimeout(() => {
-      void patchGameState('setupCustomRounds', localCustomRounds);
-    }, 250);
-    return () => clearTimeout(timer);
-  }, [isHost, state.phase, localCustomRounds, state.setupCustomRounds]);
+  }, [state.currentRound, state.phase, isHost, defaultWritingDuration]);
 
   // --- 3D SLOT MAKİNESİ HARF ÇARKI ANİMASYONU & SESİ ---
   useEffect(() => {
@@ -562,7 +599,9 @@ export function IsimSehir({
         nextAppeals,
         activePlayersRef.current,
         uniqueWordPoints,
-        duplicateWordPoints
+        duplicateWordPoints,
+        emptyWordPenalty,
+        activeCategories
       );
       if (anyApproved) {
         sound.correct(2);
@@ -626,7 +665,9 @@ export function IsimSehir({
         nextAppeals,
         activePlayersRef.current,
         uniqueWordPoints,
-        duplicateWordPoints
+        duplicateWordPoints,
+        emptyWordPenalty,
+        activeCategories
       );
       void updateGameState({
         ...latest,
@@ -648,23 +689,18 @@ export function IsimSehir({
     return out;
   }
 
-  const parsedCustomRounds = parseInt(displayCustomRounds, 10);
-  const activeTotalRounds = roundMode === 'custom' ? parsedCustomRounds : selectedRounds;
-  let customRoundError = '';
-  if (roundMode === 'custom') {
-    if (Number.isNaN(parsedCustomRounds)) {
-      customRoundError = 'Geçerli bir tur sayısı yaz.';
-    } else if (parsedCustomRounds < 1 || parsedCustomRounds > 28) {
-      customRoundError = 'Tur sayısı 1 ile 28 arasında olmalı.';
-    }
-  }
-
   async function handleStartGame(overrideRounds?: number, overrideDuration?: number) {
-    if (!isHost) return;
-    if (overrideRounds === undefined && customRoundError) return;
+    if (!isHost || !runtime.hasPlayableMode || !activeModeId) return;
 
-    const rounds = overrideRounds ?? activeTotalRounds;
-    const duration = overrideDuration ?? selectedDuration;
+    const rounds = roundsOpt
+      ? roundsOpt.resolve(overrideRounds ?? selectedRounds)
+      : overrideRounds ?? selectedRounds;
+    const duration =
+      effectiveMode === 'blitz'
+        ? blitzDurationSec
+        : durationOpt
+        ? durationOpt.resolve(overrideDuration ?? selectedDuration)
+        : overrideDuration ?? selectedDuration;
     const { letter, nextUsed } = pickNextLetter([]);
 
     const initialScores: Record<string, number> = {};
@@ -677,8 +713,8 @@ export function IsimSehir({
 
     await updateGameState({
       phase: 'spinning',
-      setupRoundMode: roundMode,
-      setupCustomRounds: localCustomRounds,
+      mode: effectiveMode,
+      activeCategoryKeys: configCategories.map((c) => c.key),
       totalRounds: rounds,
       currentRound: 1,
       roundDuration: duration,
@@ -695,7 +731,7 @@ export function IsimSehir({
       appeals: {},
       judgeMode: 'ai',
       tiedPlayerIds: [],
-      configSnapshot: buildGameSnapshot('isim-sehir'),
+      configSnapshot: buildGameSnapshot('isim-sehir', effectiveMode),
     });
   }
 
@@ -709,8 +745,8 @@ export function IsimSehir({
 
     await patchGameState(`submissions.${uid}`, cleaned);
 
-    // 6/6 süre kısaltma için tüm alanların geçerli baş harfle başlaması ve başka bekleyen oyuncu olması gerekir
-    const allSixValidStart = CATEGORIES.every((c) =>
+    // Tüm aktif alanları doğru harfle bitiren ilk oyuncu kalan süreyi erken bitiş geri sayımına çeker
+    const allFieldsValidStart = activeCategories.every((c) =>
       startsWithLetterTr(cleaned[c.key], state.currentLetter, c.key === 'unlu')
     );
     const otherPending = activePlayers.some(
@@ -718,7 +754,7 @@ export function IsimSehir({
     );
     const hurryMs = hurryCountdownSec * 1000;
     const remainingMs = state.roundEndsAt - Date.now();
-    if (allSixValidStart && otherPending && !state.hurryBy && remainingMs > hurryMs + 500) {
+    if (allFieldsValidStart && otherPending && !state.hurryBy && remainingMs > hurryMs + 500) {
       const myName = players.find((p) => p.uid === uid)?.name || 'Oyuncu';
       await patchGameState('hurryBy', myName);
       await patchGameState('roundEndsAt', Date.now() + hurryMs);
@@ -761,7 +797,7 @@ export function IsimSehir({
 
     participants.forEach((p) => {
       const sub = latest.submissions?.[p.uid] || EMPTY_ANSWERS;
-      CATEGORIES.forEach((c) => {
+      activeCategories.forEach((c) => {
         const answer = (sub[c.key] || '').trim();
         const id = `${p.uid}__${c.key}`;
 
@@ -903,7 +939,13 @@ export function IsimSehir({
           ? keyCountsByCat[item.cat][item.normalizedKey] || 0
           : 0;
       const isDuplicate = item.valid && dupCount > 1;
-      const points = !item.valid ? 0 : isDuplicate ? duplicateWordPoints : uniqueWordPoints;
+      const points = !item.valid
+        ? emptyWordPenalty > 0
+          ? -emptyWordPenalty
+          : 0
+        : isDuplicate
+        ? duplicateWordPoints
+        : uniqueWordPoints;
 
       roundResults[item.uid][item.cat] = {
         answer: item.answer,
@@ -917,7 +959,7 @@ export function IsimSehir({
     });
 
     participants.forEach((p) => {
-      nextScores[p.uid] = (baseScores[p.uid] || 0) + (roundTotals[p.uid] || 0);
+      nextScores[p.uid] = Math.max(0, (baseScores[p.uid] || 0) + (roundTotals[p.uid] || 0));
     });
 
     await updateGameState({
@@ -963,7 +1005,9 @@ export function IsimSehir({
         nextAppeals,
         activePlayers,
         uniqueWordPoints,
-        duplicateWordPoints
+        duplicateWordPoints,
+        emptyWordPenalty,
+        activeCategories
       );
       sound.correct(2);
       await updateGameState({
@@ -1090,6 +1134,11 @@ export function IsimSehir({
 
   // --- EKRAN 1: KURULUM (CANLI İZLENEBİLİR) ---
   if (state.phase === 'setup') {
+    const roundsEditable = isHost && (roundsOpt?.allowHostOverride ?? true);
+    const durationEditable = isHost && (durationOpt?.allowHostOverride ?? true);
+    const availableRounds = roundsOpt?.options ?? [3, 5, 10, 15];
+    const availableDurations = durationOpt?.options ?? [45, 60, 90];
+
     return (
       <div className="space-y-5 animate-fade-in-up">
         <div className="flex justify-between items-center">
@@ -1116,31 +1165,64 @@ export function IsimSehir({
           </div>
         </div>
 
+        {!runtime.hasPlayableMode && (
+          <ModeMaintenanceBanner message={runtime.maintenanceBannerMessage} />
+        )}
+
+        {runtime.visibleModes.length > 0 && (
+          <SetupModeSelector
+            modes={runtime.visibleModes}
+            selectedModeId={activeModeId}
+            isHost={isHost}
+            accent="amber"
+            onSelect={(id) => {
+              sound.select();
+              void patchGameState('mode', id);
+            }}
+          />
+        )}
+
         <div className="space-y-5">
           <p className="text-zinc-700 dark:text-zinc-300 text-sm font-medium">
-            Her turda çarktan <b>Ğ hariç</b> bir Türkçe harf gelir. 6 alanı en hızlı ve özgün şekilde doldur! Benzersiz doğru cevap <b>+10</b>, aynı doğru cevap <b>+5</b> puan getirir.
+            Her turda çarktan <b>Ğ hariç</b> bir Türkçe harf gelir. {activeCategories.length} alanı en hızlı ve özgün şekilde doldur! Benzersiz doğru cevap <b>+{uniqueWordPoints}</b>, aynı doğru cevap <b>+{duplicateWordPoints}</b> puan getirir
+            {emptyWordPenalty > 0 ? `, boş/geçersiz cevap -${emptyWordPenalty} puan düşer.` : '.'}
           </p>
 
+          {/* AKTİF KATEGORİLER ÖZETİ */}
+          <div className="flex flex-wrap gap-1.5">
+            {activeCategories.map((c) => (
+              <span
+                key={c.key}
+                className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full bg-zinc-100 dark:bg-[#27272a] border border-zinc-200 dark:border-zinc-700 text-[11px] font-bold text-zinc-700 dark:text-zinc-200"
+              >
+                <span>{c.icon}</span>
+                <span>{c.label}</span>
+              </span>
+            ))}
+          </div>
+
           <div className="space-y-2.5">
-            <label className="block text-xs font-bold text-zinc-600 dark:text-zinc-400 uppercase tracking-wider">
-              Tur Sayısı
-            </label>
-            <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5">
-              {[5, 10, 15].map((rnd) => {
-                const active = roundMode === 'preset' && selectedRounds === rnd;
+            <div className="flex items-center justify-between gap-2">
+              <label className="block text-xs font-bold text-zinc-600 dark:text-zinc-400 uppercase tracking-wider">
+                Tur Sayısı
+              </label>
+              {!(roundsOpt?.allowHostOverride ?? true) && <LockedOptionBadge />}
+            </div>
+            <div className="flex flex-wrap gap-2">
+              {availableRounds.map((rnd) => {
+                const active = selectedRounds === rnd;
                 return (
                   <button
                     key={rnd}
                     type="button"
-                    disabled={!isHost}
+                    disabled={!roundsEditable}
                     onClick={() => {
-                      if (!isHost) return;
+                      if (!roundsEditable) return;
                       sound.select();
-                      void patchGameState('setupRoundMode', 'preset');
                       void patchGameState('totalRounds', rnd);
                     }}
-                    className={`py-2.5 rounded-full font-extrabold text-sm border transition ${
-                      isHost ? 'bento-press cursor-pointer' : 'cursor-default'
+                    className={`flex-1 min-w-[76px] py-2.5 px-3 rounded-full font-extrabold text-sm border transition ${
+                      roundsEditable ? 'bento-press cursor-pointer' : 'cursor-default'
                     } ${
                       active
                         ? 'bg-amber-500 border-amber-600 text-zinc-950 shadow-[0_3px_0_#9a3412]'
@@ -1151,88 +1233,55 @@ export function IsimSehir({
                   </button>
                 );
               })}
-              <button
-                type="button"
-                disabled={!isHost}
-                onClick={() => {
-                  if (!isHost) return;
-                  sound.select();
-                  void patchGameState('setupRoundMode', 'custom');
-                }}
-                className={`py-2.5 rounded-full font-extrabold text-sm border transition ${
-                  isHost ? 'bento-press cursor-pointer' : 'cursor-default'
-                } ${
-                  roundMode === 'custom'
-                    ? 'bg-amber-500 border-amber-600 text-zinc-950 shadow-[0_3px_0_#9a3412]'
-                    : 'bg-zinc-100 dark:bg-[#27272a] border-zinc-300 dark:border-zinc-700 text-zinc-800 dark:text-zinc-300'
-                }`}
-              >
-                ✏️ Özel
-              </button>
             </div>
-
-            {roundMode === 'custom' && (
-              <div className="p-3.5 rounded-2xl bg-zinc-100 dark:bg-[#27272a]/70 border border-zinc-300 dark:border-zinc-700 space-y-2 animate-fade-in-up">
-                <div className="flex items-center gap-3">
-                  <label className="text-xs font-bold text-zinc-700 dark:text-zinc-300 whitespace-nowrap">
-                    Tur Sayısı (1–28):
-                  </label>
-                  <input
-                    type="number"
-                    min={1}
-                    max={28}
-                    readOnly={!isHost}
-                    value={displayCustomRounds}
-                    onChange={(e) => {
-                      if (isHost) setLocalCustomRounds(e.target.value);
-                    }}
-                    className={`w-24 p-2 rounded-xl bg-white dark:bg-zinc-900 border border-zinc-300 dark:border-zinc-700 text-center font-mono font-black text-zinc-900 dark:text-white focus:outline-none ${
-                      isHost ? 'focus:border-amber-500' : 'cursor-default'
-                    }`}
-                  />
-                </div>
-                {customRoundError && (
-                  <p className="text-xs font-bold text-rose-600 dark:text-rose-400">
-                    ⚠️ {customRoundError}
-                  </p>
-                )}
-              </div>
-            )}
           </div>
 
           <div className="space-y-2">
-            <label className="block text-xs font-bold text-zinc-600 dark:text-zinc-400 uppercase tracking-wider">
-              Tur Süresi
-            </label>
-            <div className="grid grid-cols-3 gap-2.5">
-              {[45, 60, 90].map((sec) => (
-                <button
-                  key={sec}
-                  type="button"
-                  disabled={!isHost}
-                  onClick={() => {
-                    if (!isHost) return;
-                    sound.select();
-                    void patchGameState('roundDuration', sec);
-                  }}
-                  className={`py-2.5 rounded-full font-extrabold text-sm border transition ${
-                    isHost ? 'bento-press cursor-pointer' : 'cursor-default'
-                  } ${
-                    selectedDuration === sec
-                      ? 'bg-amber-500 border-amber-600 text-zinc-950 shadow-[0_3px_0_#9a3412]'
-                      : 'bg-zinc-100 dark:bg-[#27272a] border-zinc-300 dark:border-zinc-700 text-zinc-800 dark:text-zinc-300'
-                  }`}
-                >
-                  ⏱ {sec} sn
-                </button>
-              ))}
+            <div className="flex items-center justify-between gap-2">
+              <label className="block text-xs font-bold text-zinc-600 dark:text-zinc-400 uppercase tracking-wider">
+                Tur Süresi
+              </label>
+              {effectiveMode === 'blitz' ? (
+                <LockedOptionBadge text={`Hızlı Tur (${blitzDurationSec} sn)`} />
+              ) : !(durationOpt?.allowHostOverride ?? true) ? (
+                <LockedOptionBadge />
+              ) : null}
             </div>
+            {effectiveMode === 'blitz' ? (
+              <div className="p-3 rounded-2xl bg-amber-50 dark:bg-amber-500/12 border border-amber-300/70 dark:border-amber-500/35 text-xs font-bold text-amber-900 dark:text-amber-200">
+                ⚡ Hızlı Tur aktif: Yazma süresi <b>{blitzDurationSec} sn</b>, erken bitiş geri sayımı <b>{hurryCountdownSec} sn</b>!
+              </div>
+            ) : (
+              <div className="flex flex-wrap gap-2">
+                {availableDurations.map((sec) => (
+                  <button
+                    key={sec}
+                    type="button"
+                    disabled={!durationEditable}
+                    onClick={() => {
+                      if (!durationEditable) return;
+                      sound.select();
+                      void patchGameState('roundDuration', sec);
+                    }}
+                    className={`flex-1 min-w-[82px] py-2.5 px-3 rounded-full font-extrabold text-sm border transition ${
+                      durationEditable ? 'bento-press cursor-pointer' : 'cursor-default'
+                    } ${
+                      selectedDuration === sec
+                        ? 'bg-amber-500 border-amber-600 text-zinc-950 shadow-[0_3px_0_#9a3412]'
+                        : 'bg-zinc-100 dark:bg-[#27272a] border-zinc-300 dark:border-zinc-700 text-zinc-800 dark:text-zinc-300'
+                    }`}
+                  >
+                    ⏱ {sec} sn
+                  </button>
+                ))}
+              </div>
+            )}
           </div>
 
           {isHost ? (
             <button
               onClick={() => handleStartGame()}
-              disabled={Boolean(customRoundError)}
+              disabled={!runtime.hasPlayableMode}
               className="w-full py-3.5 rounded-full bg-amber-500 hover:bg-amber-400 disabled:opacity-40 disabled:cursor-not-allowed font-display font-extrabold text-zinc-950 shadow-[0_4px_0_#9a3412] bento-press transition cursor-pointer"
             >
               Harf Çarkını Çevir ve Başla →
@@ -1344,7 +1393,7 @@ export function IsimSehir({
 
         <p className="text-xs font-semibold text-zinc-500 dark:text-zinc-400">
           {spinLanded
-            ? `"${state.currentLetter}" harfiyle 6 alanı dolduracaksın!`
+            ? `"${state.currentLetter}" harfiyle ${activeCategories.length} alanı dolduracaksın!`
             : 'Türkçe harfler dönüyor (Ğ hariç)...'}
         </p>
       </div>
@@ -1375,7 +1424,7 @@ export function IsimSehir({
                 Bu Turun Harfi
               </div>
               <div className="text-sm font-bold text-zinc-800 dark:text-zinc-200">
-                "{state.currentLetter}" ile başlayan kelimeler yaz ({filledCount}/6)
+                "{state.currentLetter}" ile başlayan kelimeler yaz ({filledCount}/{activeCategories.length})
               </div>
             </div>
           </div>
@@ -1403,7 +1452,7 @@ export function IsimSehir({
         {amIActive ? (
           <form onSubmit={handleSubmitAnswers} className="space-y-4">
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-              {CATEGORIES.map((cat) => {
+              {activeCategories.map((cat) => {
                 const val = draft[cat.key];
                 const wrongStart =
                   val.trim().length > 0 && !startsWithLetterTr(val, state.currentLetter);
@@ -1449,9 +1498,9 @@ export function IsimSehir({
                 type="submit"
                 className="w-full py-3.5 rounded-full bg-amber-500 hover:bg-amber-400 text-zinc-950 font-display font-extrabold text-sm shadow-[0_4px_0_#9a3412] bento-press transition cursor-pointer"
               >
-                {filledCount === 6
-                  ? '⚡ Bitirdim! Gönder & Süreyi 10sn’ye Çek'
-                  : `Cevapları Gönder (${filledCount}/6 dolu)`}
+                {filledCount === activeCategories.length
+                  ? `⚡ Bitirdim! Gönder & Süreyi ${hurryCountdownSec}sn’ye Çek`
+                  : `Cevapları Gönder (${filledCount}/${activeCategories.length} dolu)`}
               </button>
             )}
           </form>
@@ -1527,7 +1576,8 @@ export function IsimSehir({
               "{state.currentLetter}" Harfi Sonuçları
             </h3>
             <p className="text-xs font-semibold text-zinc-600 dark:text-zinc-400">
-              Benzersiz: +10 • Aynı: +5 • Hatalı karara hücreden <b>⚖️ İtiraz</b> açabilirsin
+              Benzersiz: +{uniqueWordPoints} • Aynı: +{duplicateWordPoints}
+              {emptyWordPenalty > 0 ? ` • Boş/Geçersiz: -${emptyWordPenalty}` : ''} • Hatalı karara hücreden <b>⚖️ İtiraz</b> açabilirsin
               {state.judgeMode === 'fallback' ? ' (Yedek kontrol)' : ''}
             </p>
           </div>
@@ -1612,7 +1662,7 @@ export function IsimSehir({
             <thead>
               <tr className="bg-zinc-100 dark:bg-[#27272a] border-b border-zinc-200 dark:border-zinc-700">
                 <th className="p-3 font-extrabold text-zinc-700 dark:text-zinc-300">Oyuncu</th>
-                {CATEGORIES.map((c) => (
+                {activeCategories.map((c) => (
                   <th key={c.key} className="p-3 font-extrabold text-zinc-700 dark:text-zinc-300">
                     {c.icon} {c.label}
                   </th>
@@ -1631,7 +1681,7 @@ export function IsimSehir({
                       {p.avatar ? `${p.avatar} ` : ''}
                       {p.name}
                     </td>
-                    {CATEGORIES.map((c) => {
+                    {activeCategories.map((c) => {
                       const cell = row?.[c.key];
                       const appealId = `${p.uid}__${c.key}`;
                       const appeal = state.appeals?.[appealId];
@@ -1645,6 +1695,7 @@ export function IsimSehir({
                           : cell?.valid && cell.isDuplicate
                           ? 'bg-amber-100 dark:bg-amber-500/20 text-amber-800 dark:text-amber-300'
                           : 'bg-rose-100 dark:bg-rose-500/20 text-rose-700 dark:text-rose-300';
+                      const cellPts = cell?.points ?? 0;
 
                       return (
                         <td key={c.key} className="p-3 align-top min-w-[125px]">
@@ -1655,7 +1706,7 @@ export function IsimSehir({
                             <span
                               className={`px-1.5 py-0.5 rounded font-mono font-black text-[10px] ${badgeClass}`}
                             >
-                              +{cell?.points ?? 0}
+                              {cellPts >= 0 ? `+${cellPts}` : cellPts}
                             </span>
                             {cell && (cell.points < uniqueWordPoints || cell.overriddenByVote) && (
                               <span className="text-[10px] text-zinc-500 dark:text-zinc-400">

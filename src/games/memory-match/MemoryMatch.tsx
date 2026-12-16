@@ -1,8 +1,13 @@
 import { useEffect, useRef, useState } from 'react';
 import { AnimatedScoreBadge, GamePodium } from '../../core/components/GameUI';
 import { getMuted, setMuted, sound } from '../../core/sound';
-import { getNumParam, getStrParam } from '../../core/configSchema';
-import { useAppConfig, useGameParams } from '../../core/useAppConfig';
+import { getNumParam } from '../../core/configSchema';
+import { useAppConfig, useGameRuntimeConfig } from '../../core/useAppConfig';
+import {
+  LockedOptionBadge,
+  ModeMaintenanceBanner,
+  SetupModeSelector,
+} from '../../core/components/GameSetupHelpers';
 import type { GameComponentProps } from '../../core/types';
 
 type ThemeId = 'distinct' | 'animals' | 'food' | 'space';
@@ -13,8 +18,11 @@ interface MemoryCard {
   matchedBy: string | null;
 }
 
+type MemoryMode = 'classic' | 'speed';
+
 interface MemoryState {
   phase: 'setup' | 'playing' | 'tie_ready' | 'finished';
+  mode?: MemoryMode;
   setupGridMode?: 'preset' | 'custom';
   setupCustomRows?: string;
   setupCustomCols?: string;
@@ -42,11 +50,18 @@ interface MemoryState {
 const TURN_DURATION = 15;
 const MISMATCH_DELAY_MS = 1250;
 
-const PRESET_GRIDS = [
-  { label: '4 × 4', sub: '16 kart', rows: 4, cols: 4 },
-  { label: '4 × 5', sub: '20 kart', rows: 4, cols: 5 },
-  { label: '6 × 6', sub: '36 kart', rows: 6, cols: 6 },
-];
+const ALL_GRID_PRESETS: Record<string, { label: string; sub: string; rows: number; cols: number }> = {
+  '4x4': { label: '4 × 4', sub: '16 kart', rows: 4, cols: 4 },
+  '4x5': { label: '4 × 5', sub: '20 kart', rows: 4, cols: 5 },
+  '4x6': { label: '4 × 6', sub: '24 kart', rows: 4, cols: 6 },
+  '6x6': { label: '6 × 6', sub: '36 kart', rows: 6, cols: 6 },
+};
+
+function parseGridSizeKey(sizeKey: string): [number, number] {
+  const preset = ALL_GRID_PRESETS[sizeKey];
+  if (preset) return [preset.rows, preset.cols];
+  return [4, 4];
+}
 
 const THEMES: Record<ThemeId, { label: string; badge: string; icons: string[] }> = {
   distinct: {
@@ -141,37 +156,51 @@ export function MemoryMatch({
   room,
   uid,
   isHost,
+  showDraftModes,
   updateGameState,
   patchGameState,
   updateRoomStatus,
 }: GameComponentProps) {
   const { buildGameSnapshot } = useAppConfig();
-  const gameParams = useGameParams('memory-match', room.gameState);
-  const turnDuration = getNumParam(gameParams, 'turnDurationSec', TURN_DURATION);
-  const mismatchDelayMs = getNumParam(gameParams, 'mismatchDelayMs', MISMATCH_DELAY_MS);
-  const defaultGridSize = getStrParam(gameParams, 'defaultGridSize', '4x4');
+  const runtime = useGameRuntimeConfig('memory-match', room.gameState, { showDraftModes });
+  const gameParams = runtime.params;
+  const gridSizeOpt = runtime.getOption<string>('gridSize');
+  const themeOpt = runtime.getOption<ThemeId>('themeId');
+
+  const baseTurnDuration = getNumParam(gameParams, 'turnDurationSec', TURN_DURATION);
+  const baseMismatchDelayMs = getNumParam(gameParams, 'mismatchDelayMs', MISMATCH_DELAY_MS);
+  const defaultGridSize = gridSizeOpt?.defaultValue ?? '4x4';
   const matchPoints = getNumParam(gameParams, 'matchPoints', 100);
   const streakBonus = getNumParam(gameParams, 'streakBonus', 50);
 
-  const [defRows, defCols] =
-    defaultGridSize === '4x5' ? [4, 5] : defaultGridSize === '6x6' ? [6, 6] : [4, 4];
+  const [defRows, defCols] = parseGridSizeKey(defaultGridSize);
 
-  const [localCustomRows, setLocalCustomRows] = useState<string>('4');
-  const [localCustomCols, setLocalCustomCols] = useState<string>('6');
   const [muted, setMutedState] = useState<boolean>(getMuted());
-  const [timeLeft, setTimeLeft] = useState<number>(turnDuration);
 
   const rawState = room.gameState as Partial<MemoryState> | undefined;
   const state: MemoryState = rawState?.phase
     ? { ...DEFAULT_STATE, ...(rawState as MemoryState) }
     : { ...DEFAULT_STATE, rows: defRows, cols: defCols, ...(rawState || {}) };
 
-  const gridMode: 'preset' | 'custom' = state.setupGridMode || 'preset';
-  const selectedRows: number = state.rows || defRows;
-  const selectedCols: number = state.cols || defCols;
-  const selectedTheme: ThemeId = state.themeId || 'distinct';
-  const displayCustomRows = isHost ? localCustomRows : state.setupCustomRows || '4';
-  const displayCustomCols = isHost ? localCustomCols : state.setupCustomCols || '6';
+  const activeModeId = runtime.resolveMode(state.mode) as MemoryMode | null;
+  const effectiveMode: MemoryMode = activeModeId === 'speed' ? 'speed' : 'classic';
+  const turnDuration =
+    effectiveMode === 'speed'
+      ? Math.max(6, Math.round(baseTurnDuration * 0.65))
+      : baseTurnDuration;
+  const mismatchDelayMs =
+    effectiveMode === 'speed'
+      ? Math.max(500, Math.round(baseMismatchDelayMs * 0.65))
+      : baseMismatchDelayMs;
+
+  const [timeLeft, setTimeLeft] = useState<number>(turnDuration);
+
+  const currentGridKey = `${state.rows || defRows}x${state.cols || defCols}`;
+  const resolvedGridKey = gridSizeOpt ? gridSizeOpt.resolve(currentGridKey) : defaultGridSize;
+  const [selectedRows, selectedCols] = parseGridSizeKey(resolvedGridKey);
+  const selectedTheme: ThemeId = themeOpt
+    ? themeOpt.resolve(state.themeId)
+    : state.themeId || 'distinct';
 
   const players = Object.values(room.players || {});
   const isTieBreaker = (state.tiedPlayerIds?.length || 0) > 0;
@@ -197,31 +226,6 @@ export function MemoryMatch({
     setMuted(next);
     setMutedState(next);
   }
-
-  useEffect(() => {
-    if (state.phase === 'setup') {
-      setLocalCustomRows(state.setupCustomRows || '4');
-      setLocalCustomCols(state.setupCustomCols || '6');
-    }
-  }, [state.phase, isHost]);
-
-  useEffect(() => {
-    if (!isHost || state.phase !== 'setup') return;
-    if (localCustomRows === (state.setupCustomRows || '4')) return;
-    const timer = setTimeout(() => {
-      void patchGameState('setupCustomRows', localCustomRows);
-    }, 250);
-    return () => clearTimeout(timer);
-  }, [isHost, state.phase, localCustomRows, state.setupCustomRows]);
-
-  useEffect(() => {
-    if (!isHost || state.phase !== 'setup') return;
-    if (localCustomCols === (state.setupCustomCols || '6')) return;
-    const timer = setTimeout(() => {
-      void patchGameState('setupCustomCols', localCustomCols);
-    }, 250);
-    return () => clearTimeout(timer);
-  }, [isHost, state.phase, localCustomCols, state.setupCustomCols]);
 
   useEffect(() => {
     clickLockRef.current = false;
@@ -388,40 +392,20 @@ export function MemoryMatch({
     activePlayer?.name,
   ]);
 
-  const parsedCustomRows = parseInt(displayCustomRows, 10);
-  const parsedCustomCols = parseInt(displayCustomCols, 10);
-  const activeRows = gridMode === 'custom' ? parsedCustomRows : selectedRows;
-  const activeCols = gridMode === 'custom' ? parsedCustomCols : selectedCols;
-  const totalCustomCards =
-    !Number.isNaN(activeRows) && !Number.isNaN(activeCols) ? activeRows * activeCols : 0;
-
-  let customError = '';
-  if (gridMode === 'custom') {
-    if (Number.isNaN(parsedCustomRows) || Number.isNaN(parsedCustomCols)) {
-      customError = 'Satır ve sütun için geçerli sayılar yaz.';
-    } else if (
-      parsedCustomRows < 2 ||
-      parsedCustomRows > 8 ||
-      parsedCustomCols < 2 ||
-      parsedCustomCols > 8
-    ) {
-      customError = 'Satır ve sütun 2 ile 8 arasında olmalı.';
-    } else if ((parsedCustomRows * parsedCustomCols) % 2 !== 0) {
-      customError = `Toplam kart sayısı (${parsedCustomRows * parsedCustomCols}) çift olmalı! (Örn: 4×5 veya 4×6)`;
-    }
-  }
-
   async function handleStartGame(
     overrideRows?: number,
     overrideCols?: number,
     overrideTheme?: ThemeId
   ) {
-    if (!isHost) return;
-    if (overrideRows === undefined && customError) return;
+    if (!isHost || !runtime.hasPlayableMode || !activeModeId) return;
 
-    const rows = overrideRows ?? activeRows;
-    const cols = overrideCols ?? activeCols;
-    const theme = overrideTheme ?? selectedTheme;
+    const candidateKey =
+      overrideRows && overrideCols ? `${overrideRows}x${overrideCols}` : resolvedGridKey;
+    const clampedGridKey = gridSizeOpt ? gridSizeOpt.resolve(candidateKey) : candidateKey;
+    const [rows, cols] = parseGridSizeKey(clampedGridKey);
+    const theme = themeOpt
+      ? themeOpt.resolve(overrideTheme ?? selectedTheme)
+      : overrideTheme ?? selectedTheme;
 
     const order = shuffleArray(players.map((p) => p.uid));
     const initialScores: Record<string, number> = {};
@@ -435,9 +419,8 @@ export function MemoryMatch({
 
     await updateGameState({
       phase: 'playing',
-      setupGridMode: gridMode,
-      setupCustomRows: localCustomRows,
-      setupCustomCols: localCustomCols,
+      mode: effectiveMode,
+      setupGridMode: 'preset',
       rows,
       cols,
       baseRows: rows,
@@ -457,7 +440,7 @@ export function MemoryMatch({
       lastEventTone: 'neutral',
       tiedPlayerIds: [],
       tieBreakerRound: 0,
-      configSnapshot: buildGameSnapshot('memory-match'),
+      configSnapshot: buildGameSnapshot('memory-match', effectiveMode),
     });
   }
 
@@ -639,6 +622,15 @@ export function MemoryMatch({
 
   // --- EKRAN 1: KURULUM (CANLI İZLENEBİLİR) ---
   if (state.phase === 'setup') {
+    const gridEditable = isHost && (gridSizeOpt?.allowHostOverride ?? true);
+    const themeEditable = isHost && (themeOpt?.allowHostOverride ?? true);
+    const availableGridKeys = (gridSizeOpt?.options ?? ['4x4', '4x5', '6x6']).filter(
+      (k) => Boolean(ALL_GRID_PRESETS[k])
+    );
+    const availableThemes = (themeOpt?.options ?? (Object.keys(THEMES) as ThemeId[])).filter(
+      (k): k is ThemeId => Boolean(THEMES[k])
+    );
+
     return (
       <div className="space-y-5 animate-fade-in-up">
         <div className="flex justify-between items-center">
@@ -665,33 +657,50 @@ export function MemoryMatch({
           </div>
         </div>
 
+        {!runtime.hasPlayableMode && (
+          <ModeMaintenanceBanner message={runtime.maintenanceBannerMessage} />
+        )}
+
+        <SetupModeSelector
+          modes={runtime.visibleModes}
+          selectedModeId={activeModeId}
+          isHost={isHost}
+          accent="teal"
+          onSelect={(id) => {
+            sound.select();
+            void patchGameState('mode', id);
+          }}
+        />
+
         <div className="space-y-5">
           <p className="text-zinc-700 dark:text-zinc-300 text-sm font-medium">
-            Sırayla iki kart aç; eşleşen çifti bulursan puanı kapar ve <b>bir hamle daha</b> kazanırsın! Üst üste eşleştirmeler ekstra seri bonusu verir. Eşitlikte <b>3×4 uzatma</b> açılır.
+            Sırayla iki kart aç ({turnDuration} sn); eşleşen çifti bulursan <b>+{matchPoints} puan</b> kapar ve <b>bir hamle daha</b> kazanırsın! Üst üste eşleştirmeler <b>+{streakBonus}</b> seri bonusu verir. Eşitlikte <b>3×4 uzatma</b> açılır.
           </p>
 
           <div className="space-y-2.5">
-            <label className="block text-xs font-bold text-zinc-600 dark:text-zinc-400 uppercase tracking-wider">
-              Masa Boyutu
-            </label>
-            <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5">
-              {PRESET_GRIDS.map((g) => {
-                const active =
-                  gridMode === 'preset' && selectedRows === g.rows && selectedCols === g.cols;
+            <div className="flex items-center justify-between gap-2">
+              <label className="block text-xs font-bold text-zinc-600 dark:text-zinc-400 uppercase tracking-wider">
+                Masa Boyutu
+              </label>
+              {!(gridSizeOpt?.allowHostOverride ?? true) && <LockedOptionBadge />}
+            </div>
+            <div className="grid grid-cols-2 sm:grid-cols-3 gap-2.5">
+              {availableGridKeys.map((key) => {
+                const g = ALL_GRID_PRESETS[key];
+                const active = selectedRows === g.rows && selectedCols === g.cols;
                 return (
                   <button
-                    key={g.label}
+                    key={key}
                     type="button"
-                    disabled={!isHost}
+                    disabled={!gridEditable}
                     onClick={() => {
-                      if (!isHost) return;
+                      if (!gridEditable) return;
                       sound.select();
-                      void patchGameState('setupGridMode', 'preset');
                       void patchGameState('rows', g.rows);
                       void patchGameState('cols', g.cols);
                     }}
                     className={`py-2.5 px-3 rounded-2xl border text-center transition ${
-                      isHost ? 'bento-press cursor-pointer' : 'cursor-default'
+                      gridEditable ? 'bento-press cursor-pointer' : 'cursor-default'
                     } ${
                       active
                         ? 'bg-teal-600 dark:bg-teal-500 border-teal-700 dark:border-teal-400 text-white shadow-[0_3px_0_#115e59]'
@@ -709,108 +718,32 @@ export function MemoryMatch({
                   </button>
                 );
               })}
-
-              <button
-                type="button"
-                disabled={!isHost}
-                onClick={() => {
-                  if (!isHost) return;
-                  sound.select();
-                  void patchGameState('setupGridMode', 'custom');
-                }}
-                className={`py-2.5 px-3 rounded-2xl border text-center transition ${
-                  isHost ? 'bento-press cursor-pointer' : 'cursor-default'
-                } ${
-                  gridMode === 'custom'
-                    ? 'bg-teal-600 dark:bg-teal-500 border-teal-700 dark:border-teal-400 text-white shadow-[0_3px_0_#115e59]'
-                    : 'bg-zinc-100 dark:bg-[#27272a] border-zinc-300 dark:border-zinc-700 text-zinc-800 dark:text-zinc-200'
-                }`}
-              >
-                <div className="font-black text-sm">✏️ Özel</div>
-                <div
-                  className={`text-[11px] font-bold ${
-                    gridMode === 'custom' ? 'text-teal-100' : 'text-zinc-500 dark:text-zinc-400'
-                  }`}
-                >
-                  Kendin yaz
-                </div>
-              </button>
             </div>
-
-            {gridMode === 'custom' && (
-              <div className="p-4 rounded-2xl bg-zinc-100 dark:bg-[#27272a]/70 border border-zinc-300 dark:border-zinc-700 space-y-2.5 animate-fade-in-up">
-                <div className="flex items-center gap-3">
-                  <div className="flex-1">
-                    <label className="block text-[11px] font-bold text-zinc-600 dark:text-zinc-400 mb-1">
-                      Satır (2–8)
-                    </label>
-                    <input
-                      type="number"
-                      min={2}
-                      max={8}
-                      readOnly={!isHost}
-                      value={displayCustomRows}
-                      onChange={(e) => {
-                        if (isHost) setLocalCustomRows(e.target.value);
-                      }}
-                      className={`w-full p-2.5 rounded-xl bg-white dark:bg-zinc-900 border border-zinc-300 dark:border-zinc-700 text-center font-mono font-black text-zinc-900 dark:text-white focus:outline-none ${
-                        isHost ? 'focus:border-teal-500' : 'cursor-default'
-                      }`}
-                    />
-                  </div>
-                  <span className="font-black text-zinc-500 pt-5">×</span>
-                  <div className="flex-1">
-                    <label className="block text-[11px] font-bold text-zinc-600 dark:text-zinc-400 mb-1">
-                      Sütun (2–8)
-                    </label>
-                    <input
-                      type="number"
-                      min={2}
-                      max={8}
-                      readOnly={!isHost}
-                      value={displayCustomCols}
-                      onChange={(e) => {
-                        if (isHost) setLocalCustomCols(e.target.value);
-                      }}
-                      className={`w-full p-2.5 rounded-xl bg-white dark:bg-zinc-900 border border-zinc-300 dark:border-zinc-700 text-center font-mono font-black text-zinc-900 dark:text-white focus:outline-none ${
-                        isHost ? 'focus:border-teal-500' : 'cursor-default'
-                      }`}
-                    />
-                  </div>
-                </div>
-                {customError ? (
-                  <p className="text-xs font-bold text-rose-600 dark:text-rose-400">
-                    ⚠️ {customError}
-                  </p>
-                ) : (
-                  <p className="text-xs font-bold text-teal-700 dark:text-teal-300">
-                    ✓ {activeRows} × {activeCols} = {totalCustomCards} kart ({totalCustomCards / 2} çift)
-                  </p>
-                )}
-              </div>
-            )}
           </div>
 
           <div className="space-y-2.5">
-            <label className="block text-xs font-bold text-zinc-600 dark:text-zinc-400 uppercase tracking-wider">
-              Kart Görselleri
-            </label>
+            <div className="flex items-center justify-between gap-2">
+              <label className="block text-xs font-bold text-zinc-600 dark:text-zinc-400 uppercase tracking-wider">
+                Kart Görselleri
+              </label>
+              {!(themeOpt?.allowHostOverride ?? true) && <LockedOptionBadge />}
+            </div>
             <div className="grid grid-cols-2 gap-2.5">
-              {(Object.keys(THEMES) as ThemeId[]).map((key) => {
+              {availableThemes.map((key) => {
                 const t = THEMES[key];
                 const active = selectedTheme === key;
                 return (
                   <button
                     key={key}
                     type="button"
-                    disabled={!isHost}
+                    disabled={!themeEditable}
                     onClick={() => {
-                      if (!isHost) return;
+                      if (!themeEditable) return;
                       sound.select();
                       void patchGameState('themeId', key);
                     }}
                     className={`p-3 rounded-2xl border text-left space-y-1 transition ${
-                      isHost ? 'bento-press cursor-pointer' : 'cursor-default'
+                      themeEditable ? 'bento-press cursor-pointer' : 'cursor-default'
                     } ${
                       active
                         ? 'bg-teal-50 dark:bg-teal-500/20 border-teal-600 dark:border-teal-400 ring-2 ring-teal-500/25'
@@ -837,7 +770,7 @@ export function MemoryMatch({
           {isHost ? (
             <button
               onClick={() => handleStartGame()}
-              disabled={Boolean(customError)}
+              disabled={!runtime.hasPlayableMode}
               className="w-full py-3.5 rounded-full bg-teal-600 hover:bg-teal-500 dark:bg-teal-500 dark:hover:bg-teal-400 disabled:opacity-40 disabled:cursor-not-allowed font-display font-extrabold text-white shadow-[0_4px_0_#115e59] bento-press transition cursor-pointer"
             >
               Kartları Diz ve Başla →

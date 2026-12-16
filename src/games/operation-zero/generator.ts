@@ -1055,10 +1055,11 @@ export function generateModuleByType(
 }
 
 export function generateMissionPackage(params: {
-  moduleCount: 3 | 4 | 5;
+  moduleCount: number;
   difficulty: OperationDifficulty;
   seed?: number;
   forcedTypes?: ModuleType[];
+  allowedTypes?: ModuleType[];
   existingManual?: FullDynamicManual;
 }): {
   seed: number;
@@ -1074,14 +1075,34 @@ export function generateMissionPackage(params: {
   let selectedTypes: ModuleType[];
   if (params.forcedTypes && params.forcedTypes.length > 0) {
     selectedTypes = params.forcedTypes.slice(0, 5);
-  } else if (params.moduleCount === 5) {
-    selectedTypes = shuffle(rng, ALL_MODULE_TYPES);
-  } else if (params.difficulty === 'easy') {
-    const core: ModuleType[] = ['wires', 'button', 'keypad'];
-    const extras: ModuleType[] = shuffle(rng, ['cipher', 'signal'] as ModuleType[]);
-    selectedTypes = shuffle(rng, [...core, ...extras].slice(0, params.moduleCount));
   } else {
-    selectedTypes = shuffle(rng, ALL_MODULE_TYPES).slice(0, params.moduleCount);
+    const pool =
+      params.allowedTypes !== undefined
+        ? Array.from(
+            new Set(params.allowedTypes.filter((t) => ALL_MODULE_TYPES.includes(t)))
+          )
+        : [...ALL_MODULE_TYPES];
+
+    if (pool.length === 0) {
+      throw new Error('Aktif cihaz modülü bulunamadı.');
+    }
+
+    const effectiveCount = Math.max(1, Math.min(Math.round(params.moduleCount), pool.length));
+
+    if (effectiveCount === pool.length) {
+      selectedTypes = shuffle(rng, pool);
+    } else if (params.difficulty === 'easy') {
+      const corePreferred: ModuleType[] = (['wires', 'button', 'keypad'] as ModuleType[]).filter(
+        (t) => pool.includes(t)
+      );
+      const extras = shuffle(
+        rng,
+        pool.filter((t) => !corePreferred.includes(t))
+      );
+      selectedTypes = shuffle(rng, [...corePreferred, ...extras].slice(0, effectiveCount));
+    } else {
+      selectedTypes = shuffle(rng, pool).slice(0, effectiveCount);
+    }
   }
 
   const modules = selectedTypes.map((type, idx) =>

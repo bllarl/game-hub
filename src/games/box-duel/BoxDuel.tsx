@@ -2,7 +2,12 @@ import { useEffect, useRef, useState } from 'react';
 import { AnimatedScoreBadge, GamePodium } from '../../core/components/GameUI';
 import { getMuted, setMuted, sound } from '../../core/sound';
 import { getNumParam } from '../../core/configSchema';
-import { useAppConfig, useGameParams } from '../../core/useAppConfig';
+import { useAppConfig, useGameRuntimeConfig } from '../../core/useAppConfig';
+import {
+  LockedOptionBadge,
+  ModeMaintenanceBanner,
+  SetupModeSelector,
+} from '../../core/components/GameSetupHelpers';
 import type { GameComponentProps } from '../../core/types';
 
 type BoxType = 'jackpot' | 'gold' | 'coin' | 'bomb' | 'empty';
@@ -26,8 +31,12 @@ interface RoundLog {
   tone: 'good' | 'bad' | 'neutral';
 }
 
+type BoxDuelMode = 'classic' | 'chaos';
+
 interface BoxDuelState {
   phase: 'setup' | 'action' | 'reveal' | 'finished';
+  mode?: BoxDuelMode;
+  bombCount?: number;
   totalRounds: number;
   currentRound: number;
   phaseStartedAt: number;
@@ -67,10 +76,18 @@ function buildBoxPool(bombPenalty = 100): PlayerBox[] {
   ];
 }
 
-function dealBoxes(playerUids: string[], bombPenalty = 100): Record<string, PlayerBox> {
+function dealBoxes(
+  playerUids: string[],
+  bombPenalty = 100,
+  bombCount = 1
+): Record<string, PlayerBox> {
   const pool = buildBoxPool(bombPenalty);
   const deck: PlayerBox[] = [];
-  deck.push(pool[0], pool[3]);
+  const safeBombs = Math.max(1, Math.min(bombCount, Math.max(1, playerUids.length - 1)));
+  deck.push(pool[0]);
+  for (let b = 0; b < safeBombs && deck.length < playerUids.length; b++) {
+    deck.push(pool[3]);
+  }
   while (deck.length < playerUids.length) {
     deck.push(pool[Math.floor(Math.random() * pool.length)]);
   }
@@ -89,14 +106,20 @@ export function BoxDuel({
   room,
   uid,
   isHost,
+  showDraftModes,
   updateGameState,
   patchGameState,
   updateRoomStatus,
 }: GameComponentProps) {
   const { buildGameSnapshot } = useAppConfig();
-  const gameParams = useGameParams('box-duel', room.gameState);
+  const runtime = useGameRuntimeConfig('box-duel', room.gameState, { showDraftModes });
+  const gameParams = runtime.params;
+  const roundsOpt = runtime.getOption<number>('totalRounds');
+  const bombCountOpt = runtime.getOption<number>('bombCount');
+
   const actionDuration = getNumParam(gameParams, 'actionDurationSec', ACTION_DURATION);
-  const defaultRounds = getNumParam(gameParams, 'defaultRounds', 5);
+  const defaultRounds = roundsOpt?.defaultValue ?? 5;
+  const defaultBombCount = bombCountOpt?.defaultValue ?? 1;
   const initialShieldsCount = getNumParam(gameParams, 'initialShields', INITIAL_SHIELDS);
   const peaceBonus = getNumParam(gameParams, 'peaceBonus', 50);
   const bombPenalty = getNumParam(gameParams, 'bombPenalty', 100);
@@ -109,9 +132,23 @@ export function BoxDuel({
   const rawState = room.gameState as Partial<BoxDuelState> | undefined;
   const state: BoxDuelState = rawState?.phase
     ? { ...DEFAULT_STATE, ...(rawState as BoxDuelState) }
-    : { ...DEFAULT_STATE, totalRounds: defaultRounds, ...(rawState || {}) };
+    : {
+        ...DEFAULT_STATE,
+        totalRounds: defaultRounds,
+        bombCount: defaultBombCount,
+        ...(rawState || {}),
+      };
 
-  const selectedRounds = state.totalRounds || defaultRounds;
+  const activeModeId = runtime.resolveMode(state.mode) as BoxDuelMode | null;
+  const effectiveMode: BoxDuelMode = activeModeId === 'chaos' ? 'chaos' : 'classic';
+  const selectedRounds = roundsOpt
+    ? roundsOpt.resolve(state.totalRounds)
+    : state.totalRounds || defaultRounds;
+  const selectedBombCount = bombCountOpt
+    ? bombCountOpt.resolve(state.bombCount)
+    : state.bombCount || defaultBombCount;
+  const effectiveBombCount =
+    effectiveMode === 'chaos' ? selectedBombCount + 1 : selectedBombCount;
 
   const players = Object.values(room.players || {});
   const isTieBreaker = (state.tiedPlayerIds?.length || 0) > 0;
@@ -222,8 +259,12 @@ export function BoxDuel({
   }, [state.phase]);
 
   async function handleStartGame(overrideRounds?: number) {
-    if (!isHost) return;
-    const rounds = overrideRounds ?? selectedRounds;
+    if (!isHost || !runtime.hasPlayableMode || !activeModeId) return;
+    const rounds = roundsOpt
+      ? roundsOpt.resolve(overrideRounds ?? selectedRounds)
+      : overrideRounds ?? selectedRounds;
+    const bombs = bombCountOpt ? bombCountOpt.resolve(selectedBombCount) : selectedBombCount;
+    const dealBombCount = effectiveMode === 'chaos' ? bombs + 1 : bombs;
     const uids = players.map((p) => p.uid);
 
     const initialScores: Record<string, number> = {};
@@ -237,16 +278,18 @@ export function BoxDuel({
 
     await updateGameState({
       phase: 'action',
+      mode: effectiveMode,
+      bombCount: bombs,
       totalRounds: rounds,
       currentRound: 1,
       phaseStartedAt: Date.now(),
-      boxes: dealBoxes(uids, bombPenalty),
+      boxes: dealBoxes(uids, bombPenalty, dealBombCount),
       actions: {},
       shieldsLeft: initialShields,
       scores: initialScores,
       roundLogs: [],
       tiedPlayerIds: [],
-      configSnapshot: buildGameSnapshot('box-duel'),
+      configSnapshot: buildGameSnapshot('box-duel', effectiveMode),
     });
   }
 
@@ -410,7 +453,7 @@ export function BoxDuel({
             phase: 'action',
             currentRound: state.currentRound + 1,
             phaseStartedAt: Date.now(),
-            boxes: dealBoxes(leaderIds, bombPenalty),
+            boxes: dealBoxes(leaderIds, bombPenalty, effectiveBombCount),
             actions: {},
             shieldsLeft: nextShields,
             roundLogs: [],
@@ -434,7 +477,7 @@ export function BoxDuel({
         phase: 'action',
         currentRound: state.currentRound + 1,
         phaseStartedAt: Date.now(),
-        boxes: dealBoxes(players.map((p) => p.uid), bombPenalty),
+        boxes: dealBoxes(players.map((p) => p.uid), bombPenalty, effectiveBombCount),
         actions: {},
         roundLogs: [],
         tiedPlayerIds: [],
@@ -464,6 +507,11 @@ export function BoxDuel({
 
   // --- EKRAN 1: KURULUM (CANLI İZLENEBİLİR) ---
   if (state.phase === 'setup') {
+    const roundsEditable = isHost && (roundsOpt?.allowHostOverride ?? true);
+    const bombsEditable = isHost && (bombCountOpt?.allowHostOverride ?? true);
+    const availableRounds = roundsOpt?.options ?? [4, 5, 7];
+    const availableBombs = bombCountOpt?.options ?? [1, 2, 3];
+
     return (
       <div className="space-y-5 animate-fade-in-up">
         <div className="flex justify-between items-center">
@@ -483,51 +531,102 @@ export function BoxDuel({
           </button>
         </div>
 
+        {!runtime.hasPlayableMode && (
+          <ModeMaintenanceBanner message={runtime.maintenanceBannerMessage} />
+        )}
+
+        <SetupModeSelector
+          modes={runtime.visibleModes}
+          selectedModeId={activeModeId}
+          isHost={isHost}
+          accent="violet"
+          onSelect={(id) => {
+            sound.select();
+            void patchGameState('mode', id);
+          }}
+        />
+
         <div className="space-y-5">
           <p className="text-zinc-700 dark:text-zinc-300 text-sm font-medium">
-            Herkes kendi kutusunun içini gizlice görür. Elinde bomba varsa birine kitle, elmas varsa kalkanını yakıp yakmamaya karar ver! Oyun boyu sadece 2 kalkanın var.
+            Herkes kendi kutusunun içini gizlice görür. Elinde bomba (-{bombPenalty}) varsa birine kitle, elmas varsa kalkanını yakıp yakmamaya karar ver! Oyun boyu <b>{initialShieldsCount} kalkanın</b> var.
           </p>
 
-          <div className="space-y-2">
-            <div className="flex items-center justify-between">
-              <label className="block text-xs font-bold text-zinc-600 dark:text-zinc-400 uppercase tracking-wider">
-                Tur Sayısı
-              </label>
-              {!isHost && (
-                <span className="text-[11px] font-bold text-violet-700 dark:text-violet-300">
-                  👀 Host seçimi canlı izleniyor
-                </span>
-              )}
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+            <div className="space-y-2">
+              <div className="flex items-center justify-between gap-2">
+                <label className="block text-xs font-bold text-zinc-600 dark:text-zinc-400 uppercase tracking-wider">
+                  Tur Sayısı
+                </label>
+                {!(roundsOpt?.allowHostOverride ?? true) && <LockedOptionBadge />}
+              </div>
+              <div className="flex flex-wrap gap-2">
+                {availableRounds.map((rnd) => (
+                  <button
+                    key={rnd}
+                    type="button"
+                    disabled={!roundsEditable}
+                    onClick={() => {
+                      if (!roundsEditable) return;
+                      sound.select();
+                      void patchGameState('totalRounds', rnd);
+                    }}
+                    className={`flex-1 min-w-[70px] py-2.5 px-3 rounded-full font-extrabold text-sm border transition ${
+                      roundsEditable ? 'bento-press cursor-pointer' : 'cursor-default'
+                    } ${
+                      selectedRounds === rnd
+                        ? 'bg-violet-600 dark:bg-violet-500 border-violet-700 dark:border-violet-400 text-white shadow-[0_3px_0_#4c1d95]'
+                        : 'bg-zinc-100 dark:bg-[#27272a] border-zinc-300 dark:border-zinc-700 text-zinc-800 dark:text-zinc-300'
+                    }`}
+                  >
+                    {rnd} Tur
+                  </button>
+                ))}
+              </div>
             </div>
-            <div className="grid grid-cols-3 gap-2.5">
-              {[4, 5, 7].map((rnd) => (
-                <button
-                  key={rnd}
-                  type="button"
-                  disabled={!isHost}
-                  onClick={() => {
-                    if (!isHost) return;
-                    sound.select();
-                    void patchGameState('totalRounds', rnd);
-                  }}
-                  className={`py-2.5 rounded-full font-extrabold text-sm border transition ${
-                    isHost ? 'bento-press cursor-pointer' : 'cursor-default'
-                  } ${
-                    selectedRounds === rnd
-                      ? 'bg-violet-600 dark:bg-violet-500 border-violet-700 dark:border-violet-400 text-white shadow-[0_3px_0_#4c1d95]'
-                      : 'bg-zinc-100 dark:bg-[#27272a] border-zinc-300 dark:border-zinc-700 text-zinc-800 dark:text-zinc-300'
-                  }`}
-                >
-                  {rnd} Tur
-                </button>
-              ))}
+
+            <div className="space-y-2">
+              <div className="flex items-center justify-between gap-2">
+                <label className="block text-xs font-bold text-zinc-600 dark:text-zinc-400 uppercase tracking-wider">
+                  💣 Bomba Sayısı
+                </label>
+                {!(bombCountOpt?.allowHostOverride ?? true) && <LockedOptionBadge />}
+              </div>
+              <div className="flex flex-wrap gap-2">
+                {availableBombs.map((cnt) => (
+                  <button
+                    key={cnt}
+                    type="button"
+                    disabled={!bombsEditable}
+                    onClick={() => {
+                      if (!bombsEditable) return;
+                      sound.select();
+                      void patchGameState('bombCount', cnt);
+                    }}
+                    className={`flex-1 min-w-[70px] py-2.5 px-3 rounded-full font-extrabold text-sm border transition ${
+                      bombsEditable ? 'bento-press cursor-pointer' : 'cursor-default'
+                    } ${
+                      selectedBombCount === cnt
+                        ? 'bg-rose-600 dark:bg-rose-500 border-rose-700 dark:border-rose-400 text-white shadow-[0_3px_0_#881337]'
+                        : 'bg-zinc-100 dark:bg-[#27272a] border-zinc-300 dark:border-zinc-700 text-zinc-800 dark:text-zinc-300'
+                    }`}
+                  >
+                    💣 {cnt}
+                  </button>
+                ))}
+              </div>
+              {effectiveMode === 'chaos' && (
+                <p className="text-[11px] font-semibold text-rose-700 dark:text-rose-300">
+                  💥 Kaos Modu ekstra +1 bomba daha ekler (toplam {effectiveBombCount}).
+                </p>
+              )}
             </div>
           </div>
 
           {isHost ? (
             <button
               onClick={() => handleStartGame()}
-              className="w-full py-3.5 rounded-full bg-violet-600 hover:bg-violet-500 dark:bg-violet-500 dark:hover:bg-violet-400 font-display font-extrabold text-white shadow-[0_4px_0_#4c1d95] bento-press transition cursor-pointer"
+              disabled={!runtime.hasPlayableMode}
+              className="w-full py-3.5 rounded-full bg-violet-600 hover:bg-violet-500 dark:bg-violet-500 dark:hover:bg-violet-400 disabled:opacity-40 disabled:cursor-not-allowed font-display font-extrabold text-white shadow-[0_4px_0_#4c1d95] bento-press transition cursor-pointer"
             >
               Kutuları Dağıt ve Başla →
             </button>

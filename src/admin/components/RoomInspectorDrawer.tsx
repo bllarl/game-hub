@@ -1,5 +1,9 @@
 import { useEffect, useMemo, useState } from 'react';
-import { getNumParam } from '../../core/configSchema';
+import {
+  GAME_MODE_SCHEMAS,
+  GAME_SETUP_OPTION_SCHEMAS,
+  getNumParam,
+} from '../../core/configSchema';
 import type { Player, Room } from '../../core/types';
 import { useAppConfig } from '../../core/useAppConfig';
 import {
@@ -116,7 +120,11 @@ function getLiveCountdown(
 
   if (phase === 'question' && typeof gs.questionStartedAt === 'number' && gs.questionStartedAt > 0) {
     const defaultDur = gameId === 'true-or-bluff' ? 15 : 20;
-    const dur = getNumParam(snapshotParams as Record<string, number>, 'questionDurationSec', defaultDur);
+    const stateDur = Number(gs.questionDurationSec);
+    const dur =
+      Number.isFinite(stateDur) && stateDur > 0
+        ? stateDur
+        : getNumParam(snapshotParams as Record<string, number>, 'questionDurationSec', defaultDur);
     return Math.max(0, Math.ceil(dur - (nowMs - gs.questionStartedAt) / 1000));
   }
 
@@ -1431,6 +1439,31 @@ export function RoomInspectorDrawer({
   const voiceSignalsCount = Object.keys(room?.voiceSignals || {}).length;
   const configSnapshot = asRecord(gs.configSnapshot);
   const snapshotParams = asRecord(configSnapshot.params);
+  const snapshotModes = asRecord(configSnapshot.modes);
+  const snapshotSetupOptions = asRecord(configSnapshot.setupOptions);
+  const snapshotSelectedModeId = String(
+    configSnapshot.selectedModeId || gs.mode || gs.modeId || (room?.gameId === 'flag-quiz' ? gs.difficulty : '') || ''
+  );
+  const modeSchemasForRoom = room?.gameId ? GAME_MODE_SCHEMAS[room.gameId] || [] : [];
+  const setupSchemasForRoom = room?.gameId ? GAME_SETUP_OPTION_SCHEMAS[room.gameId] || [] : [];
+  const lockedSnapshotOptions = Object.entries(snapshotSetupOptions)
+    .map(([key, raw]) => {
+      const cfg = asRecord(raw);
+      const schema = setupSchemasForRoom.find((s) => s.key === key);
+      return {
+        key,
+        label: schema?.label || key,
+        allowHostOverride: cfg.allowHostOverride !== false,
+        defaultValue: cfg.defaultValue,
+        options: Array.isArray(cfg.options) ? cfg.options : [],
+      };
+    })
+    .filter((item) => !item.allowHostOverride);
+  const hasSnapshotContent =
+    Object.keys(snapshotParams).length > 0 ||
+    Object.keys(snapshotModes).length > 0 ||
+    Object.keys(snapshotSetupOptions).length > 0 ||
+    Boolean(snapshotSelectedModeId);
 
   return (
     <div
@@ -1682,20 +1715,96 @@ export function RoomInspectorDrawer({
                     </div>
 
                     {/* configSnapshot Özeti */}
-                    <div className="p-3 rounded-xl bg-zinc-50 dark:bg-zinc-900/60 border border-zinc-200 dark:border-zinc-800 space-y-1.5 text-xs">
-                      <div className="font-extrabold text-zinc-900 dark:text-white">
-                        🔒 Kilitli Maç Parametreleri (configSnapshot)
+                    <div className="p-3 rounded-xl bg-zinc-50 dark:bg-zinc-900/60 border border-zinc-200 dark:border-zinc-800 space-y-2.5 text-xs">
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <div className="font-extrabold text-zinc-900 dark:text-white">
+                          🔒 Kilitli Maç Yapılandırması (configSnapshot)
+                        </div>
+                        {typeof configSnapshot.schemaVersion === 'number' && (
+                          <span className="px-2 py-0.5 rounded-full bg-indigo-500/12 text-indigo-700 dark:text-indigo-300 font-mono text-[10px] font-bold">
+                            v{configSnapshot.schemaVersion}
+                          </span>
+                        )}
                       </div>
-                      {Object.keys(snapshotParams).length > 0 ? (
-                        <div className="flex flex-wrap gap-1.5">
-                          {Object.entries(snapshotParams).map(([k, v]) => (
-                            <span
-                              key={k}
-                              className="px-2 py-0.5 rounded-lg bg-white dark:bg-zinc-950 border border-zinc-200 dark:border-zinc-700 font-mono text-[11px]"
-                            >
-                              {k}: <b>{String(v)}</b>
-                            </span>
-                          ))}
+
+                      {hasSnapshotContent ? (
+                        <div className="space-y-2.5">
+                          {/* Seçili Mod ve Mod Durumları */}
+                          {(snapshotSelectedModeId || Object.keys(snapshotModes).length > 0) && (
+                            <div className="space-y-1">
+                              <div className="text-[10px] font-extrabold uppercase tracking-wider text-zinc-500 dark:text-zinc-400">
+                                🧩 Aktif Mod & Modül Durumu
+                              </div>
+                              <div className="flex flex-wrap gap-1.5">
+                                {snapshotSelectedModeId && (
+                                  <span className="px-2.5 py-0.5 rounded-lg bg-indigo-600 text-white font-bold text-[11px]">
+                                    Seçili Mod:{' '}
+                                    {modeSchemasForRoom.find((m) => m.id === snapshotSelectedModeId)
+                                      ?.label || snapshotSelectedModeId}
+                                  </span>
+                                )}
+                                {Object.entries(snapshotModes).map(([mId, rawMode]) => {
+                                  const mObj = asRecord(rawMode);
+                                  const st = String(mObj.status || 'active');
+                                  const schema = modeSchemasForRoom.find((m) => m.id === mId);
+                                  const badgeCls =
+                                    st === 'active'
+                                      ? 'bg-emerald-500/15 border-emerald-500/35 text-emerald-800 dark:text-emerald-200'
+                                      : st === 'maintenance'
+                                      ? 'bg-amber-500/15 border-amber-500/35 text-amber-800 dark:text-amber-200'
+                                      : 'bg-zinc-200/80 dark:bg-zinc-800 border-zinc-300 dark:border-zinc-700 text-zinc-500';
+                                  return (
+                                    <span
+                                      key={mId}
+                                      className={`px-2 py-0.5 rounded-lg border text-[10px] font-bold ${badgeCls}`}
+                                    >
+                                      {schema?.icon ? `${schema.icon} ` : ''}
+                                      {schema?.label || mId}: {st}
+                                    </span>
+                                  );
+                                })}
+                              </div>
+                            </div>
+                          )}
+
+                          {/* Host Kilitli Ayarlar */}
+                          {lockedSnapshotOptions.length > 0 && (
+                            <div className="space-y-1">
+                              <div className="text-[10px] font-extrabold uppercase tracking-wider text-amber-700 dark:text-amber-300">
+                                🔒 Host Kilitli Sabit Ayarlar ({lockedSnapshotOptions.length})
+                              </div>
+                              <div className="flex flex-wrap gap-1.5">
+                                {lockedSnapshotOptions.map((item) => (
+                                  <span
+                                    key={item.key}
+                                    className="px-2.5 py-0.5 rounded-lg bg-amber-500/15 border border-amber-400/40 text-amber-900 dark:text-amber-200 text-[11px] font-bold"
+                                  >
+                                    🔒 {item.label}:{' '}
+                                    <b className="font-mono">{String(item.defaultValue)}</b>
+                                  </span>
+                                ))}
+                              </div>
+                            </div>
+                          )}
+
+                          {/* Dondurulmuş Mekanik Parametreleri */}
+                          {Object.keys(snapshotParams).length > 0 && (
+                            <div className="space-y-1">
+                              <div className="text-[10px] font-extrabold uppercase tracking-wider text-zinc-500 dark:text-zinc-400">
+                                ⚙️ Mekanik Parametreleri
+                              </div>
+                              <div className="flex flex-wrap gap-1.5">
+                                {Object.entries(snapshotParams).map(([k, v]) => (
+                                  <span
+                                    key={k}
+                                    className="px-2 py-0.5 rounded-lg bg-white dark:bg-zinc-950 border border-zinc-200 dark:border-zinc-700 font-mono text-[11px]"
+                                  >
+                                    {k}: <b>{String(v)}</b>
+                                  </span>
+                                ))}
+                              </div>
+                            </div>
+                          )}
                         </div>
                       ) : (
                         <div className="text-[11px] text-zinc-500">

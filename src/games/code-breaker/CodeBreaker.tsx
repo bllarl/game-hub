@@ -1,8 +1,13 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { AnimatedScoreBadge, GamePodium } from '../../core/components/GameUI';
 import { getMuted, setMuted, sound } from '../../core/sound';
-import { getBoolParam, getNumParam } from '../../core/configSchema';
-import { useAppConfig, useGameParams } from '../../core/useAppConfig';
+import { getNumParam } from '../../core/configSchema';
+import { useAppConfig, useGameRuntimeConfig } from '../../core/useAppConfig';
+import {
+  LockedOptionBadge,
+  ModeMaintenanceBanner,
+  SetupModeSelector,
+} from '../../core/components/GameSetupHelpers';
 import type { GameComponentProps } from '../../core/types';
 import { usePrivateSecret } from '../../core/usePrivateSecret';
 
@@ -75,14 +80,17 @@ const CODE_PEGS: PegDef[] = [
   },
 ];
 
-const ROUND_DURATION_OPTIONS = [120, 180, 240] as const;
 const DEFAULT_ROUND_DURATION_SEC = 180;
 const DUEL_SETTING_DURATION_SEC = 60;
 
 function normalizeRoundDurationSec(raw: unknown, fallback = DEFAULT_ROUND_DURATION_SEC): number {
   const n = Math.round(Number(raw));
-  if (n === 120 || n === 180 || n === 240) return n;
+  if (Number.isFinite(n) && n >= 60 && n <= 420) return n;
   return fallback;
+}
+
+function formatDurationChip(sec: number): string {
+  return sec % 60 === 0 ? `${sec / 60} dk` : `${sec} sn`;
 }
 
 function formatCountdown(totalSec: number): string {
@@ -145,7 +153,7 @@ interface CodeBreakerState {
   mode: CodeBreakerMode;
   codeLength: 4 | 5;
   allowRepeats: boolean;
-  maxAttempts: 8 | 10;
+  maxAttempts: number;
   roundDurationSec: number;
   roundId: string;
   roundStartedAt: number;
@@ -416,17 +424,42 @@ export function CodeBreaker({
   writePlayerSecrets,
   writePlayerSecret,
   clearPlayerSecrets,
+  showDraftModes,
 }: GameComponentProps) {
   const { buildGameSnapshot } = useAppConfig();
-  const gameParams = useGameParams('code-breaker', room.gameState);
-  const defaultCodeLength: 4 | 5 =
-    getNumParam(gameParams, 'defaultCodeLength', 4) === 5 ? 5 : 4;
-  const defaultMaxAttempts: 8 | 10 =
-    getNumParam(gameParams, 'defaultMaxAttempts', 8) === 10 ? 10 : 8;
-  const defaultRoundDurationSec = normalizeRoundDurationSec(
-    getNumParam(gameParams, 'defaultRoundDurationSec', DEFAULT_ROUND_DURATION_SEC)
+  const runtimeConfig = useGameRuntimeConfig('code-breaker', room.gameState, {
+    showDraftModes,
+  });
+  const gameParams = runtimeConfig.params;
+  const codeLengthOpt = runtimeConfig.getOption<number>('codeLength');
+  const maxAttemptsOpt = runtimeConfig.getOption<number>('maxAttempts');
+  const roundDurationOpt = runtimeConfig.getOption<number>('roundDurationSec');
+  const allowRepeatsOpt = runtimeConfig.getOption<boolean>('allowRepeats');
+
+  const codeLengthOptions = codeLengthOpt?.options || [4, 5];
+  const maxAttemptsOptions = maxAttemptsOpt?.options || [8, 10, 12];
+  const roundDurationOptions = roundDurationOpt?.options || [120, 180, 240];
+  const allowRepeatsOptions = allowRepeatsOpt?.options || [false, true];
+  const canEditCodeLength = codeLengthOpt?.allowHostOverride !== false;
+  const canEditMaxAttempts = maxAttemptsOpt?.allowHostOverride !== false;
+  const canEditRoundDuration = roundDurationOpt?.allowHostOverride !== false;
+  const canEditAllowRepeats = allowRepeatsOpt?.allowHostOverride !== false;
+
+  const defaultCodeLength: 4 | 5 = codeLengthOpt?.defaultValue === 5 ? 5 : 4;
+  const defaultMaxAttempts = Math.max(
+    6,
+    Math.min(15, Math.round(Number(maxAttemptsOpt?.defaultValue ?? 8)))
   );
-  const defaultAllowRepeats = getBoolParam(gameParams, 'defaultAllowRepeats', false);
+  const defaultRoundDurationSec = normalizeRoundDurationSec(
+    roundDurationOpt?.defaultValue,
+    DEFAULT_ROUND_DURATION_SEC
+  );
+  const defaultAllowRepeats = Boolean(allowRepeatsOpt?.defaultValue ?? false);
+  const duelSettingDurationSec = getNumParam(
+    gameParams,
+    'duelSettingDurationSec',
+    DUEL_SETTING_DURATION_SEC
+  );
   const crackScoreCfg: CrackScoreConfig = {
     crackBasePoints: getNumParam(gameParams, 'crackBasePoints', 500),
     remainingAttemptBonus: getNumParam(gameParams, 'remainingAttemptBonus', 50),
@@ -464,14 +497,43 @@ export function CodeBreaker({
         ...(rawState || {}),
       };
 
-  const mode: CodeBreakerMode = state.mode === 'duel' ? 'duel' : 'race';
-  const codeLength: 4 | 5 = state.codeLength === 5 ? 5 : 4;
-  const allowRepeats = Boolean(state.allowRepeats);
-  const maxAttempts: 8 | 10 = state.maxAttempts === 10 ? 10 : 8;
-  const roundDurationSec = normalizeRoundDurationSec(
-    state.roundDurationSec,
-    defaultRoundDurationSec
-  );
+  const isSetupPhase = state.phase === 'setup';
+  const rawMode: CodeBreakerMode = state.mode === 'duel' ? 'duel' : 'race';
+  const mode: CodeBreakerMode = isSetupPhase
+    ? runtimeConfig.isModeSelectable(rawMode)
+      ? rawMode
+      : runtimeConfig.defaultModeId === 'duel'
+      ? 'duel'
+      : 'race'
+    : rawMode;
+  const codeLength: 4 | 5 = isSetupPhase
+    ? (codeLengthOpt ? codeLengthOpt.resolve(state.codeLength) : defaultCodeLength) === 5
+      ? 5
+      : 4
+    : state.codeLength === 5
+    ? 5
+    : 4;
+  const allowRepeats = isSetupPhase
+    ? Boolean(allowRepeatsOpt ? allowRepeatsOpt.resolve(state.allowRepeats) : defaultAllowRepeats)
+    : Boolean(state.allowRepeats);
+  const maxAttempts = isSetupPhase
+    ? Math.max(
+        6,
+        Math.min(
+          15,
+          Math.round(
+            Number(maxAttemptsOpt ? maxAttemptsOpt.resolve(state.maxAttempts) : state.maxAttempts) ||
+              defaultMaxAttempts
+          )
+        )
+      )
+    : Math.max(6, Math.min(15, Math.round(Number(state.maxAttempts) || defaultMaxAttempts)));
+  const roundDurationSec = isSetupPhase
+    ? normalizeRoundDurationSec(
+        roundDurationOpt ? roundDurationOpt.resolve(state.roundDurationSec) : state.roundDurationSec,
+        defaultRoundDurationSec
+      )
+    : normalizeRoundDurationSec(state.roundDurationSec, defaultRoundDurationSec);
 
   const players = useMemo(() => Object.values(room.players || {}), [room.players]);
   const isActivePlayer = Boolean(room.players?.[uid]);
@@ -561,7 +623,7 @@ export function CodeBreaker({
   // Canlı geri sayım + geçen süre sayacı ve süre dolumu yönetimi
   const activePhaseDuration =
     state.phase === 'setting' && mode === 'duel'
-      ? DUEL_SETTING_DURATION_SEC
+      ? duelSettingDurationSec
       : roundDurationSec;
 
   useEffect(() => {
@@ -763,17 +825,49 @@ export function CodeBreaker({
     mode?: CodeBreakerMode;
     codeLength?: 4 | 5;
     allowRepeats?: boolean;
-    maxAttempts?: 8 | 10;
+    maxAttempts?: number;
     roundDurationSec?: number;
   }) {
     if (!isHost || busyRef.current) return;
+    if (!runtimeConfig.hasPlayableMode) {
+      setActionError(runtimeConfig.maintenanceBannerMessage || 'Bu oyun şu an bakımda.');
+      return;
+    }
     const activePlayers = playersRef.current;
-    const chosenMode = overrides?.mode ?? mode;
-    const chosenLength = overrides?.codeLength ?? codeLength;
-    const chosenRepeats = overrides?.allowRepeats ?? allowRepeats;
-    const chosenMaxAttempts = overrides?.maxAttempts ?? maxAttempts;
+    const requestedMode = overrides?.mode ?? mode;
+    const chosenMode: CodeBreakerMode = runtimeConfig.isModeSelectable(requestedMode)
+      ? requestedMode
+      : runtimeConfig.defaultModeId === 'duel'
+      ? 'duel'
+      : 'race';
+    const chosenLength: 4 | 5 =
+      (codeLengthOpt
+        ? codeLengthOpt.resolve(overrides?.codeLength ?? codeLength)
+        : overrides?.codeLength ?? codeLength) === 5
+        ? 5
+        : 4;
+    const chosenRepeats = Boolean(
+      allowRepeatsOpt
+        ? allowRepeatsOpt.resolve(overrides?.allowRepeats ?? allowRepeats)
+        : overrides?.allowRepeats ?? allowRepeats
+    );
+    const chosenMaxAttempts = Math.max(
+      6,
+      Math.min(
+        15,
+        Math.round(
+          Number(
+            maxAttemptsOpt
+              ? maxAttemptsOpt.resolve(overrides?.maxAttempts ?? maxAttempts)
+              : overrides?.maxAttempts ?? maxAttempts
+          ) || defaultMaxAttempts
+        )
+      )
+    );
     const chosenDurationSec = normalizeRoundDurationSec(
-      overrides?.roundDurationSec ?? roundDurationSec,
+      roundDurationOpt
+        ? roundDurationOpt.resolve(overrides?.roundDurationSec ?? roundDurationSec)
+        : overrides?.roundDurationSec ?? roundDurationSec,
       defaultRoundDurationSec
     );
 
@@ -848,7 +942,7 @@ export function CodeBreaker({
           firstCrackerUid: '',
           finishReason: '',
           briefingPassed: true,
-          configSnapshot: buildGameSnapshot('code-breaker'),
+          configSnapshot: buildGameSnapshot('code-breaker', 'race'),
         });
       } else {
         const duelOrder = [...activePlayers]
@@ -873,7 +967,7 @@ export function CodeBreaker({
           roundDurationSec: chosenDurationSec,
           roundId,
           roundStartedAt: now,
-          roundEndsAt: now + DUEL_SETTING_DURATION_SEC * 1000,
+          roundEndsAt: now + duelSettingDurationSec * 1000,
           duelOrder,
           duelTurn: 0,
           progress: {},
@@ -885,7 +979,7 @@ export function CodeBreaker({
           firstCrackerUid: '',
           finishReason: '',
           briefingPassed: true,
-          configSnapshot: buildGameSnapshot('code-breaker'),
+          configSnapshot: buildGameSnapshot('code-breaker', 'duel'),
         });
       }
     } catch (err) {
@@ -1255,7 +1349,10 @@ export function CodeBreaker({
           revealedCode: solverSecretCode,
         });
       } else {
-        const targetMaxAttempts = latest.maxAttempts === 10 ? 10 : 8;
+        const targetMaxAttempts = Math.max(
+          6,
+          Math.min(15, Math.round(Number(latest.maxAttempts) || defaultMaxAttempts))
+        );
         const targetLen = latest.codeLength === 5 ? 5 : 4;
         const { finalScores, breakdowns } = buildDuelFinalScores(
           updatedSummaries,
@@ -1299,7 +1396,10 @@ export function CodeBreaker({
     if (!isHost || latest.mode !== 'duel' || busyRef.current) return;
     busyRef.current = true;
     try {
-      const targetMaxAttempts = latest.maxAttempts === 10 ? 10 : 8;
+      const targetMaxAttempts = Math.max(
+        6,
+        Math.min(15, Math.round(Number(latest.maxAttempts) || defaultMaxAttempts))
+      );
       const targetLen = latest.codeLength === 5 ? 5 : 4;
       const solveDurSec = normalizeRoundDurationSec(
         latest.roundDurationSec,
@@ -1352,7 +1452,7 @@ export function CodeBreaker({
         duelTurn: 1,
         roundId: nextRoundId,
         roundStartedAt: now,
-        roundEndsAt: now + DUEL_SETTING_DURATION_SEC * 1000,
+        roundEndsAt: now + duelSettingDurationSec * 1000,
         progress: {},
         revealedCode: [],
       });
@@ -1386,7 +1486,10 @@ export function CodeBreaker({
 
     try {
       const targetLen = latest.codeLength === 5 ? 5 : 4;
-      const targetMaxAttempts = latest.maxAttempts === 10 ? 10 : 8;
+      const targetMaxAttempts = Math.max(
+        6,
+        Math.min(15, Math.round(Number(latest.maxAttempts) || defaultMaxAttempts))
+      );
       const totalDurationSec = normalizeRoundDurationSec(
         latest.roundDurationSec,
         defaultRoundDurationSec
@@ -1560,202 +1663,191 @@ export function CodeBreaker({
           </div>
         )}
 
-        {/* OYUN MODU */}
-        <div className="space-y-2">
-          <label className="block text-xs font-bold text-zinc-600 dark:text-zinc-400 uppercase tracking-wider">
-            Oyun Modu
-          </label>
-          <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
-            <button
-              type="button"
-              disabled={!isHost}
-              onClick={() => {
-                if (!isHost) return;
-                setActionError('');
-                sound.select();
-                void patchGameState('mode', 'race');
-              }}
-              className={`p-3.5 rounded-2xl border text-left transition ${
-                isHost ? 'bento-press cursor-pointer' : 'cursor-default'
-              } ${
-                mode === 'race'
-                  ? 'bg-violet-600 dark:bg-violet-500 border-violet-700 dark:border-violet-400 text-white shadow-[0_3px_0_#4c1d95]'
-                  : 'bg-zinc-100 dark:bg-[#27272a] border-zinc-300 dark:border-zinc-700 text-zinc-900 dark:text-zinc-200'
-              }`}
-            >
-              <div className="font-extrabold text-sm">🏁 Ortak Kasa Yarışı</div>
-              <div
-                className={`text-[11px] mt-1 font-medium ${
-                  mode === 'race' ? 'text-violet-100' : 'text-zinc-600 dark:text-zinc-400'
-                }`}
-              >
-                Herkes ortak süre boyunca aynı gizli şifreyi kırmaya çalışır — hızlı ve az denemede kıran zirveye çıkar, kıramayanlar en yakın tahminle puan alır (2–12 kişi).
-              </div>
-            </button>
+        {!runtimeConfig.hasPlayableMode && (
+          <ModeMaintenanceBanner message={runtimeConfig.maintenanceBannerMessage} />
+        )}
 
-            <button
-              type="button"
-              disabled={!isHost}
-              onClick={() => {
-                if (!isHost) return;
+        {/* OYUN MODU */}
+        {runtimeConfig.visibleModes.length > 0 && (
+          <div className="space-y-2">
+            <SetupModeSelector
+              modes={runtimeConfig.visibleModes}
+              selectedModeId={mode}
+              isHost={isHost}
+              accent="violet"
+              onSelect={(nextModeId) => {
                 setActionError('');
                 sound.select();
-                void patchGameState('mode', 'duel');
+                void patchGameState('mode', nextModeId);
               }}
-              className={`p-3.5 rounded-2xl border text-left transition ${
-                isHost ? 'bento-press cursor-pointer' : 'cursor-default'
-              } ${
-                mode === 'duel'
-                  ? 'bg-violet-600 dark:bg-violet-500 border-violet-700 dark:border-violet-400 text-white shadow-[0_3px_0_#4c1d95]'
-                  : 'bg-zinc-100 dark:bg-[#27272a] border-zinc-300 dark:border-zinc-700 text-zinc-900 dark:text-zinc-200'
-              }`}
-            >
-              <div className="flex items-center justify-between gap-2">
-                <span className="font-extrabold text-sm">⚔️ Şifre Kur & Çöz</span>
-                <span
-                  className={`text-[10px] font-black px-2 py-0.5 rounded-full ${
-                    mode === 'duel'
-                      ? 'bg-white/20 text-white'
-                      : 'bg-zinc-200 dark:bg-zinc-800 text-zinc-700 dark:text-zinc-300'
-                  }`}
-                >
-                  2 Kişi
-                </span>
-              </div>
-              <div
-                className={`text-[11px] mt-1 font-medium ${
-                  mode === 'duel' ? 'text-violet-100' : 'text-zinc-600 dark:text-zinc-400'
-                }`}
-              >
-                İki oyuncu sırayla birbirine gizli şifre kurup kırmaya çalışır.
-              </div>
-            </button>
+            />
+            {mode === 'duel' && duelDisabled && (
+              <p className="text-[11px] font-bold text-amber-700 dark:text-amber-300 px-1">
+                ⚠️ Şifre Kur & Çöz modu tam 2 oyuncuyla oynanır (odada şu an {players.length} kişi var).
+              </p>
+            )}
           </div>
-          {mode === 'duel' && duelDisabled && (
-            <p className="text-[11px] font-bold text-amber-700 dark:text-amber-300 px-1">
-              ⚠️ Şifre Kur & Çöz modu tam 2 oyuncuyla oynanır (odada şu an {players.length} kişi var).
-            </p>
-          )}
-        </div>
+        )}
 
         {/* KOD UZUNLUĞU / TEKRARLI RENK / TAHMİN HAKKI / TUR SÜRESİ */}
         <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
           <div className="space-y-2">
-            <label className="block text-xs font-bold text-zinc-600 dark:text-zinc-400 uppercase tracking-wider">
-              Kod Uzunluğu
-            </label>
-            <div className="grid grid-cols-2 gap-2">
-              {([4, 5] as const).map((len) => (
-                <button
-                  key={len}
-                  type="button"
-                  disabled={!isHost}
-                  onClick={() => {
-                    if (!isHost) return;
-                    sound.select();
-                    void patchGameState('codeLength', len);
-                  }}
-                  className={`py-2.5 rounded-full font-extrabold text-xs border transition ${
-                    isHost ? 'bento-press cursor-pointer' : 'cursor-default'
-                  } ${
-                    codeLength === len
-                      ? 'bg-violet-600 dark:bg-violet-500 border-violet-700 dark:border-violet-400 text-white shadow-[0_3px_0_#4c1d95]'
-                      : 'bg-zinc-100 dark:bg-[#27272a] border-zinc-300 dark:border-zinc-700 text-zinc-800 dark:text-zinc-300'
-                  }`}
-                >
-                  {len} Hane
-                </button>
-              ))}
+            <div className="flex items-center justify-between gap-2">
+              <label className="block text-xs font-bold text-zinc-600 dark:text-zinc-400 uppercase tracking-wider">
+                Kod Uzunluğu
+              </label>
+              {!canEditCodeLength && <LockedOptionBadge />}
+            </div>
+            <div
+              className="grid gap-2"
+              style={{
+                gridTemplateColumns: `repeat(${Math.min(3, Math.max(1, codeLengthOptions.length))}, minmax(0, 1fr))`,
+              }}
+            >
+              {codeLengthOptions.map((len) => {
+                const locked = !canEditCodeLength;
+                return (
+                  <button
+                    key={len}
+                    type="button"
+                    disabled={!isHost || locked}
+                    onClick={() => {
+                      if (!isHost || locked) return;
+                      sound.select();
+                      void patchGameState('codeLength', len);
+                    }}
+                    className={`py-2.5 rounded-full font-extrabold text-xs border transition ${
+                      isHost && !locked ? 'bento-press cursor-pointer' : 'cursor-default'
+                    } ${
+                      codeLength === len
+                        ? 'bg-violet-600 dark:bg-violet-500 border-violet-700 dark:border-violet-400 text-white shadow-[0_3px_0_#4c1d95]'
+                        : 'bg-zinc-100 dark:bg-[#27272a] border-zinc-300 dark:border-zinc-700 text-zinc-800 dark:text-zinc-300'
+                    } ${locked && codeLength !== len ? 'opacity-50' : ''}`}
+                  >
+                    {len} Hane
+                  </button>
+                );
+              })}
             </div>
           </div>
 
           <div className="space-y-2">
-            <label className="block text-xs font-bold text-zinc-600 dark:text-zinc-400 uppercase tracking-wider">
-              Tekrarlı Renk
-            </label>
-            <div className="grid grid-cols-2 gap-2">
-              {[
-                { val: false, label: 'Kapalı' },
-                { val: true, label: 'Açık' },
-              ].map((opt) => (
-                <button
-                  key={opt.label}
-                  type="button"
-                  disabled={!isHost}
-                  onClick={() => {
-                    if (!isHost) return;
-                    sound.select();
-                    void patchGameState('allowRepeats', opt.val);
-                  }}
-                  className={`py-2.5 rounded-full font-extrabold text-xs border transition ${
-                    isHost ? 'bento-press cursor-pointer' : 'cursor-default'
-                  } ${
-                    allowRepeats === opt.val
-                      ? 'bg-violet-600 dark:bg-violet-500 border-violet-700 dark:border-violet-400 text-white shadow-[0_3px_0_#4c1d95]'
-                      : 'bg-zinc-100 dark:bg-[#27272a] border-zinc-300 dark:border-zinc-700 text-zinc-800 dark:text-zinc-300'
-                  }`}
-                >
-                  {opt.label}
-                </button>
-              ))}
+            <div className="flex items-center justify-between gap-2">
+              <label className="block text-xs font-bold text-zinc-600 dark:text-zinc-400 uppercase tracking-wider">
+                Tekrarlı Renk
+              </label>
+              {!canEditAllowRepeats && <LockedOptionBadge />}
+            </div>
+            <div
+              className="grid gap-2"
+              style={{
+                gridTemplateColumns: `repeat(${Math.min(2, Math.max(1, allowRepeatsOptions.length))}, minmax(0, 1fr))`,
+              }}
+            >
+              {allowRepeatsOptions.map((val) => {
+                const locked = !canEditAllowRepeats;
+                return (
+                  <button
+                    key={String(val)}
+                    type="button"
+                    disabled={!isHost || locked}
+                    onClick={() => {
+                      if (!isHost || locked) return;
+                      sound.select();
+                      void patchGameState('allowRepeats', val);
+                    }}
+                    className={`py-2.5 rounded-full font-extrabold text-xs border transition ${
+                      isHost && !locked ? 'bento-press cursor-pointer' : 'cursor-default'
+                    } ${
+                      allowRepeats === val
+                        ? 'bg-violet-600 dark:bg-violet-500 border-violet-700 dark:border-violet-400 text-white shadow-[0_3px_0_#4c1d95]'
+                        : 'bg-zinc-100 dark:bg-[#27272a] border-zinc-300 dark:border-zinc-700 text-zinc-800 dark:text-zinc-300'
+                    } ${locked && allowRepeats !== val ? 'opacity-50' : ''}`}
+                  >
+                    {val ? 'Açık' : 'Kapalı'}
+                  </button>
+                );
+              })}
             </div>
           </div>
 
           <div className="space-y-2">
-            <label className="block text-xs font-bold text-zinc-600 dark:text-zinc-400 uppercase tracking-wider">
-              Tahmin Hakkı
-            </label>
-            <div className="grid grid-cols-2 gap-2">
-              {([8, 10] as const).map((cnt) => (
-                <button
-                  key={cnt}
-                  type="button"
-                  disabled={!isHost}
-                  onClick={() => {
-                    if (!isHost) return;
-                    sound.select();
-                    void patchGameState('maxAttempts', cnt);
-                  }}
-                  className={`py-2.5 rounded-full font-extrabold text-xs border transition ${
-                    isHost ? 'bento-press cursor-pointer' : 'cursor-default'
-                  } ${
-                    maxAttempts === cnt
-                      ? 'bg-violet-600 dark:bg-violet-500 border-violet-700 dark:border-violet-400 text-white shadow-[0_3px_0_#4c1d95]'
-                      : 'bg-zinc-100 dark:bg-[#27272a] border-zinc-300 dark:border-zinc-700 text-zinc-800 dark:text-zinc-300'
-                  }`}
-                >
-                  {cnt} Hak
-                </button>
-              ))}
+            <div className="flex items-center justify-between gap-2">
+              <label className="block text-xs font-bold text-zinc-600 dark:text-zinc-400 uppercase tracking-wider">
+                Tahmin Hakkı
+              </label>
+              {!canEditMaxAttempts && <LockedOptionBadge />}
+            </div>
+            <div
+              className="grid gap-2"
+              style={{
+                gridTemplateColumns: `repeat(${Math.min(4, Math.max(1, maxAttemptsOptions.length))}, minmax(0, 1fr))`,
+              }}
+            >
+              {maxAttemptsOptions.map((cnt) => {
+                const locked = !canEditMaxAttempts;
+                return (
+                  <button
+                    key={cnt}
+                    type="button"
+                    disabled={!isHost || locked}
+                    onClick={() => {
+                      if (!isHost || locked) return;
+                      sound.select();
+                      void patchGameState('maxAttempts', cnt);
+                    }}
+                    className={`py-2.5 rounded-full font-extrabold text-xs border transition ${
+                      isHost && !locked ? 'bento-press cursor-pointer' : 'cursor-default'
+                    } ${
+                      maxAttempts === cnt
+                        ? 'bg-violet-600 dark:bg-violet-500 border-violet-700 dark:border-violet-400 text-white shadow-[0_3px_0_#4c1d95]'
+                        : 'bg-zinc-100 dark:bg-[#27272a] border-zinc-300 dark:border-zinc-700 text-zinc-800 dark:text-zinc-300'
+                    } ${locked && maxAttempts !== cnt ? 'opacity-50' : ''}`}
+                  >
+                    {cnt} Hak
+                  </button>
+                );
+              })}
             </div>
           </div>
 
           <div className="space-y-2">
-            <label className="block text-xs font-bold text-zinc-600 dark:text-zinc-400 uppercase tracking-wider">
-              ⏱️ Tur Süresi
-            </label>
-            <div className="grid grid-cols-3 gap-2">
-              {ROUND_DURATION_OPTIONS.map((sec) => (
-                <button
-                  key={sec}
-                  type="button"
-                  disabled={!isHost}
-                  onClick={() => {
-                    if (!isHost) return;
-                    sound.select();
-                    void patchGameState('roundDurationSec', sec);
-                  }}
-                  className={`py-2.5 rounded-full font-extrabold text-xs border transition ${
-                    isHost ? 'bento-press cursor-pointer' : 'cursor-default'
-                  } ${
-                    roundDurationSec === sec
-                      ? 'bg-violet-600 dark:bg-violet-500 border-violet-700 dark:border-violet-400 text-white shadow-[0_3px_0_#4c1d95]'
-                      : 'bg-zinc-100 dark:bg-[#27272a] border-zinc-300 dark:border-zinc-700 text-zinc-800 dark:text-zinc-300'
-                  }`}
-                >
-                  {Math.round(sec / 60)} dk
-                </button>
-              ))}
+            <div className="flex items-center justify-between gap-2">
+              <label className="block text-xs font-bold text-zinc-600 dark:text-zinc-400 uppercase tracking-wider">
+                ⏱️ Tur Süresi
+              </label>
+              {!canEditRoundDuration && <LockedOptionBadge />}
+            </div>
+            <div
+              className="grid gap-2"
+              style={{
+                gridTemplateColumns: `repeat(${Math.min(4, Math.max(1, roundDurationOptions.length))}, minmax(0, 1fr))`,
+              }}
+            >
+              {roundDurationOptions.map((sec) => {
+                const locked = !canEditRoundDuration;
+                return (
+                  <button
+                    key={sec}
+                    type="button"
+                    disabled={!isHost || locked}
+                    onClick={() => {
+                      if (!isHost || locked) return;
+                      sound.select();
+                      void patchGameState('roundDurationSec', sec);
+                    }}
+                    className={`py-2.5 rounded-full font-extrabold text-xs border transition ${
+                      isHost && !locked ? 'bento-press cursor-pointer' : 'cursor-default'
+                    } ${
+                      roundDurationSec === sec
+                        ? 'bg-violet-600 dark:bg-violet-500 border-violet-700 dark:border-violet-400 text-white shadow-[0_3px_0_#4c1d95]'
+                        : 'bg-zinc-100 dark:bg-[#27272a] border-zinc-300 dark:border-zinc-700 text-zinc-800 dark:text-zinc-300'
+                    } ${locked && roundDurationSec !== sec ? 'opacity-50' : ''}`}
+                  >
+                    {formatDurationChip(sec)}
+                  </button>
+                );
+              })}
             </div>
           </div>
         </div>
@@ -1782,7 +1874,11 @@ export function CodeBreaker({
         {isHost ? (
           <button
             type="button"
-            disabled={mode === 'duel' && duelDisabled}
+            disabled={
+              !runtimeConfig.hasPlayableMode ||
+              !runtimeConfig.isModeSelectable(mode) ||
+              (mode === 'duel' && duelDisabled)
+            }
             onClick={() => void handleStartGame()}
             className="w-full py-3.5 rounded-full bg-violet-600 hover:bg-violet-500 dark:bg-violet-500 dark:hover:bg-violet-400 disabled:opacity-40 disabled:cursor-not-allowed font-display font-extrabold text-white shadow-[0_4px_0_#4c1d95] bento-press transition cursor-pointer"
           >
@@ -2556,7 +2652,7 @@ export function CodeBreaker({
       )}
 
       <GamePodium
-        subtitle={`🔐 ${mode === 'race' ? 'Ortak Kasa Yarışı' : 'Şifre Kur & Çöz'} • ${codeLength} Hane • ${Math.round(roundDurationSec / 60)} dk`}
+        subtitle={`🔐 ${mode === 'race' ? 'Ortak Kasa Yarışı' : 'Şifre Kur & Çöz'} • ${codeLength} Hane • ${formatDurationChip(roundDurationSec)}`}
         players={players}
         scores={state.scores || {}}
         accent="indigo"

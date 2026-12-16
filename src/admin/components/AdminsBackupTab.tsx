@@ -253,7 +253,7 @@ export function AdminsBackupTab({
                 Tümünü Varsayılana Sıfırla
               </div>
               <div className="text-[11px] text-rose-600/80 dark:text-rose-300/80">
-                9 oyun + sistem ayarlarını sıfırla
+                10 oyun + sistem ayarlarını sıfırla
               </div>
             </button>
           ) : (

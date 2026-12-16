@@ -16,7 +16,12 @@ import {
 } from '../../core/randomTopics';
 import { getMuted, setMuted, sound } from '../../core/sound';
 import { getNumParam } from '../../core/configSchema';
-import { useAppConfig, useGameParams } from '../../core/useAppConfig';
+import { useAppConfig, useGameRuntimeConfig } from '../../core/useAppConfig';
+import {
+  LockedOptionBadge,
+  ModeMaintenanceBanner,
+  SetupModeSelector,
+} from '../../core/components/GameSetupHelpers';
 import type { GameComponentProps } from '../../core/types';
 
 interface BluffItem {
@@ -27,9 +32,11 @@ interface BluffItem {
 
 interface BluffState {
   phase: 'setup' | 'loading' | 'question' | 'reveal' | 'finished';
+  modeId?: string;
   setupTopicMode?: 'custom' | 'mixed';
   setupTopic?: string;
   setupCustomCount?: string;
+  questionDurationSec?: number;
   topic: string;
   difficulty: DifficultyLevel;
   items: BluffItem[];
@@ -109,34 +116,64 @@ export function TrueOrBluff({
   room,
   uid,
   isHost,
+  showDraftModes,
   updateGameState,
   patchGameState,
   updateRoomStatus,
   promoteWaitingSpectators,
 }: GameComponentProps) {
   const { buildGameSnapshot } = useAppConfig();
-  const gameParams = useGameParams('true-or-bluff', room.gameState);
-  const questionDuration = getNumParam(gameParams, 'questionDurationSec', QUESTION_DURATION);
-  const defaultQuestionCount = getNumParam(gameParams, 'defaultQuestionCount', 10);
+  const runtime = useGameRuntimeConfig('true-or-bluff', room.gameState, { showDraftModes });
+  const gameParams = runtime.params;
+  const topicModeOpt = runtime.getOption<'custom' | 'mixed'>('topicMode');
+  const difficultyOpt = runtime.getOption<DifficultyLevel>('difficulty');
+  const countOpt = runtime.getOption<number>('questionCount');
+  const durationOpt = runtime.getOption<number>('questionDurationSec');
+
+  const defaultQuestionDuration =
+    durationOpt?.defaultValue ?? getNumParam(gameParams, 'questionDurationSec', QUESTION_DURATION);
+  const defaultQuestionCount = countOpt?.defaultValue ?? 10;
   const baseCorrectPoints = getNumParam(gameParams, 'baseCorrectPoints', 100);
   const speedBonusMax = getNumParam(gameParams, 'speedBonusMax', 0);
+  const wrongAnswerPenalty = getNumParam(gameParams, 'wrongAnswerPenalty', 0);
   const revealDurationSec = getNumParam(gameParams, 'revealDurationSec', 0);
 
   const [localTopicInput, setLocalTopicInput] = useState('');
-  const [localCustomCount, setLocalCustomCount] = useState<string>('');
   const [muted, setMutedState] = useState<boolean>(getMuted());
-  const [timeLeft, setTimeLeft] = useState<number>(questionDuration);
 
   const rawState = room.gameState as Partial<BluffState> | undefined;
   const state: BluffState = rawState?.phase
     ? { ...DEFAULT_STATE, ...(rawState as BluffState) }
-    : { ...DEFAULT_STATE, mainQuestionCount: defaultQuestionCount, roundEndIndex: defaultQuestionCount, ...(rawState || {}) };
+    : {
+        ...DEFAULT_STATE,
+        mainQuestionCount: defaultQuestionCount,
+        roundEndIndex: defaultQuestionCount,
+        questionDurationSec: defaultQuestionDuration,
+        ...(rawState || {}),
+      };
 
-  const topicMode: 'custom' | 'mixed' = state.setupTopicMode || 'custom';
-  const difficulty: DifficultyLevel = state.difficulty || 'medium';
-  const questionCount: number = state.mainQuestionCount || defaultQuestionCount;
+  const activeModeId = runtime.resolveMode(state.modeId);
+  const topicMode: 'custom' | 'mixed' = topicModeOpt
+    ? topicModeOpt.resolve(state.setupTopicMode)
+    : state.setupTopicMode || 'custom';
+  const difficulty: DifficultyLevel = difficultyOpt
+    ? difficultyOpt.resolve(state.difficulty)
+    : state.difficulty || 'medium';
+  const questionCount: number = countOpt
+    ? countOpt.resolve(state.mainQuestionCount)
+    : state.mainQuestionCount || defaultQuestionCount;
+  const selectedDurationSec: number = durationOpt
+    ? durationOpt.resolve(state.questionDurationSec)
+    : state.questionDurationSec || defaultQuestionDuration;
+  const questionDuration =
+    state.phase === 'setup'
+      ? selectedDurationSec
+      : typeof state.questionDurationSec === 'number' && state.questionDurationSec >= 5
+      ? state.questionDurationSec
+      : selectedDurationSec;
+
+  const [timeLeft, setTimeLeft] = useState<number>(questionDuration);
   const displayTopicInput = isHost ? localTopicInput : state.setupTopic || '';
-  const displayCustomCount = isHost ? localCustomCount : state.setupCustomCount || '';
 
   const players = Object.values(room.players || {});
   const currentItem = state.items?.[state.currentIndex];
@@ -186,7 +223,6 @@ export function TrueOrBluff({
   useEffect(() => {
     if (state.phase === 'setup') {
       setLocalTopicInput(state.setupTopic || '');
-      setLocalCustomCount(state.setupCustomCount || '');
     }
     if (state.phase === 'setup' || state.phase === 'loading') {
       streakRef.current = 0;
@@ -202,15 +238,6 @@ export function TrueOrBluff({
     }, 250);
     return () => clearTimeout(timer);
   }, [isHost, state.phase, localTopicInput, state.setupTopic]);
-
-  useEffect(() => {
-    if (!isHost || state.phase !== 'setup') return;
-    if (localCustomCount === (state.setupCustomCount || '')) return;
-    const timer = setTimeout(() => {
-      void patchGameState('setupCustomCount', localCustomCount);
-    }, 250);
-    return () => clearTimeout(timer);
-  }, [isHost, state.phase, localCustomCount, state.setupCustomCount]);
 
   useEffect(() => {
     if (state.phase !== 'question' || !state.questionStartedAt) {
@@ -286,15 +313,17 @@ export function TrueOrBluff({
     overrideTopic?: string,
     overrideDifficulty?: DifficultyLevel
   ) {
+    if (!runtime.hasPlayableMode || !activeModeId) return;
+    const resolvedTopicMode = topicModeOpt ? topicModeOpt.resolve(topicMode) : topicMode;
     const cleanTopic =
-      overrideTopic ?? (topicMode === 'mixed' ? MIXED_TOPIC_LABEL : localTopicInput.trim());
-    const chosenDifficulty = overrideDifficulty ?? difficulty;
-    const trimmedCount = localCustomCount.trim();
-    const parsedCount = Math.floor(Number(trimmedCount));
-    const targetCount =
-      trimmedCount && Number.isFinite(parsedCount)
-        ? Math.min(30, Math.max(1, parsedCount))
-        : questionCount;
+      overrideTopic ?? (resolvedTopicMode === 'mixed' ? MIXED_TOPIC_LABEL : localTopicInput.trim());
+    const chosenDifficulty = difficultyOpt
+      ? difficultyOpt.resolve(overrideDifficulty ?? difficulty)
+      : overrideDifficulty ?? difficulty;
+    const targetCount = countOpt ? countOpt.resolve(questionCount) : questionCount;
+    const targetDurationSec = durationOpt
+      ? durationOpt.resolve(selectedDurationSec)
+      : selectedDurationSec;
     if (!cleanTopic || !isHost || busyRef.current) return;
     busyRef.current = true;
 
@@ -304,15 +333,18 @@ export function TrueOrBluff({
 
     const mixed = isMixedTopic(cleanTopic);
     const totalToFetch = targetCount + 6;
+    const matchSnapshot = buildGameSnapshot('true-or-bluff', activeModeId);
 
     await updateGameState({
       ...DEFAULT_STATE,
       phase: 'loading',
+      modeId: activeModeId,
       topic: cleanTopic,
       difficulty: chosenDifficulty,
+      questionDurationSec: targetDurationSec,
       mainQuestionCount: targetCount,
       roundEndIndex: targetCount,
-      configSnapshot: buildGameSnapshot('true-or-bluff'),
+      configSnapshot: matchSnapshot,
     });
 
     try {
@@ -367,28 +399,33 @@ Sadece şu JSON formatında yanıt ver:
 
       await updateGameState({
         phase: 'question',
+        modeId: activeModeId,
         topic: cleanTopic,
         difficulty: chosenDifficulty,
+        questionDurationSec: targetDurationSec,
         items: preparedItems,
         mainQuestionCount: actualMainCount,
         roundEndIndex: actualMainCount,
         currentIndex: 0,
         questionStartedAt: Date.now(),
         answers: {},
+        answerTimes: {},
         scores: initialScores,
         tiedPlayerIds: [],
         error: '',
+        configSnapshot: matchSnapshot,
       });
     } catch (err) {
       if (!mountedRef.current || controller.signal.aborted) return;
       await updateGameState({
         ...DEFAULT_STATE,
         phase: 'setup',
-        setupTopicMode: topicMode,
+        modeId: activeModeId,
+        setupTopicMode: resolvedTopicMode,
         setupTopic: localTopicInput,
-        setupCustomCount: localCustomCount,
         difficulty: chosenDifficulty,
-        mainQuestionCount: questionCount,
+        questionDurationSec: targetDurationSec,
+        mainQuestionCount: targetCount,
         error: (err as Error).message,
       });
     } finally {
@@ -423,7 +460,8 @@ Sadece şu JSON formatında yanıt ver:
       const updatedScores = { ...latest.scores };
       const eligibleIds = new Set(eligiblePlayersRef.current.map((p) => p.uid));
       Object.entries(latest.answers || {}).forEach(([playerUid, ans]) => {
-        if (eligibleIds.has(playerUid) && ans === latestItem.isTrue) {
+        if (!eligibleIds.has(playerUid)) return;
+        if (ans === latestItem.isTrue) {
           let speedBonus = 0;
           if (speedBonusMax > 0 && latest.questionStartedAt) {
             const ansAt = latest.answerTimes?.[playerUid] ?? Date.now();
@@ -433,6 +471,11 @@ Sadece şu JSON formatında yanıt ver:
           }
           updatedScores[playerUid] =
             (updatedScores[playerUid] || 0) + baseCorrectPoints + speedBonus;
+        } else if (wrongAnswerPenalty > 0) {
+          updatedScores[playerUid] = Math.max(
+            0,
+            (updatedScores[playerUid] || 0) - wrongAnswerPenalty
+          );
         }
       });
 
@@ -618,8 +661,19 @@ Sadece şu JSON formatında yanıt ver:
 
   // --- EKRAN 1: KURULUM (CANLI İZLENEBİLİR) ---
   if (state.phase === 'setup') {
-    const canStart = topicMode === 'mixed' || Boolean(displayTopicInput.trim());
+    const canStart =
+      runtime.hasPlayableMode && (topicMode === 'mixed' || Boolean(displayTopicInput.trim()));
     const selectedDiffMeta = getDifficultyMeta(difficulty);
+    const topicModeEditable = isHost && (topicModeOpt?.allowHostOverride ?? true);
+    const diffEditable = isHost && (difficultyOpt?.allowHostOverride ?? true);
+    const countEditable = isHost && (countOpt?.allowHostOverride ?? true);
+    const durationEditable = isHost && (durationOpt?.allowHostOverride ?? true);
+    const availableTopicModes = topicModeOpt?.options ?? ['custom', 'mixed'];
+    const availableDiffs = DIFFICULTY_OPTIONS.filter((opt) =>
+      (difficultyOpt?.options ?? ['easy', 'medium', 'hard']).includes(opt.id)
+    );
+    const availableCounts = countOpt?.options ?? [5, 10, 15, 20];
+    const availableDurations = durationOpt?.options ?? [10, 15, 20, 30];
 
     return (
       <div className="space-y-5 animate-fade-in-up">
@@ -647,6 +701,23 @@ Sadece şu JSON formatında yanıt ver:
           </div>
         </div>
 
+        {!runtime.hasPlayableMode && (
+          <ModeMaintenanceBanner message={runtime.maintenanceBannerMessage} />
+        )}
+
+        {runtime.visibleModes.length > 0 && (
+          <SetupModeSelector
+            modes={runtime.visibleModes}
+            selectedModeId={activeModeId}
+            isHost={isHost}
+            accent="amber"
+            onSelect={(id) => {
+              sound.select();
+              void patchGameState('modeId', id);
+            }}
+          />
+        )}
+
         {state.error && (
           <div className="p-3.5 rounded-2xl bg-rose-100 dark:bg-rose-500/15 border border-rose-300 dark:border-rose-500/40 text-rose-800 dark:text-rose-200 text-sm font-medium animate-shake">
             Hata: {state.error}
@@ -655,46 +726,60 @@ Sadece şu JSON formatında yanıt ver:
 
         <div className="space-y-4">
           <p className="text-zinc-700 dark:text-zinc-300 text-sm font-medium">
-            Ekrana kulağa tuhaf gelen iddialar gelecek. Hangisi gerçekten yaşanmış, hangisi ustaca bir blöf? 15 saniyede karar ver!
+            Ekrana kulağa tuhaf gelen iddialar gelecek. Hangisi gerçekten yaşanmış, hangisi ustaca bir blöf? <b>{selectedDurationSec} saniyede</b> karar ver!
           </p>
 
-          <div className="grid grid-cols-2 gap-2.5">
-            <button
-              type="button"
-              disabled={!isHost}
-              onClick={() => {
-                if (!isHost) return;
-                sound.select();
-                void patchGameState('setupTopicMode', 'custom');
-              }}
-              className={`py-3 px-4 rounded-2xl border font-extrabold text-sm transition ${
-                isHost ? 'bento-press cursor-pointer' : 'cursor-default'
-              } ${
-                topicMode === 'custom'
-                  ? 'bg-amber-500 border-amber-600 dark:border-amber-400 text-zinc-950 shadow-[0_3px_0_#9a3412]'
-                  : 'bg-zinc-100 dark:bg-[#27272a] border-zinc-300 dark:border-zinc-700 text-zinc-800 dark:text-zinc-300'
-              }`}
-            >
-              ✍️ Konu Yaz
-            </button>
-            <button
-              type="button"
-              disabled={!isHost}
-              onClick={() => {
-                if (!isHost) return;
-                sound.select();
-                void patchGameState('setupTopicMode', 'mixed');
-              }}
-              className={`py-3 px-4 rounded-2xl border font-extrabold text-sm transition ${
-                isHost ? 'bento-press cursor-pointer' : 'cursor-default'
-              } ${
-                topicMode === 'mixed'
-                  ? 'bg-amber-500 border-amber-600 dark:border-amber-400 text-zinc-950 shadow-[0_3px_0_#9a3412]'
-                  : 'bg-zinc-100 dark:bg-[#27272a] border-zinc-300 dark:border-zinc-700 text-zinc-800 dark:text-zinc-300'
-              }`}
-            >
-              {MIXED_TOPIC_LABEL}
-            </button>
+          <div className="space-y-2">
+            {!(topicModeOpt?.allowHostOverride ?? true) && (
+              <div className="flex items-center justify-between">
+                <span className="text-xs font-bold text-zinc-600 dark:text-zinc-400 uppercase tracking-wider">
+                  Konu Modu
+                </span>
+                <LockedOptionBadge />
+              </div>
+            )}
+            <div className={`grid gap-2.5 ${availableTopicModes.length === 1 ? 'grid-cols-1' : 'grid-cols-2'}`}>
+              {availableTopicModes.includes('custom') && (
+                <button
+                  type="button"
+                  disabled={!topicModeEditable}
+                  onClick={() => {
+                    if (!topicModeEditable) return;
+                    sound.select();
+                    void patchGameState('setupTopicMode', 'custom');
+                  }}
+                  className={`py-3 px-4 rounded-2xl border font-extrabold text-sm transition ${
+                    topicModeEditable ? 'bento-press cursor-pointer' : 'cursor-default'
+                  } ${
+                    topicMode === 'custom'
+                      ? 'bg-amber-500 border-amber-600 dark:border-amber-400 text-zinc-950 shadow-[0_3px_0_#9a3412]'
+                      : 'bg-zinc-100 dark:bg-[#27272a] border-zinc-300 dark:border-zinc-700 text-zinc-800 dark:text-zinc-300'
+                  }`}
+                >
+                  ✍️ Konu Yaz
+                </button>
+              )}
+              {availableTopicModes.includes('mixed') && (
+                <button
+                  type="button"
+                  disabled={!topicModeEditable}
+                  onClick={() => {
+                    if (!topicModeEditable) return;
+                    sound.select();
+                    void patchGameState('setupTopicMode', 'mixed');
+                  }}
+                  className={`py-3 px-4 rounded-2xl border font-extrabold text-sm transition ${
+                    topicModeEditable ? 'bento-press cursor-pointer' : 'cursor-default'
+                  } ${
+                    topicMode === 'mixed'
+                      ? 'bg-amber-500 border-amber-600 dark:border-amber-400 text-zinc-950 shadow-[0_3px_0_#9a3412]'
+                      : 'bg-zinc-100 dark:bg-[#27272a] border-zinc-300 dark:border-zinc-700 text-zinc-800 dark:text-zinc-300'
+                  }`}
+                >
+                  {MIXED_TOPIC_LABEL}
+                </button>
+              )}
+            </div>
           </div>
 
           {topicMode === 'custom' ? (
@@ -724,24 +809,27 @@ Sadece şu JSON formatında yanıt ver:
 
           {/* ZORLUK SEVİYESİ SEÇİMİ */}
           <div className="space-y-2">
-            <label className="block text-xs font-bold text-zinc-600 dark:text-zinc-400 uppercase tracking-wider">
-              Zorluk Seviyesi
-            </label>
-            <div className="grid grid-cols-3 gap-2.5">
-              {DIFFICULTY_OPTIONS.map((opt) => {
+            <div className="flex items-center justify-between gap-2">
+              <label className="block text-xs font-bold text-zinc-600 dark:text-zinc-400 uppercase tracking-wider">
+                Zorluk Seviyesi
+              </label>
+              {!(difficultyOpt?.allowHostOverride ?? true) && <LockedOptionBadge />}
+            </div>
+            <div className="flex flex-wrap gap-2">
+              {availableDiffs.map((opt) => {
                 const isSelected = difficulty === opt.id;
                 return (
                   <button
                     key={opt.id}
                     type="button"
-                    disabled={!isHost}
+                    disabled={!diffEditable}
                     onClick={() => {
-                      if (!isHost) return;
+                      if (!diffEditable) return;
                       sound.select();
                       void patchGameState('difficulty', opt.id);
                     }}
-                    className={`py-2.5 px-3 rounded-full font-extrabold text-xs sm:text-sm border transition flex items-center justify-center gap-1.5 ${
-                      isHost ? 'bento-press cursor-pointer' : 'cursor-default'
+                    className={`flex-1 min-w-[90px] py-2.5 px-3 rounded-full font-extrabold text-xs sm:text-sm border transition flex items-center justify-center gap-1.5 ${
+                      diffEditable ? 'bento-press cursor-pointer' : 'cursor-default'
                     } ${
                       isSelected
                         ? 'bg-amber-500 border-amber-600 dark:border-amber-400 text-zinc-950 shadow-[0_3px_0_#9a3412]'
@@ -759,52 +847,69 @@ Sadece şu JSON formatında yanıt ver:
             </p>
           </div>
 
-          <div className="space-y-2">
-            <label className="block text-xs font-bold text-zinc-600 dark:text-zinc-400 uppercase tracking-wider">
-              Tur Sayısı
-            </label>
-            <div className="grid grid-cols-4 gap-2.5">
-              {[10, 15, 20].map((count) => (
-                <button
-                  key={count}
-                  type="button"
-                  disabled={!isHost}
-                  onClick={() => {
-                    if (!isHost) return;
-                    setLocalCustomCount('');
-                    sound.select();
-                    void patchGameState('mainQuestionCount', count);
-                    void patchGameState('setupCustomCount', '');
-                  }}
-                  className={`py-2.5 rounded-full font-extrabold text-sm border transition ${
-                    isHost ? 'bento-press cursor-pointer' : 'cursor-default'
-                  } ${
-                    !displayCustomCount && questionCount === count
-                      ? 'bg-amber-500 border-amber-600 dark:border-amber-400 text-zinc-950 shadow-[0_3px_0_#9a3412]'
-                      : 'bg-zinc-100 dark:bg-[#27272a] border-zinc-300 dark:border-zinc-700 text-zinc-800 dark:text-zinc-300'
-                  }`}
-                >
-                  {count}
-                </button>
-              ))}
-              <input
-                type="number"
-                min={1}
-                max={30}
-                readOnly={!isHost}
-                value={displayCustomCount}
-                onChange={(e) => {
-                  if (isHost) setLocalCustomCount(e.target.value);
-                }}
-                placeholder="Özel"
-                className={`py-2.5 px-3 rounded-full text-center font-bold text-sm border bg-zinc-100 dark:bg-[#27272a] text-zinc-900 dark:text-white focus:outline-none transition ${
-                  !isHost ? 'cursor-default' : ''
-                } ${
-                  displayCustomCount
-                    ? 'border-amber-600 dark:border-amber-400 ring-2 ring-amber-500/30'
-                    : 'border-zinc-300 dark:border-zinc-700 placeholder-zinc-500'
-                }`}
-              />
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+            <div className="space-y-2">
+              <div className="flex items-center justify-between gap-2">
+                <label className="block text-xs font-bold text-zinc-600 dark:text-zinc-400 uppercase tracking-wider">
+                  Tur Sayısı
+                </label>
+                {!(countOpt?.allowHostOverride ?? true) && <LockedOptionBadge />}
+              </div>
+              <div className="flex flex-wrap gap-2">
+                {availableCounts.map((count) => (
+                  <button
+                    key={count}
+                    type="button"
+                    disabled={!countEditable}
+                    onClick={() => {
+                      if (!countEditable) return;
+                      sound.select();
+                      void patchGameState('mainQuestionCount', count);
+                    }}
+                    className={`flex-1 min-w-[56px] py-2.5 px-3 rounded-full font-extrabold text-sm border transition ${
+                      countEditable ? 'bento-press cursor-pointer' : 'cursor-default'
+                    } ${
+                      questionCount === count
+                        ? 'bg-amber-500 border-amber-600 dark:border-amber-400 text-zinc-950 shadow-[0_3px_0_#9a3412]'
+                        : 'bg-zinc-100 dark:bg-[#27272a] border-zinc-300 dark:border-zinc-700 text-zinc-800 dark:text-zinc-300'
+                    }`}
+                  >
+                    {count}
+                  </button>
+                ))}
+              </div>
+            </div>
+
+            <div className="space-y-2">
+              <div className="flex items-center justify-between gap-2">
+                <label className="block text-xs font-bold text-zinc-600 dark:text-zinc-400 uppercase tracking-wider">
+                  ⏱️ Karar Süresi
+                </label>
+                {!(durationOpt?.allowHostOverride ?? true) && <LockedOptionBadge />}
+              </div>
+              <div className="flex flex-wrap gap-2">
+                {availableDurations.map((sec) => (
+                  <button
+                    key={sec}
+                    type="button"
+                    disabled={!durationEditable}
+                    onClick={() => {
+                      if (!durationEditable) return;
+                      sound.select();
+                      void patchGameState('questionDurationSec', sec);
+                    }}
+                    className={`flex-1 min-w-[64px] py-2.5 px-3 rounded-full font-extrabold text-sm border transition ${
+                      durationEditable ? 'bento-press cursor-pointer' : 'cursor-default'
+                    } ${
+                      selectedDurationSec === sec
+                        ? 'bg-amber-500 border-amber-600 dark:border-amber-400 text-zinc-950 shadow-[0_3px_0_#9a3412]'
+                        : 'bg-zinc-100 dark:bg-[#27272a] border-zinc-300 dark:border-zinc-700 text-zinc-800 dark:text-zinc-300'
+                    }`}
+                  >
+                    {sec} sn
+                  </button>
+                ))}
+              </div>
             </div>
           </div>
 

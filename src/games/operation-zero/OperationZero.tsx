@@ -1,12 +1,17 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { doc, runTransaction } from 'firebase/firestore';
 import { syncedNow } from '../../core/clock';
-import { getBoolParam, getNumParam, getStrParam } from '../../core/configSchema';
+import { getBoolParam } from '../../core/configSchema';
 import { GamePodium } from '../../core/components/GameUI';
+import {
+  LockedOptionBadge,
+  ModeMaintenanceBanner,
+  SetupModeSelector,
+} from '../../core/components/GameSetupHelpers';
 import { db } from '../../core/firebase';
 import { sound } from '../../core/sound';
 import type { GameComponentProps, GameOutcome, Room } from '../../core/types';
-import { useAppConfig, useGameParams } from '../../core/useAppConfig';
+import { useAppConfig, useGameRuntimeConfig } from '../../core/useAppConfig';
 import { usePrivateSecret } from '../../core/usePrivateSecret';
 import { ExpertManualView } from './ExpertManualView';
 import {
@@ -105,25 +110,21 @@ function formatClock(sec: number): string {
   return `${String(m).padStart(2, '0')}:${String(s).padStart(2, '0')}`;
 }
 
+function formatOpTimeLabel(sec: number): string {
+  if (sec % 60 === 0) return `${Math.round(sec / 60)} dk`;
+  return `${sec} sn`;
+}
+
 function normalizeDifficulty(raw: unknown): OperationDifficulty {
   if (raw === 'easy' || raw === 'hard') return raw;
   return 'medium';
-}
-
-function normalizeModuleCount(raw: unknown): 3 | 4 | 5 {
-  const n = Number(raw);
-  if (n === 3 || n === 5) return n;
-  return 4;
-}
-
-function normalizeMaxStrikes(raw: unknown): 2 | 3 {
-  return Number(raw) === 2 ? 2 : 3;
 }
 
 export function OperationZero({
   room,
   uid,
   isHost,
+  showDraftModes,
   roomSyncMeta,
   updateGameState,
   patchGameState,
@@ -131,20 +132,25 @@ export function OperationZero({
   writePlayerSecrets,
   clearPlayerSecrets,
 }: GameComponentProps) {
-  const { config: appConfig } = useAppConfig();
-  const gameParams = useGameParams('operation-zero', room.gameState);
+  const { config: appConfig, buildGameSnapshot } = useAppConfig();
+  const runtime = useGameRuntimeConfig('operation-zero', room.gameState, { showDraftModes });
+  const gameParams = runtime.params;
+  const difficultyOpt = runtime.getOption<OperationDifficulty>('difficulty');
+  const moduleCountOpt = runtime.getOption<number>('moduleCount');
+  const timeLimitOpt = runtime.getOption<number>('timeLimitSec');
+  const maxStrikesOpt = runtime.getOption<number>('maxStrikes');
 
-  const defaultTimeSec = getNumParam(gameParams, 'defaultTimeSec', 240);
-  const defaultModuleCount = normalizeModuleCount(
-    getNumParam(gameParams, 'defaultModuleCount', 4)
-  );
-  const defaultMaxStrikes = normalizeMaxStrikes(
-    getNumParam(gameParams, 'defaultMaxStrikes', 3)
-  );
-  const defaultDifficulty = normalizeDifficulty(
-    getStrParam(gameParams, 'defaultDifficulty', 'medium')
-  );
+  const defaultTimeSec = timeLimitOpt?.defaultValue ?? 240;
+  const defaultModuleCount = moduleCountOpt?.defaultValue ?? 4;
+  const defaultMaxStrikes = maxStrikesOpt?.defaultValue ?? 3;
+  const defaultDifficulty = normalizeDifficulty(difficultyOpt?.defaultValue ?? 'medium');
   const allowRolePick = getBoolParam(gameParams, 'allowRolePick', true);
+
+  const activeModeId = runtime.resolveMode((room.gameState as OperationZeroState | undefined)?.modeId);
+  const activeModuleTypes = useMemo<ModuleType[]>(
+    () => runtime.activeModules.map((m) => m.id as ModuleType),
+    [runtime.activeModules]
+  );
 
   const gs = (room.gameState || {}) as OperationZeroState;
   const players = useMemo(() => Object.values(room.players || {}), [room.players]);
@@ -922,6 +928,10 @@ export function OperationZero({
   // --- KURULUMDAN VEYA TEKRAR OYNADAN MAÇ BAŞLAT ---
   async function handleStartMission() {
     if (!isHost || starting) return;
+    if (!runtime.hasPlayableMode || activeModuleTypes.length === 0) {
+      setStartError(runtime.maintenanceBannerMessage || 'Operasyon şu an bakımda.');
+      return;
+    }
     if (players.length < 2) {
       setStartError('Operasyonu başlatmak için odada en az 2 aktif oyuncu olmalı.');
       return;
@@ -939,13 +949,21 @@ export function OperationZero({
     sound.swoosh();
 
     try {
-      const difficulty = normalizeDifficulty(gs.difficulty ?? defaultDifficulty);
-      const moduleCount = normalizeModuleCount(gs.moduleCount ?? defaultModuleCount);
-      const timeLimitSec =
-        typeof gs.timeLimitSec === 'number' && gs.timeLimitSec >= 90
-          ? gs.timeLimitSec
-          : defaultTimeSec;
-      const maxStrikes = normalizeMaxStrikes(gs.maxStrikes ?? defaultMaxStrikes);
+      const difficulty = difficultyOpt
+        ? difficultyOpt.resolve(gs.difficulty)
+        : normalizeDifficulty(gs.difficulty ?? defaultDifficulty);
+      const requestedModuleCount = moduleCountOpt
+        ? moduleCountOpt.resolve(gs.moduleCount)
+        : gs.moduleCount ?? defaultModuleCount;
+      const moduleCount = Math.max(1, Math.min(requestedModuleCount, activeModuleTypes.length));
+      const timeLimitSec = timeLimitOpt
+        ? timeLimitOpt.resolve(gs.timeLimitSec)
+        : typeof gs.timeLimitSec === 'number' && gs.timeLimitSec >= 90
+        ? gs.timeLimitSec
+        : defaultTimeSec;
+      const maxStrikes = maxStrikesOpt
+        ? maxStrikesOpt.resolve(gs.maxStrikes)
+        : gs.maxStrikes ?? defaultMaxStrikes;
 
       let chosenTechUid = '';
       if (
@@ -959,11 +977,12 @@ export function OperationZero({
         chosenTechUid = players[Math.floor(Math.random() * players.length)].uid;
       }
 
-      // Her yeni maçta benzersiz tohumla taze dinamik kılavuz + cihaz + çözümler
+      // Her yeni maçta benzersiz tohumla yalnızca aktif cihaz modüllerinden taze dinamik kılavuz + cihaz + çözümler
       const pkg = generateMissionPackage({
         moduleCount,
         difficulty,
         seed: createRandomSeed(),
+        allowedTypes: activeModuleTypes,
       });
 
       const activeTypes = pkg.modules.map((m) => m.type);
@@ -1013,11 +1032,12 @@ export function OperationZero({
       // Temiz yeni gameState: önceki maçın outcome/scores/trophyAwarded/matchSummary alanları tamamen sıfırlanır
       await updateGameState({
         phase: 'playing',
+        modeId: activeModeId || 'standard',
         briefingPassed: true,
         matchId,
         manualRevision: pkg.manual.revision,
         difficulty,
-        moduleCount,
+        moduleCount: pkg.modules.length,
         timeLimitSec,
         maxStrikes,
         selectedTechnician: gs.selectedTechnician || 'random',
@@ -1033,6 +1053,7 @@ export function OperationZero({
           kind: 'info',
           text: `Operasyon başladı (Kılavuz Rev. ${pkg.manual.revision})! İletişime geçin.`,
         },
+        configSnapshot: buildGameSnapshot('operation-zero', activeModeId || 'standard'),
       });
     } catch (err: unknown) {
       console.error('OperationZero start failed:', err);
@@ -1420,16 +1441,35 @@ export function OperationZero({
   // 1. KURULUM EKRANI (Canlı Kurulum Standardı: Misafirler salt-okunur görür)
   // =========================================================================
   if (!gs.phase || gs.phase === 'setup') {
-    const activeDifficulty = normalizeDifficulty(gs.difficulty ?? defaultDifficulty);
-    const activeModCount = normalizeModuleCount(gs.moduleCount ?? defaultModuleCount);
-    const activeTime =
-      typeof gs.timeLimitSec === 'number' ? gs.timeLimitSec : defaultTimeSec;
-    const activeMaxStrikes = normalizeMaxStrikes(gs.maxStrikes ?? defaultMaxStrikes);
+    const activeDifficulty = difficultyOpt
+      ? difficultyOpt.resolve(gs.difficulty)
+      : normalizeDifficulty(gs.difficulty ?? defaultDifficulty);
+    const activeModCount = moduleCountOpt
+      ? moduleCountOpt.resolve(gs.moduleCount)
+      : gs.moduleCount ?? defaultModuleCount;
+    const activeTime = timeLimitOpt
+      ? timeLimitOpt.resolve(gs.timeLimitSec)
+      : typeof gs.timeLimitSec === 'number'
+      ? gs.timeLimitSec
+      : defaultTimeSec;
+    const activeMaxStrikes = maxStrikesOpt
+      ? maxStrikesOpt.resolve(gs.maxStrikes)
+      : gs.maxStrikes ?? defaultMaxStrikes;
     const activeTechPick = allowRolePick ? gs.selectedTechnician || 'random' : 'random';
-    const timeChoices = Array.from(new Set([...TIME_OPTIONS, defaultTimeSec])).sort(
-      (a, b) => a - b
+    const diffEditable = isHost && (difficultyOpt?.allowHostOverride ?? true);
+    const modCountEditable = isHost && (moduleCountOpt?.allowHostOverride ?? true);
+    const timeEditable = isHost && (timeLimitOpt?.allowHostOverride ?? true);
+    const strikeEditable = isHost && (maxStrikesOpt?.allowHostOverride ?? true);
+    const availableDiffs = DIFFICULTY_OPTIONS.filter((opt) =>
+      (difficultyOpt?.options ?? ['easy', 'medium', 'hard']).includes(opt.id)
     );
+    const availableModCounts = moduleCountOpt?.options ?? [...MODULE_COUNT_OPTIONS];
+    const availableTimes = timeLimitOpt?.options ?? [...TIME_OPTIONS];
+    const availableStrikes = maxStrikesOpt?.options ?? [...STRIKE_OPTIONS];
     const expertsPlanned = Math.max(1, players.length - 1);
+    const isModuleCountClamped =
+      activeModuleTypes.length > 0 && activeModCount > activeModuleTypes.length;
+    const hasRestrictedModules = runtime.allModules.some((m) => m.status !== 'active');
 
     return (
       <div className="space-y-5 animate-fade-in-up">
@@ -1453,6 +1493,55 @@ export function OperationZero({
               </span>
             )}
           </div>
+
+          {!runtime.hasPlayableMode && (
+            <ModeMaintenanceBanner message={runtime.maintenanceBannerMessage} />
+          )}
+
+          {runtime.visibleModes.length > 0 && (
+            <SetupModeSelector
+              modes={runtime.visibleModes}
+              selectedModeId={activeModeId}
+              isHost={isHost}
+              accent="rose"
+              onSelect={(id) => {
+                sound.select();
+                void patchGameState('modeId', id);
+              }}
+            />
+          )}
+
+          {/* AKTİF CİHAZ MODÜLLERİ ÖZETİ (Modüllerden biri bakımda/gizliyse göster) */}
+          {hasRestrictedModules && runtime.visibleModules.length > 0 && (
+            <div className="p-3.5 rounded-2xl bg-zinc-50 dark:bg-zinc-900/70 border border-zinc-200 dark:border-zinc-800 space-y-2">
+              <div className="text-[11px] font-extrabold uppercase tracking-wider text-zinc-600 dark:text-zinc-400">
+                🔌 Cihaz Modül Havuzu ({activeModuleTypes.length}/{runtime.allModules.length} aktif)
+              </div>
+              <div className="flex flex-wrap gap-1.5">
+                {runtime.visibleModules.map((mod) => {
+                  const isMaint = mod.status === 'maintenance';
+                  return (
+                    <span
+                      key={mod.id}
+                      title={isMaint ? mod.maintenanceMessage : mod.description}
+                      className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-full text-[11px] font-bold border ${
+                        isMaint
+                          ? 'bg-amber-500/12 border-amber-400/50 text-amber-800 dark:text-amber-200'
+                          : mod.isDraftPreview
+                          ? 'bg-indigo-500/12 border-indigo-400/50 text-indigo-700 dark:text-indigo-300'
+                          : 'bg-emerald-500/12 border-emerald-400/40 text-emerald-800 dark:text-emerald-200'
+                      }`}
+                    >
+                      <span>{mod.icon}</span>
+                      <span>{mod.label}</span>
+                      {isMaint && <span className="text-[10px]">• Bakımda</span>}
+                      {mod.isDraftPreview && <span className="text-[10px]">• 👁️ Taslak</span>}
+                    </span>
+                  );
+                })}
+              </div>
+            </div>
+          )}
 
           {/* SESLİ SOHBET HATIRLATMASI */}
           {appConfig.features.voiceChatEnabled && voiceActiveCount < players.length && (
@@ -1521,32 +1610,37 @@ export function OperationZero({
               <div className="inline-flex items-center gap-2 px-3.5 py-2 rounded-2xl bg-indigo-500/12 border border-indigo-400/40 text-xs font-extrabold text-indigo-800 dark:text-indigo-200">
                 <span>🎲</span>
                 <span>Teknisyen oyun başında otomatik rastgele seçilir</span>
+                <LockedOptionBadge />
               </div>
             )}
           </div>
 
           {/* ZORLUK */}
           <div className="space-y-2">
-            <label className="text-xs font-extrabold uppercase tracking-wider text-zinc-600 dark:text-zinc-400">
-              ⚡ Zorluk Seviyesi
-            </label>
-            <div className="grid grid-cols-3 gap-2">
-              {DIFFICULTY_OPTIONS.map((opt) => {
+            <div className="flex items-center justify-between gap-2">
+              <label className="text-xs font-extrabold uppercase tracking-wider text-zinc-600 dark:text-zinc-400">
+                ⚡ Zorluk Seviyesi
+              </label>
+              {!(difficultyOpt?.allowHostOverride ?? true) && <LockedOptionBadge />}
+            </div>
+            <div className="flex flex-wrap gap-2">
+              {availableDiffs.map((opt) => {
                 const selected = activeDifficulty === opt.id;
                 return (
                   <button
                     key={opt.id}
                     type="button"
-                    disabled={!isHost}
+                    disabled={!diffEditable}
                     onClick={() => {
+                      if (!diffEditable) return;
                       sound.select();
                       void patchGameState('difficulty', opt.id);
                     }}
-                    className={`p-3 rounded-2xl border text-left transition ${
+                    className={`flex-1 min-w-[100px] p-3 rounded-2xl border text-left transition ${
                       selected
                         ? 'bg-indigo-600/15 dark:bg-indigo-500/20 border-indigo-500 ring-2 ring-indigo-500/25'
                         : 'bg-zinc-50 dark:bg-zinc-900/70 border-zinc-200 dark:border-zinc-800'
-                    } ${isHost ? 'cursor-pointer hover:border-indigo-400' : 'cursor-default'}`}
+                    } ${diffEditable ? 'cursor-pointer hover:border-indigo-400' : 'cursor-default'}`}
                   >
                     <div className="text-xs sm:text-sm font-black text-zinc-900 dark:text-white">
                       {opt.label}
@@ -1563,57 +1657,75 @@ export function OperationZero({
           {/* MODÜL SAYISI, SÜRE VE HATA HAKKI */}
           <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
             <div className="space-y-2">
-              <label className="text-xs font-extrabold uppercase tracking-wider text-zinc-600 dark:text-zinc-400">
-                🧩 Modül Sayısı
-              </label>
-              <div className="grid grid-cols-3 gap-1.5">
-                {MODULE_COUNT_OPTIONS.map((count) => {
+              <div className="flex items-center justify-between gap-1">
+                <label className="text-xs font-extrabold uppercase tracking-wider text-zinc-600 dark:text-zinc-400">
+                  🧩 Modül Sayısı
+                </label>
+                {!(moduleCountOpt?.allowHostOverride ?? true) && <LockedOptionBadge />}
+              </div>
+              <div className="flex flex-wrap gap-1.5">
+                {availableModCounts.map((count) => {
                   const selected = activeModCount === count;
+                  const exceedsActive =
+                    activeModuleTypes.length > 0 && count > activeModuleTypes.length;
                   return (
                     <button
                       key={count}
                       type="button"
-                      disabled={!isHost}
+                      disabled={!modCountEditable || exceedsActive}
                       onClick={() => {
+                        if (!modCountEditable || exceedsActive) return;
                         sound.select();
                         void patchGameState('moduleCount', count);
                       }}
-                      className={`py-2.5 rounded-xl border font-mono text-sm font-black transition ${
-                        selected
+                      className={`flex-1 min-w-[44px] py-2.5 px-2 rounded-xl border font-mono text-sm font-black transition ${
+                        exceedsActive
+                          ? 'opacity-40 bg-zinc-100 dark:bg-zinc-900 border-zinc-200 dark:border-zinc-800 text-zinc-400 cursor-not-allowed'
+                          : selected
                           ? 'bg-emerald-500 text-zinc-950 border-emerald-500 shadow-xs'
                           : 'bg-zinc-50 dark:bg-zinc-900/70 border-zinc-200 dark:border-zinc-800 text-zinc-700 dark:text-zinc-300'
-                      } ${isHost ? 'cursor-pointer' : 'cursor-default'}`}
+                      } ${modCountEditable && !exceedsActive ? 'cursor-pointer' : 'cursor-default'}`}
                     >
                       {count}
                     </button>
                   );
                 })}
               </div>
+              {isModuleCountClamped && (
+                <p className="text-[11px] font-bold text-amber-700 dark:text-amber-300">
+                  ⚠️ Şu an {activeModuleTypes.length} modül aktif olduğu için görev{' '}
+                  {activeModuleTypes.length} modülle başlayacak.
+                </p>
+              )}
             </div>
 
             <div className="space-y-2">
-              <label className="text-xs font-extrabold uppercase tracking-wider text-zinc-600 dark:text-zinc-400">
-                ⏱️ Süre
-              </label>
-              <div className="grid grid-cols-3 gap-1.5">
-                {timeChoices.slice(0, 3).map((sec) => {
+              <div className="flex items-center justify-between gap-1">
+                <label className="text-xs font-extrabold uppercase tracking-wider text-zinc-600 dark:text-zinc-400">
+                  ⏱️ Süre
+                </label>
+                {!(timeLimitOpt?.allowHostOverride ?? true) && <LockedOptionBadge />}
+              </div>
+              <div className="flex flex-wrap gap-1.5">
+                {availableTimes.map((sec) => {
                   const selected = activeTime === sec;
                   return (
                     <button
                       key={sec}
                       type="button"
-                      disabled={!isHost}
+                      disabled={!timeEditable}
                       onClick={() => {
+                        if (!timeEditable) return;
                         sound.select();
                         void patchGameState('timeLimitSec', sec);
                       }}
-                      className={`py-2.5 rounded-xl border font-mono text-xs sm:text-sm font-black transition ${
+                      className={`flex-1 min-w-[54px] py-2.5 px-2 rounded-xl border font-mono text-xs sm:text-sm font-black transition ${
                         selected
                           ? 'bg-amber-500 text-zinc-950 border-amber-500 shadow-xs'
                           : 'bg-zinc-50 dark:bg-zinc-900/70 border-zinc-200 dark:border-zinc-800 text-zinc-700 dark:text-zinc-300'
-                      } ${isHost ? 'cursor-pointer' : 'cursor-default'}`}
+                      } ${timeEditable ? 'cursor-pointer' : 'cursor-default'}`}
                     >
-                      {Math.round(sec / 60)} dk
+                      {formatOpTimeLabel(sec)}
                     </button>
                   );
                 })}
@@ -1621,26 +1733,30 @@ export function OperationZero({
             </div>
 
             <div className="space-y-2">
-              <label className="text-xs font-extrabold uppercase tracking-wider text-zinc-600 dark:text-zinc-400">
-                ❌ Hata Hakkı
-              </label>
-              <div className="grid grid-cols-2 gap-1.5">
-                {STRIKE_OPTIONS.map((st) => {
+              <div className="flex items-center justify-between gap-1">
+                <label className="text-xs font-extrabold uppercase tracking-wider text-zinc-600 dark:text-zinc-400">
+                  ❌ Hata Hakkı
+                </label>
+                {!(maxStrikesOpt?.allowHostOverride ?? true) && <LockedOptionBadge />}
+              </div>
+              <div className="flex flex-wrap gap-1.5">
+                {availableStrikes.map((st) => {
                   const selected = activeMaxStrikes === st;
                   return (
                     <button
                       key={st}
                       type="button"
-                      disabled={!isHost}
+                      disabled={!strikeEditable}
                       onClick={() => {
+                        if (!strikeEditable) return;
                         sound.select();
                         void patchGameState('maxStrikes', st);
                       }}
-                      className={`py-2.5 rounded-xl border font-mono text-sm font-black transition ${
+                      className={`flex-1 min-w-[58px] py-2.5 px-2 rounded-xl border font-mono text-sm font-black transition ${
                         selected
                           ? 'bg-rose-500 text-white border-rose-500 shadow-xs'
                           : 'bg-zinc-50 dark:bg-zinc-900/70 border-zinc-200 dark:border-zinc-800 text-zinc-700 dark:text-zinc-300'
-                      } ${isHost ? 'cursor-pointer' : 'cursor-default'}`}
+                      } ${strikeEditable ? 'cursor-pointer' : 'cursor-default'}`}
                     >
                       {st} Hak
                     </button>
@@ -1682,7 +1798,7 @@ export function OperationZero({
           {isHost ? (
             <button
               type="button"
-              disabled={starting || players.length < 2}
+              disabled={starting || players.length < 2 || !runtime.hasPlayableMode}
               onClick={() => void handleStartMission()}
               className="w-full py-3.5 px-6 rounded-full bg-rose-600 hover:bg-rose-500 disabled:opacity-45 text-white font-display font-extrabold text-base tracking-wide shadow-[0_4px_0_#881337] bento-press transition cursor-pointer"
             >

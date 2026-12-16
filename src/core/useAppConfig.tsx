@@ -11,14 +11,19 @@ import { db } from './firebase';
 import {
   buildDefaultGameConfig,
   buildDefaultGlobalConfig,
+  buildGameConfigSnapshot,
   mergeGlobalConfig,
   resolveGameParams,
+  resolveGameRuntimeConfig,
   type CategoryConfig,
   type GameConfigOverride,
   type GameConfigSnapshot,
+  type GameModeOverride,
   type GameParamValues,
+  type GameRuntimeConfig,
   type GameStatus,
   type GlobalAppConfig,
+  type SetupOptionOverride,
 } from './configSchema';
 import type { GamePlugin } from './types';
 import { GAME_REGISTRY } from '../games/registry';
@@ -29,6 +34,8 @@ export interface ResolvedGamePlugin extends GamePlugin {
   icon: string;
   tagLabel: string;
   sortOrder: number;
+  modes: Record<string, GameModeOverride>;
+  setupOptions: Record<string, SetupOptionOverride>;
   params: GameParamValues;
 }
 
@@ -42,7 +49,7 @@ export interface AppConfigContextValue {
   getGameConfig: (gameId: string) => GameConfigOverride;
   getGameParams: (gameId: string) => GameParamValues;
   getResolvedGame: (gameId: string) => ResolvedGamePlugin | undefined;
-  buildGameSnapshot: (gameId: string) => GameConfigSnapshot;
+  buildGameSnapshot: (gameId: string, selectedModeId?: string) => GameConfigSnapshot;
   getNewestGameIds: (gamesList?: ResolvedGamePlugin[]) => Set<string>;
   getMarathonGames: () => ResolvedGamePlugin[];
 }
@@ -69,6 +76,8 @@ function buildResolvedGames(config: GlobalAppConfig): ResolvedGamePlugin[] {
       icon: override.icon,
       tagLabel: override.tagLabel,
       sortOrder: override.sortOrder,
+      modes: override.modes,
+      setupOptions: override.setupOptions,
       params: override.params,
     };
   }).sort((a, b) => a.sortOrder - b.sortOrder || a.addedOrder - b.addedOrder);
@@ -98,11 +107,10 @@ function buildContextValue(
       (config.games[gameId] || buildDefaultGameConfig(gameId)).params,
     getResolvedGame: (gameId: string) =>
       resolvedGames.find((g) => g.id === gameId),
-    buildGameSnapshot: (gameId: string) => ({
-      gameId,
-      capturedAt: Date.now(),
-      params: { ...(config.games[gameId] || buildDefaultGameConfig(gameId)).params },
-    }),
+    buildGameSnapshot: (gameId: string, selectedModeId?: string) => {
+      const gameCfg = config.games[gameId] || buildDefaultGameConfig(gameId);
+      return buildGameConfigSnapshot(gameId, gameCfg, selectedModeId);
+    },
     getNewestGameIds: (gamesList?: ResolvedGamePlugin[]) => {
       const count = Math.max(0, config.room.newBadgeCount);
       if (count === 0) return new Set<string>();
@@ -166,8 +174,33 @@ export function useAppConfig(): AppConfigContextValue {
 }
 
 /**
- * Mini oyun bileşenleri için tek satırlık yardımcı:
- * Önce maç başındaki configSnapshot.params, yoksa canlı global ayar, yoksa şema varsayılanını döner.
+ * Mini oyun bileşenleri için Config Engine v2 çalışma zamanı hook'u:
+ * - Kurulum fazında canlı global konfigürasyonu okur.
+ * - Maç başladığında (phase !== 'setup') dondurulmuş gameState.configSnapshot'ı okur.
+ * - Alt modlar (activeModes, visibleModes, defaultModeId), cihaz modülleri,
+ *   seçenek havuzları + host kilidi (setupOptions) ve iç mekanik parametrelerini (params) döner.
+ */
+export function useGameRuntimeConfig(
+  gameId: string,
+  gameState?: Record<string, unknown> | null,
+  options?: { showDraftModes?: boolean }
+): GameRuntimeConfig {
+  const { getGameConfig } = useAppConfig();
+  const liveGameConfig = getGameConfig(gameId);
+  const showDraftModes = Boolean(options?.showDraftModes);
+
+  return useMemo(
+    () =>
+      resolveGameRuntimeConfig(gameId, gameState, liveGameConfig, {
+        showDraftModes,
+      }),
+    [gameId, gameState, liveGameConfig, showDraftModes]
+  );
+}
+
+/**
+ * Geriye uyumlu yardımcı: Önce maç başındaki configSnapshot.params,
+ * yoksa canlı global ayar, yoksa şema varsayılanını döner.
  */
 export function useGameParams(
   gameId: string,

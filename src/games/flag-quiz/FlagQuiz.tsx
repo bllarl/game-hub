@@ -1,13 +1,17 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { AnimatedScoreBadge, GamePodium } from '../../core/components/GameUI';
 import {
-  DIFFICULTY_OPTIONS,
   getDifficultyMeta,
   type DifficultyLevel,
 } from '../../core/difficulty';
 import { getMuted, setMuted, sound } from '../../core/sound';
-import { getNumParam, getStrParam } from '../../core/configSchema';
-import { useAppConfig, useGameParams } from '../../core/useAppConfig';
+import { getNumParam } from '../../core/configSchema';
+import { useAppConfig, useGameRuntimeConfig } from '../../core/useAppConfig';
+import {
+  LockedOptionBadge,
+  ModeMaintenanceBanner,
+  SetupModeSelector,
+} from '../../core/components/GameSetupHelpers';
 import type { GameComponentProps } from '../../core/types';
 import {
   buildFlagQuestions,
@@ -39,6 +43,7 @@ interface RoundGain {
 interface FlagQuizState {
   phase: 'setup' | 'question' | 'reveal' | 'finished';
   difficulty: DifficultyLevel;
+  questionDurationSec?: number;
   mainQuestionCount: number;
   roundEndIndex: number;
   currentIndex: number;
@@ -193,24 +198,30 @@ export function FlagQuiz({
   room,
   uid,
   isHost,
+  showDraftModes,
   updateGameState,
   patchGameState,
   updateRoomStatus,
   promoteWaitingSpectators,
 }: GameComponentProps) {
   const { buildGameSnapshot } = useAppConfig();
-  const gameParams = useGameParams('flag-quiz', room.gameState);
-  const questionDuration = getNumParam(gameParams, 'questionDurationSec', QUESTION_DURATION);
-  const defaultQuestionCount = getNumParam(gameParams, 'defaultQuestionCount', 10);
-  const rawDefaultDiff = getStrParam(gameParams, 'defaultDifficulty', 'medium');
+  const runtime = useGameRuntimeConfig('flag-quiz', room.gameState, { showDraftModes });
+  const gameParams = runtime.params;
+  const countOpt = runtime.getOption<number>('questionCount');
+  const durationOpt = runtime.getOption<number>('questionDurationSec');
+
+  const defaultQuestionDuration =
+    durationOpt?.defaultValue ?? getNumParam(gameParams, 'questionDurationSec', QUESTION_DURATION);
+  const defaultQuestionCount = countOpt?.defaultValue ?? 10;
   const defaultDifficulty: DifficultyLevel =
-    rawDefaultDiff === 'easy' || rawDefaultDiff === 'hard' ? rawDefaultDiff : 'medium';
+    runtime.defaultModeId === 'easy' || runtime.defaultModeId === 'hard'
+      ? runtime.defaultModeId
+      : 'medium';
   const baseCorrectPoints = getNumParam(gameParams, 'baseCorrectPoints', BASE_CORRECT_POINTS);
   const speedBonusMax = getNumParam(gameParams, 'speedBonusMax', 3);
   const revealDurationSec = getNumParam(gameParams, 'revealDurationSec', 0);
 
   const [muted, setMutedState] = useState<boolean>(getMuted());
-  const [timeLeft, setTimeLeft] = useState<number>(questionDuration);
   const [preloadedFlags, setPreloadedFlags] = useState<Record<string, FlagPreloadStatus>>({});
 
   const rawState = room.gameState as Partial<FlagQuizState> | undefined;
@@ -230,16 +241,27 @@ export function FlagQuiz({
     difficulty: defaultDifficulty,
     mainQuestionCount: defaultQuestionCount,
     roundEndIndex: defaultQuestionCount,
+    questionDurationSec: defaultQuestionDuration,
     ...(rawState || {}),
     phase: normalizedPhase,
   };
 
-  const difficulty: DifficultyLevel = state.difficulty || defaultDifficulty;
-  const roundCount: number = ROUND_COUNT_OPTIONS.includes(
-    state.mainQuestionCount as (typeof ROUND_COUNT_OPTIONS)[number]
-  )
-    ? state.mainQuestionCount
-    : defaultQuestionCount;
+  const resolvedDiffMode = runtime.resolveMode(state.difficulty) as DifficultyLevel | null;
+  const difficulty: DifficultyLevel = resolvedDiffMode || defaultDifficulty;
+  const roundCount: number = countOpt
+    ? countOpt.resolve(state.mainQuestionCount)
+    : state.mainQuestionCount || defaultQuestionCount;
+  const selectedDurationSec: number = durationOpt
+    ? durationOpt.resolve(state.questionDurationSec)
+    : state.questionDurationSec || defaultQuestionDuration;
+  const questionDuration =
+    state.phase === 'setup'
+      ? selectedDurationSec
+      : typeof state.questionDurationSec === 'number' && state.questionDurationSec >= 5
+      ? state.questionDurationSec
+      : selectedDurationSec;
+
+  const [timeLeft, setTimeLeft] = useState<number>(questionDuration);
 
   const players = Object.values(room.players || {});
   const currentQuestion = state.questions?.[state.currentIndex];
@@ -443,12 +465,19 @@ export function FlagQuiz({
     overrideCount?: number,
     overrideDifficulty?: DifficultyLevel
   ) {
-    if (!isHost || busyRef.current) return;
+    if (!isHost || busyRef.current || !runtime.hasPlayableMode) return;
+    const chosenDifficulty =
+      (runtime.resolveMode(overrideDifficulty ?? difficulty) as DifficultyLevel | null) || null;
+    if (!chosenDifficulty) return;
     busyRef.current = true;
 
     try {
-      const targetCount = overrideCount ?? roundCount;
-      const chosenDifficulty = overrideDifficulty ?? difficulty;
+      const targetCount = countOpt
+        ? countOpt.resolve(overrideCount ?? roundCount)
+        : overrideCount ?? roundCount;
+      const targetDurationSec = durationOpt
+        ? durationOpt.resolve(selectedDurationSec)
+        : selectedDurationSec;
       const preparedQuestions = buildFlagQuestions(targetCount, chosenDifficulty);
 
       preloadFlagBatch(preparedQuestions.map((q) => q.code));
@@ -464,6 +493,7 @@ export function FlagQuiz({
       await updateGameState({
         phase: 'question',
         difficulty: chosenDifficulty,
+        questionDurationSec: targetDurationSec,
         mainQuestionCount: preparedQuestions.length,
         roundEndIndex: preparedQuestions.length,
         currentIndex: 0,
@@ -474,7 +504,7 @@ export function FlagQuiz({
         scores: initialScores,
         tiedPlayerIds: [],
         briefingPassed: true,
-        configSnapshot: buildGameSnapshot('flag-quiz'),
+        configSnapshot: buildGameSnapshot('flag-quiz', chosenDifficulty),
       });
     } finally {
       busyRef.current = false;
@@ -655,6 +685,11 @@ export function FlagQuiz({
 
   // --- 1. CANLI KURULUM EKRANI (SETUP) ---
   if (state.phase === 'setup') {
+    const countEditable = isHost && (countOpt?.allowHostOverride ?? true);
+    const durationEditable = isHost && (durationOpt?.allowHostOverride ?? true);
+    const availableCounts = countOpt?.options ?? [...ROUND_COUNT_OPTIONS];
+    const availableDurations = durationOpt?.options ?? [15, 20, 30];
+
     return (
       <div className="space-y-5 animate-fade-in-up">
         <div className="flex justify-between items-center gap-2">
@@ -682,85 +717,113 @@ export function FlagQuiz({
           </div>
         </div>
 
+        {!runtime.hasPlayableMode && (
+          <ModeMaintenanceBanner message={runtime.maintenanceBannerMessage} />
+        )}
+
         <p className="text-zinc-700 dark:text-zinc-300 text-sm font-medium leading-relaxed">
-          <b>{FLAG_POOL.length}</b> ülkeden oluşan doğrulamalı bayrak havuzunda en hızlı sen bil! Her doğru cevap <b>+10 puan</b>, hızlı yakalamak ise <b>+1 ile +3</b> arası hız bonusu kazandırır.
+          <b>{FLAG_POOL.length}</b> ülkeden oluşan doğrulamalı bayrak havuzunda en hızlı sen bil! Her doğru cevap <b>+{baseCorrectPoints} puan</b>
+          {speedBonusMax > 0 ? `, hızlı yakalamak ise +1 ile +${speedBonusMax} arası hız bonusu kazandırır.` : '.'}
         </p>
 
-        {/* BAYRAK SAYISI */}
-        <div className="space-y-2">
-          <label className="block text-xs font-bold text-zinc-600 dark:text-zinc-400 uppercase tracking-wider">
-            Bayrak Sayısı
-          </label>
-          <div className="grid grid-cols-3 gap-2.5">
-            {ROUND_COUNT_OPTIONS.map((count) => {
-              const isSelected = roundCount === count;
-              return (
-                <button
-                  key={count}
-                  type="button"
-                  disabled={!isHost}
-                  onClick={() => {
-                    if (!isHost) return;
-                    sound.select();
-                    void patchGameState('mainQuestionCount', count);
-                  }}
-                  className={`py-3 px-3 rounded-2xl border font-extrabold text-sm transition ${
-                    isHost ? 'bento-press cursor-pointer' : 'cursor-default'
-                  } ${
-                    isSelected
-                      ? 'bg-sky-500 border-sky-600 dark:border-sky-400 text-zinc-950 shadow-[0_3px_0_#0369a1]'
-                      : 'bg-zinc-100 dark:bg-[#27272a] border-zinc-300 dark:border-zinc-700 text-zinc-800 dark:text-zinc-300'
-                  }`}
-                >
-                  🏁 {count} Bayrak
-                </button>
-              );
-            })}
-          </div>
-        </div>
-
-        {/* ZORLUK SEVİYESİ */}
-        <div className="space-y-2">
-          <label className="block text-xs font-bold text-zinc-600 dark:text-zinc-400 uppercase tracking-wider">
-            Zorluk Seviyesi
-          </label>
-          <div className="grid grid-cols-3 gap-2.5">
-            {DIFFICULTY_OPTIONS.map((opt) => {
-              const isSelected = difficulty === opt.id;
-              return (
-                <button
-                  key={opt.id}
-                  type="button"
-                  disabled={!isHost}
-                  onClick={() => {
-                    if (!isHost) return;
-                    sound.select();
-                    void patchGameState('difficulty', opt.id);
-                  }}
-                  className={`py-2.5 px-3 rounded-full font-extrabold text-xs sm:text-sm border transition flex items-center justify-center gap-1.5 ${
-                    isHost ? 'bento-press cursor-pointer' : 'cursor-default'
-                  } ${
-                    isSelected
-                      ? 'bg-sky-500 border-sky-600 dark:border-sky-400 text-zinc-950 shadow-[0_3px_0_#0369a1]'
-                      : 'bg-zinc-100 dark:bg-[#27272a] border-zinc-300 dark:border-zinc-700 text-zinc-800 dark:text-zinc-300'
-                  }`}
-                >
-                  <span>{opt.icon}</span>
-                  <span>{opt.label}</span>
-                </button>
-              );
-            })}
-          </div>
-          <p className="text-[11px] font-medium text-zinc-600 dark:text-zinc-400 px-1">
+        {/* ZORLUK MODLARI (ALT MOD YÖNETİMİ) */}
+        <SetupModeSelector
+          modes={runtime.visibleModes}
+          selectedModeId={resolvedDiffMode}
+          isHost={isHost}
+          accent="sky"
+          label="Zorluk Modu"
+          columns={3}
+          onSelect={(id) => {
+            sound.select();
+            void patchGameState('difficulty', id);
+          }}
+        />
+        {resolvedDiffMode && (
+          <p className="text-[11px] font-medium text-zinc-600 dark:text-zinc-400 px-1 -mt-3">
             {DIFFICULTY_FLAG_HINTS[difficulty]}
           </p>
+        )}
+
+        {/* BAYRAK SAYISI & SÜRE */}
+        <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+          <div className="space-y-2">
+            <div className="flex items-center justify-between gap-2">
+              <label className="block text-xs font-bold text-zinc-600 dark:text-zinc-400 uppercase tracking-wider">
+                Bayrak Sayısı
+              </label>
+              {!(countOpt?.allowHostOverride ?? true) && <LockedOptionBadge />}
+            </div>
+            <div className="flex flex-wrap gap-2">
+              {availableCounts.map((count) => {
+                const isSelected = roundCount === count;
+                return (
+                  <button
+                    key={count}
+                    type="button"
+                    disabled={!countEditable}
+                    onClick={() => {
+                      if (!countEditable) return;
+                      sound.select();
+                      void patchGameState('mainQuestionCount', count);
+                    }}
+                    className={`flex-1 min-w-[82px] py-3 px-3 rounded-2xl border font-extrabold text-sm transition ${
+                      countEditable ? 'bento-press cursor-pointer' : 'cursor-default'
+                    } ${
+                      isSelected
+                        ? 'bg-sky-500 border-sky-600 dark:border-sky-400 text-zinc-950 shadow-[0_3px_0_#0369a1]'
+                        : 'bg-zinc-100 dark:bg-[#27272a] border-zinc-300 dark:border-zinc-700 text-zinc-800 dark:text-zinc-300'
+                    }`}
+                  >
+                    🏁 {count}
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+
+          <div className="space-y-2">
+            <div className="flex items-center justify-between gap-2">
+              <label className="block text-xs font-bold text-zinc-600 dark:text-zinc-400 uppercase tracking-wider">
+                ⏱️ Bayrak Süresi
+              </label>
+              {!(durationOpt?.allowHostOverride ?? true) && <LockedOptionBadge />}
+            </div>
+            <div className="flex flex-wrap gap-2">
+              {availableDurations.map((sec) => {
+                const isSelected = selectedDurationSec === sec;
+                return (
+                  <button
+                    key={sec}
+                    type="button"
+                    disabled={!durationEditable}
+                    onClick={() => {
+                      if (!durationEditable) return;
+                      sound.select();
+                      void patchGameState('questionDurationSec', sec);
+                    }}
+                    className={`flex-1 min-w-[74px] py-3 px-3 rounded-2xl border font-extrabold text-sm transition ${
+                      durationEditable ? 'bento-press cursor-pointer' : 'cursor-default'
+                    } ${
+                      isSelected
+                        ? 'bg-sky-500 border-sky-600 dark:border-sky-400 text-zinc-950 shadow-[0_3px_0_#0369a1]'
+                        : 'bg-zinc-100 dark:bg-[#27272a] border-zinc-300 dark:border-zinc-700 text-zinc-800 dark:text-zinc-300'
+                    }`}
+                  >
+                    {sec} sn
+                  </button>
+                );
+              })}
+            </div>
+          </div>
         </div>
 
         {isHost ? (
           <button
             type="button"
+            disabled={!runtime.hasPlayableMode}
             onClick={() => void handleStartGame()}
-            className="w-full py-3.5 rounded-full bg-sky-500 hover:bg-sky-400 font-display font-extrabold text-zinc-950 shadow-[0_4px_0_#0369a1] bento-press transition cursor-pointer"
+            className="w-full py-3.5 rounded-full bg-sky-500 hover:bg-sky-400 disabled:opacity-40 disabled:cursor-not-allowed font-display font-extrabold text-zinc-950 shadow-[0_4px_0_#0369a1] bento-press transition cursor-pointer"
           >
             Bayrakları Aç ve Başla →
           </button>
