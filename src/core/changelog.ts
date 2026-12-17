@@ -8,6 +8,18 @@ export interface ReleaseNote {
 
 export const RELEASES: ReleaseNote[] = [
 {
+    version: '2.7.2',
+    date: '17.12.2026',
+    title: '🐵 Yeni Maymun Avatarı & Özel Maymun Tepkisi',
+    highlights: [
+      'Giriş ekranındaki avatar koleksiyonuna 🐵 Maymun avatarı eklendi (eski ahtapot avatarı seçili kullanıcılar otomatik olarak yeni Maymun avatarına geçer).',
+      'Oda içi tepki çubuğuna neşeli ses efektli yeni özel Maymun tepkisi eklendi — hem masaüstünde hem mobilde tek dokunuşla masaya fırlat!',
+    ],
+    fixes: [
+      'Mobil tepki çubuğu 7 farklı tepkiyle dar ekranlarda taşmadan rahatça kullanılabilecek şekilde düzenlendi.',
+    ],
+},
+{
     version: '2.7.1',
     date: '17.12.2026',
     title: '⚽ Yeni Oyun: Futbolcu Çifti!',
