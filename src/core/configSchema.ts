@@ -1,6 +1,8 @@
 import type { GameCategory, GamePace, MatchSummaryTone } from './types';
+import type { ReactionSoundEffect } from './sound';
 
 export type GameStatus = 'active' | 'hidden' | 'maintenance';
+export type ToggleStatus = 'active' | 'hidden';
 export type AnnouncementType = 'info' | 'warning' | 'event';
 export type ConfigParamGroup = 'timing' | 'scoring' | 'rules';
 export type GameModeKind = 'mode' | 'module' | 'difficulty';
@@ -138,6 +140,27 @@ export interface CategoryConfig {
   visible: boolean;
 }
 
+export interface AvatarConfig {
+  id: string;
+  emoji: string;
+  label: string;
+  status: ToggleStatus;
+  isDefault?: boolean;
+  sortOrder: number;
+}
+
+export interface ReactionConfig {
+  id: string;
+  /** Oda reaksiyon yükünde taşınan kod (örn. '😂', ':hat:', ':monkey:') */
+  code: string;
+  label: string;
+  icon: string;
+  assetPath?: string;
+  status: ToggleStatus;
+  sound?: ReactionSoundEffect;
+  sortOrder: number;
+}
+
 export type GameParamValues = Record<string, number | boolean | string>;
 
 export interface GameConfigOverride {
@@ -177,6 +200,8 @@ export interface GlobalAppConfig {
   features: FeatureFlagsConfig;
   room: RoomSettingsConfig;
   categories: Record<GameCategory, CategoryConfig>;
+  avatars: AvatarConfig[];
+  reactions: ReactionConfig[];
   games: Record<string, GameConfigOverride>;
   updatedAt?: number;
   updatedBy?: string;
@@ -275,6 +300,203 @@ export const DEFAULT_CATEGORIES: Record<GameCategory, CategoryConfig> = {
     visible: true,
   },
 };
+
+export const REACTION_SOUND_OPTIONS: Array<{
+  id: ReactionSoundEffect;
+  label: string;
+}> = [
+  { id: 'default', label: '🫧 Varsayılan Balon' },
+  { id: 'monkey', label: '🐵 Neşeli Maymun' },
+  { id: 'swoosh', label: '💨 Hava Geçişi' },
+  { id: 'correct', label: '✨ Alkış / Zil' },
+  { id: 'confetti', label: '🎉 Konfeti' },
+  { id: 'boom', label: '💥 Patlama' },
+  { id: 'none', label: '🔇 Sessiz' },
+];
+
+export const DEFAULT_AVATARS: AvatarConfig[] = [
+  { id: 'fox', emoji: '🦊', label: 'Tilki', status: 'active', isDefault: true, sortOrder: 1 },
+  { id: 'panda', emoji: '🐼', label: 'Panda', status: 'active', sortOrder: 2 },
+  { id: 'lion', emoji: '🦁', label: 'Aslan', status: 'active', sortOrder: 3 },
+  { id: 'pixel', emoji: '👾', label: 'Piksel', status: 'active', sortOrder: 4 },
+  { id: 'robot', emoji: '🤖', label: 'Robot', status: 'active', sortOrder: 5 },
+  { id: 'wizard', emoji: '🧙‍♂️', label: 'Büyücü', status: 'active', sortOrder: 6 },
+  { id: 'unicorn', emoji: '🦄', label: 'Tek Boynuz', status: 'active', sortOrder: 7 },
+  { id: 'monkey', emoji: '🐵', label: 'Maymun', status: 'active', sortOrder: 8 },
+  { id: 'dino', emoji: '🦖', label: 'Dinozor', status: 'active', sortOrder: 9 },
+  { id: 'frog', emoji: '🐸', label: 'Kurbağa', status: 'active', sortOrder: 10 },
+  { id: 'owl', emoji: '🦉', label: 'Baykuş', status: 'active', sortOrder: 11 },
+  { id: 'cat', emoji: '🐱', label: 'Kedi', status: 'active', sortOrder: 12 },
+  { id: 'dog', emoji: '🐶', label: 'Köpek', status: 'active', sortOrder: 13 },
+  { id: 'alien', emoji: '👽', label: 'Uzaylı', status: 'active', sortOrder: 14 },
+  { id: 'cool', emoji: '😎', label: 'Havalı', status: 'active', sortOrder: 15 },
+  { id: 'octopus', emoji: '🐙', label: 'Ahtapot', status: 'hidden', sortOrder: 16 },
+];
+
+export const DEFAULT_REACTIONS: ReactionConfig[] = [
+  { id: 'laugh', code: '😂', label: 'Kahkaha', icon: '😂', status: 'active', sound: 'default', sortOrder: 1 },
+  { id: 'fire', code: '🔥', label: 'Alev', icon: '🔥', status: 'active', sound: 'default', sortOrder: 2 },
+  { id: 'shock', code: '😱', label: 'Şok', icon: '😱', status: 'active', sound: 'default', sortOrder: 3 },
+  { id: 'clap', code: '👏', label: 'Alkış', icon: '👏', status: 'active', sound: 'correct', sortOrder: 4 },
+  { id: 'skull', code: '💀', label: 'Kuru Kafa', icon: '💀', status: 'active', sound: 'boom', sortOrder: 5 },
+  {
+    id: 'hat',
+    code: ':hat:',
+    label: 'Şapka',
+    icon: '🤠',
+    assetPath: '/reactions/hat.png',
+    status: 'active',
+    sound: 'swoosh',
+    sortOrder: 6,
+  },
+  {
+    id: 'monkey',
+    code: ':monkey:',
+    label: 'Maymun',
+    icon: '🐵',
+    assetPath: '/reactions/monkey.png',
+    status: 'active',
+    sound: 'monkey',
+    sortOrder: 7,
+  },
+];
+
+const VALID_REACTION_SOUNDS = new Set<ReactionSoundEffect>([
+  'default',
+  'monkey',
+  'confetti',
+  'swoosh',
+  'boom',
+  'correct',
+  'none',
+]);
+
+export function getDefaultAvatars(): AvatarConfig[] {
+  return DEFAULT_AVATARS.map((a) => ({ ...a }));
+}
+
+export function getDefaultReactions(): ReactionConfig[] {
+  return DEFAULT_REACTIONS.map((r) => ({ ...r }));
+}
+
+export function sanitizeAvatars(raw: unknown): AvatarConfig[] {
+  const defaults = getDefaultAvatars();
+  if (!Array.isArray(raw) || raw.length === 0) {
+    return defaults;
+  }
+
+  const byId = new Map<string, Record<string, unknown>>();
+  raw.forEach((item) => {
+    const rec = asRecord(item);
+    const id = typeof rec.id === 'string' ? rec.id.trim() : '';
+    if (id) byId.set(id, rec);
+  });
+
+  const merged: AvatarConfig[] = defaults.map((def) => {
+    const ov = byId.get(def.id);
+    if (!ov) return { ...def };
+    const status: ToggleStatus =
+      ov.status === 'active' || ov.status === 'hidden' ? ov.status : def.status;
+    const entry: AvatarConfig = {
+      id: def.id,
+      emoji:
+        typeof ov.emoji === 'string' && ov.emoji.trim()
+          ? ov.emoji.trim().slice(0, 12)
+          : def.emoji,
+      label:
+        typeof ov.label === 'string' && ov.label.trim()
+          ? ov.label.trim().slice(0, 32)
+          : def.label,
+      status,
+      sortOrder: clampInt(ov.sortOrder, def.sortOrder, 1, 99),
+    };
+    if (ov.isDefault === true) entry.isDefault = true;
+    return entry;
+  });
+
+  // En az 1 aktif avatar güvencesi
+  const activeList = merged.filter((a) => a.status === 'active');
+  if (activeList.length === 0) {
+    merged[0].status = 'active';
+  }
+
+  // Tekil ve aktif varsayılan avatar güvencesi
+  let defaultFound = false;
+  merged.forEach((a) => {
+    if (a.isDefault) {
+      if (a.status !== 'active' || defaultFound) {
+        delete a.isDefault;
+      } else {
+        defaultFound = true;
+      }
+    }
+  });
+  if (!defaultFound) {
+    const firstActive = merged.find((a) => a.status === 'active') || merged[0];
+    firstActive.isDefault = true;
+  }
+
+  return merged.sort((a, b) => a.sortOrder - b.sortOrder);
+}
+
+export function sanitizeReactions(raw: unknown): ReactionConfig[] {
+  const defaults = getDefaultReactions();
+  if (!Array.isArray(raw) || raw.length === 0) {
+    return defaults;
+  }
+
+  const byId = new Map<string, Record<string, unknown>>();
+  raw.forEach((item) => {
+    const rec = asRecord(item);
+    const id = typeof rec.id === 'string' ? rec.id.trim() : '';
+    if (id) byId.set(id, rec);
+  });
+
+  const merged: ReactionConfig[] = defaults.map((def) => {
+    const ov = byId.get(def.id);
+    if (!ov) return { ...def };
+    const status: ToggleStatus =
+      ov.status === 'active' || ov.status === 'hidden' ? ov.status : def.status;
+    const rawSound = typeof ov.sound === 'string' ? (ov.sound as ReactionSoundEffect) : undefined;
+    const sound: ReactionSoundEffect =
+      rawSound && VALID_REACTION_SOUNDS.has(rawSound) ? rawSound : def.sound || 'default';
+    const entry: ReactionConfig = {
+      id: def.id,
+      code: def.code,
+      label:
+        typeof ov.label === 'string' && ov.label.trim()
+          ? ov.label.trim().slice(0, 32)
+          : def.label,
+      icon:
+        typeof ov.icon === 'string' && ov.icon.trim()
+          ? ov.icon.trim().slice(0, 12)
+          : def.icon,
+      status,
+      sound,
+      sortOrder: clampInt(ov.sortOrder, def.sortOrder, 1, 99),
+    };
+    if (def.assetPath) {
+      entry.assetPath = def.assetPath;
+    }
+    return entry;
+  });
+
+  return merged.sort((a, b) => a.sortOrder - b.sortOrder);
+}
+
+export function resolveActiveAvatar(avatars: AvatarConfig[], rawSaved: string | null): string {
+  const active = avatars.filter((a) => a.status === 'active');
+  const defaultAvatar =
+    active.find((a) => a.isDefault)?.emoji || active[0]?.emoji || '🦊';
+  if (!rawSaved) return defaultAvatar;
+  if (active.some((a) => a.emoji === rawSaved)) return rawSaved;
+  // Eski ahtapot avatarı gizliyse otomatik Maymun avatarına geçir
+  if (rawSaved === '🐙') {
+    const monkey = active.find((a) => a.id === 'monkey' || a.emoji === '🐵');
+    if (monkey) return monkey.emoji;
+  }
+  return defaultAvatar;
+}
 
 // =========================================================================
 // KATMAN 1: ALT MOD & VARYANT ŞEMALARI (10/10 OYUN)
@@ -2498,6 +2720,8 @@ export function buildDefaultGlobalConfig(): GlobalAppConfig {
       marathonPresets: [...DEFAULT_ROOM_CONFIG.marathonPresets],
     },
     categories,
+    avatars: getDefaultAvatars(),
+    reactions: getDefaultReactions(),
     games,
   };
 }
@@ -2683,12 +2907,17 @@ export function mergeGlobalConfig(raw: unknown): GlobalAppConfig {
     };
   });
 
+  const avatars = sanitizeAvatars(src.avatars);
+  const reactions = sanitizeReactions(src.reactions);
+
   const merged: GlobalAppConfig = {
     schemaVersion: CONFIG_SCHEMA_VERSION,
     announcement,
     features,
     room,
     categories,
+    avatars,
+    reactions,
     games,
   };
 

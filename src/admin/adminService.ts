@@ -122,6 +122,8 @@ export async function saveGlobalConfig(
     features: normalized.features,
     room: normalized.room,
     categories: normalized.categories,
+    avatars: normalized.avatars,
+    reactions: normalized.reactions,
     games: normalized.games,
     updatedAt: Date.now(),
     updatedBy: adminEmail.trim().toLowerCase().slice(0, 120),

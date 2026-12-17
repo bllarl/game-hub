@@ -1,6 +1,6 @@
 import { Suspense, useEffect, useMemo, useRef, useState } from 'react';
 import { syncedNow } from './core/clock';
-import { sound } from './core/sound';
+import { playReactionSound, sound } from './core/sound';
 import { applyTheme, getInitialTheme, type ThemeMode } from './core/theme';
 import type {
   GameCategory,
@@ -25,7 +25,11 @@ import {
 import { getRoomCodeFromUrl, useRoom } from './core/useRoom';
 import { useAdminAuth } from './core/useAdminAuth';
 import { useAppConfig, type ResolvedGamePlugin } from './core/useAppConfig';
-import type { AnnouncementConfig } from './core/configSchema';
+import {
+  resolveActiveAvatar,
+  type AnnouncementConfig,
+  type ReactionConfig,
+} from './core/configSchema';
 import { useAppUpdate } from './core/useAppUpdate';
 import {
   syncPushSubscriptionMeta,
@@ -53,15 +57,6 @@ import { MarathonSetupPanel } from './core/components/MarathonSetupPanel';
 import { MarathonProgressBar } from './core/components/MarathonProgressBar';
 import { MarathonIntermission } from './core/components/MarathonIntermission';
 import { MarathonPodium } from './core/components/MarathonPodium';
-
-const AVATAR_OPTIONS = [
-  '🦊', '🐼', '🦁', '👾', '🤖',
-  '🧙‍♂️', '🦄', '🐙', '🦖', '🐸',
-  '🦉', '🐱', '🐶', '👽', '😎',
-];
-
-const CUSTOM_HAT_EMOJI = ':hat:';
-const REACTION_EMOJIS = ['😂', '🔥', '😱', '👏', '💀', CUSTOM_HAT_EMOJI];
 
 const CONFETTI_COLORS = [
   '#6366f1', '#10b981', '#f59e0b', '#ec4899', '#06b6d4', '#a855f7', '#f43f5e',
@@ -216,23 +211,26 @@ function getPlayerPrestige(player: Player): {
 
 function ReactionGlyph({
   emoji,
+  reactionsByCode,
   size = 'sm',
 }: {
   emoji: string;
+  reactionsByCode: Map<string, ReactionConfig>;
   size?: 'sm' | 'lg';
 }) {
-  if (emoji === CUSTOM_HAT_EMOJI) {
+  const meta = reactionsByCode.get(emoji);
+  if (meta?.assetPath) {
     const dim = size === 'lg' ? 'w-9 h-9' : 'w-6 h-6';
     return (
       <img
-        src="/reactions/hat.png"
-        alt="Özel Tepki"
+        src={meta.assetPath}
+        alt={meta.label}
         className={`${dim} object-contain inline-block shrink-0 select-none`}
       />
     );
   }
 
-  return <span className="leading-none">{emoji}</span>;
+  return <span className="leading-none">{meta?.icon || emoji}</span>;
 }
 
 interface GameVisualMeta {
@@ -669,9 +667,13 @@ function ConfettiOverlay({ active }: { active: boolean }) {
 }
 
 function ReactionDock({
+  reactions,
+  reactionsByCode,
   onReact,
   cooldown,
 }: {
+  reactions: ReactionConfig[];
+  reactionsByCode: Map<string, ReactionConfig>;
   onReact: (emoji: string) => void;
   cooldown: boolean;
 }) {
@@ -689,6 +691,8 @@ function ReactionDock({
     return () => document.removeEventListener('pointerdown', handleOutside);
   }, [mobileOpen]);
 
+  if (reactions.length === 0) return null;
+
   function handleMobilePick(emoji: string) {
     setMobileOpen(false);
     onReact(emoji);
@@ -701,16 +705,21 @@ function ReactionDock({
     >
       {/* MASAÜSTÜ: Her zaman açık şık bar */}
       <div className="hidden sm:flex items-center gap-1 px-2 py-1 rounded-full bg-white/90 dark:bg-[#18181b]/90 backdrop-blur-md border border-zinc-200 dark:border-zinc-800 shadow-lg">
-        {REACTION_EMOJIS.map((emoji) => (
+        {reactions.map((r) => (
           <button
-            key={emoji}
+            key={r.id}
             type="button"
             disabled={cooldown}
-            onClick={() => onReact(emoji)}
-            title={emoji === CUSTOM_HAT_EMOJI ? 'Özel tepki gönder' : `${emoji} tepkisi gönder`}
-            className="w-8 h-8 rounded-full flex items-center justify-center text-base hover:bg-zinc-100 dark:hover:bg-zinc-800 hover:scale-125 active:scale-95 disabled:opacity-50 transition cursor-pointer select-none"
+            onClick={() => onReact(r.code)}
+            title={`${r.label} tepkisi gönder`}
+            aria-label={`${r.label} tepkisi gönder`}
+            className="w-8 h-8 rounded-full flex items-center justify-center text-base hover:bg-zinc-100 dark:hover:bg-zinc-800 hover:scale-125 active:scale-95 disabled:opacity-50 transition cursor-pointer select-none shrink-0"
           >
-            <ReactionGlyph emoji={emoji} size="sm" />
+            <ReactionGlyph
+              emoji={r.code}
+              reactionsByCode={reactionsByCode}
+              size="sm"
+            />
           </button>
         ))}
       </div>
@@ -718,16 +727,22 @@ function ReactionDock({
       {/* MOBİL: Kompakt tek yüzen buton + dışa tıklayınca kapanan açılır menü */}
       <div className="sm:hidden relative flex flex-col items-start gap-2">
         {mobileOpen && (
-          <div className="flex items-center gap-1 px-2 py-1.5 rounded-full bg-white/95 dark:bg-[#18181b]/95 backdrop-blur-md border border-zinc-200 dark:border-zinc-700 shadow-xl animate-pop-in">
-            {REACTION_EMOJIS.map((emoji) => (
+          <div className="flex items-center gap-1 px-2 py-1.5 max-w-[calc(100vw-1.5rem)] overflow-x-auto no-scrollbar rounded-full bg-white/95 dark:bg-[#18181b]/95 backdrop-blur-md border border-zinc-200 dark:border-zinc-700 shadow-xl animate-pop-in">
+            {reactions.map((r) => (
               <button
-                key={emoji}
+                key={r.id}
                 type="button"
                 disabled={cooldown}
-                onClick={() => handleMobilePick(emoji)}
-                className="w-9 h-9 rounded-full flex items-center justify-center text-lg active:scale-90 disabled:opacity-50 transition select-none"
+                onClick={() => handleMobilePick(r.code)}
+                title={`${r.label} tepkisi gönder`}
+                aria-label={`${r.label} tepkisi gönder`}
+                className="w-8 h-8 rounded-full flex items-center justify-center text-lg active:scale-90 disabled:opacity-50 transition select-none shrink-0"
               >
-                <ReactionGlyph emoji={emoji} size="sm" />
+                <ReactionGlyph
+                  emoji={r.code}
+                  reactionsByCode={reactionsByCode}
+                  size="sm"
+                />
               </button>
             ))}
           </div>
@@ -762,6 +777,10 @@ export default function App({
     config: appConfig,
     resolvedGames,
     visibleCategories,
+    activeAvatars,
+    defaultAvatarEmoji,
+    activeReactions,
+    allReactionsByCode,
     getResolvedGame,
     buildGameSnapshot,
     getNewestGameIds,
@@ -850,11 +869,22 @@ export default function App({
   });
   const [avatar, setAvatar] = useState<string>(() => {
     try {
-      return localStorage.getItem(STORAGE_AVATAR_KEY) || AVATAR_OPTIONS[0];
+      return resolveActiveAvatar(
+        appConfig.avatars,
+        localStorage.getItem(STORAGE_AVATAR_KEY)
+      );
     } catch {
-      return AVATAR_OPTIONS[0];
+      return defaultAvatarEmoji;
     }
   });
+
+  // Canlı yapılandırmada mevcut seçili avatar gizlenirse güvenli şekilde aktif avatara geç
+  useEffect(() => {
+    const resolved = resolveActiveAvatar(appConfig.avatars, avatar);
+    if (resolved !== avatar) {
+      setAvatar(resolved);
+    }
+  }, [appConfig.avatars, avatar]);
   const [joinCode, setJoinCode] = useState<string>(() => getRoomCodeFromUrl() || '');
   const [copied, setCopied] = useState(false);
   const [feedbackModal, setFeedbackModal] = useState<{
@@ -1002,9 +1032,11 @@ export default function App({
     const fresh = reactions.filter((r) => !seenReactionIdsRef.current.has(r.id));
     if (fresh.length === 0) return;
 
-    const fromOthers = fresh.some((r) => r.senderUid !== uid);
-    if (fromOthers) {
-      sound.reaction();
+    const otherFresh = fresh.filter((r) => r.senderUid !== uid);
+    if (otherFresh.length > 0) {
+      const latestOther = otherFresh[otherFresh.length - 1];
+      const meta = allReactionsByCode.get(latestOther.emoji);
+      playReactionSound(meta?.sound);
     }
 
     fresh.forEach((r) => {
@@ -1418,7 +1450,8 @@ export default function App({
   async function handleSendReaction(emoji: string) {
     if (reactionCooldown) return;
     setReactionCooldown(true);
-    sound.reaction();
+    const meta = allReactionsByCode.get(emoji);
+    playReactionSound(meta?.sound);
     try {
       await sendReaction(emoji);
     } finally {
@@ -1665,14 +1698,16 @@ export default function App({
               Avatarını Seç
             </label>
             <div className="grid grid-cols-5 gap-2">
-              {AVATAR_OPTIONS.map((emoji) => {
-                const selected = avatar === emoji;
+              {activeAvatars.map((item) => {
+                const selected = avatar === item.emoji;
                 return (
                   <button
-                    key={emoji}
+                    key={item.id}
                     type="button"
+                    title={item.label}
+                    aria-label={item.label}
                     onClick={() => {
-                      setAvatar(emoji);
+                      setAvatar(item.emoji);
                       sound.select();
                     }}
                     className={`h-11 rounded-2xl border text-xl flex items-center justify-center transition bento-press cursor-pointer ${
@@ -1681,7 +1716,7 @@ export default function App({
                         : 'bg-zinc-100/80 dark:bg-[#27272a]/80 border-zinc-200 dark:border-zinc-700/80 hover:border-zinc-400'
                     }`}
                   >
-                    {emoji}
+                    {item.emoji}
                   </button>
                 );
               })}
@@ -1869,7 +1904,11 @@ export default function App({
               className="absolute bottom-0 -translate-x-1/2 animate-reaction-float flex items-center gap-1.5 px-3 py-1.5 rounded-full bg-white/95 dark:bg-zinc-900/95 border border-zinc-200 dark:border-zinc-700 shadow-lg max-w-[85vw]"
             >
               <span className="text-2xl leading-none flex items-center justify-center shrink-0">
-                <ReactionGlyph emoji={b.emoji} size="lg" />
+                <ReactionGlyph
+                  emoji={b.emoji}
+                  reactionsByCode={allReactionsByCode}
+                  size="lg"
+                />
               </span>
               <span className="text-[11px] font-extrabold text-zinc-800 dark:text-zinc-200 truncate max-w-[140px]">
                 {b.senderAvatar} {b.senderName}
@@ -3119,7 +3158,12 @@ export default function App({
       </div>
 
       {appConfig.features.reactionsEnabled && (
-        <ReactionDock onReact={handleSendReaction} cooldown={reactionCooldown} />
+        <ReactionDock
+          reactions={activeReactions}
+          reactionsByCode={allReactionsByCode}
+          onReact={handleSendReaction}
+          cooldown={reactionCooldown}
+        />
       )}
       <PoweredByBadge
         version={currentVersion}

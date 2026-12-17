@@ -18,6 +18,7 @@ import {
 } from './adminService';
 import type { PushSubscriptionDoc } from '../core/pushNotifications';
 import { AdminsBackupTab } from './components/AdminsBackupTab';
+import { AvatarsReactionsTab } from './components/AvatarsReactionsTab';
 import { GameStudioTab } from './components/GameStudioTab';
 import { NotificationsTab } from './components/NotificationsTab';
 import { RoomInspectorDrawer } from './components/RoomInspectorDrawer';
@@ -27,6 +28,7 @@ import { SystemTab } from './components/SystemTab';
 type AdminTabId =
   | 'overview'
   | 'games'
+  | 'avatars-reactions'
   | 'system'
   | 'notifications'
   | 'rooms'
@@ -301,6 +303,7 @@ export default function AdminDashboard({ onNavigateLobby }: AdminDashboardProps)
   const navItems: Array<{ id: AdminTabId; icon: string; label: string; badge?: number }> = [
     { id: 'overview', icon: '📊', label: 'Genel Bakış' },
     { id: 'games', icon: '🎮', label: 'Oyun Stüdyosu' },
+    { id: 'avatars-reactions', icon: '🎭', label: 'Avatar & Reaksiyon' },
     { id: 'system', icon: '⚙️', label: 'Sistem & Duyuru' },
     {
       id: 'notifications',
@@ -752,6 +755,14 @@ export default function AdminDashboard({ onNavigateLobby }: AdminDashboardProps)
                 draft={draft}
                 adminEmail={authState.email || ''}
                 onChangeGame={handleChangeGame}
+                onNotify={notify}
+              />
+            )}
+
+            {activeTab === 'avatars-reactions' && (
+              <AvatarsReactionsTab
+                draft={draft}
+                onChangeDraft={handleChangeDraft}
                 onNotify={notify}
               />
             )}

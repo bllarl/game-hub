@@ -15,6 +15,7 @@ import {
   mergeGlobalConfig,
   resolveGameParams,
   resolveGameRuntimeConfig,
+  type AvatarConfig,
   type CategoryConfig,
   type GameConfigOverride,
   type GameConfigSnapshot,
@@ -23,6 +24,7 @@ import {
   type GameRuntimeConfig,
   type GameStatus,
   type GlobalAppConfig,
+  type ReactionConfig,
   type SetupOptionOverride,
 } from './configSchema';
 import type { GamePlugin } from './types';
@@ -46,6 +48,10 @@ export interface AppConfigContextValue {
   resolvedGames: ResolvedGamePlugin[];
   allCategories: CategoryConfig[];
   visibleCategories: CategoryConfig[];
+  activeAvatars: AvatarConfig[];
+  defaultAvatarEmoji: string;
+  activeReactions: ReactionConfig[];
+  allReactionsByCode: Map<string, ReactionConfig>;
   getGameConfig: (gameId: string) => GameConfigOverride;
   getGameParams: (gameId: string) => GameParamValues;
   getResolvedGame: (gameId: string) => ResolvedGamePlugin | undefined;
@@ -93,6 +99,19 @@ function buildContextValue(
     (a, b) => a.sortOrder - b.sortOrder
   );
   const visibleCategories = allCategories.filter((c) => c.visible);
+  const activeAvatars = [...config.avatars]
+    .filter((a) => a.status === 'active')
+    .sort((a, b) => a.sortOrder - b.sortOrder);
+  const defaultAvatarEmoji =
+    activeAvatars.find((a) => a.isDefault)?.emoji || activeAvatars[0]?.emoji || '🦊';
+  const activeReactions = [...config.reactions]
+    .filter((r) => r.status === 'active')
+    .sort((a, b) => a.sortOrder - b.sortOrder);
+  const allReactionsByCode = new Map<string, ReactionConfig>();
+  config.reactions.forEach((r) => {
+    allReactionsByCode.set(r.code, r);
+    allReactionsByCode.set(r.id, r);
+  });
 
   return {
     config,
@@ -101,6 +120,10 @@ function buildContextValue(
     resolvedGames,
     allCategories,
     visibleCategories,
+    activeAvatars,
+    defaultAvatarEmoji,
+    activeReactions,
+    allReactionsByCode,
     getGameConfig: (gameId: string) =>
       config.games[gameId] || buildDefaultGameConfig(gameId),
     getGameParams: (gameId: string) =>

@@ -292,4 +292,44 @@ export const sound = {
     playTone({ freq: 130, endFreq: 36, type: 'sawtooth', duration: 0.38, volume: 0.2, filterFreq: 380 });
     playNoise(0.32, 420, 0.16, 0);
   },
+
+  /** Neşeli maymun tepkisi efekti */
+  monkey() {
+    playTone({ freq: 420, endFreq: 860, type: 'triangle', startOffset: 0, duration: 0.085, volume: 0.13, filterFreq: 2400 });
+    playTone({ freq: 880, endFreq: 520, type: 'sine', startOffset: 0.085, duration: 0.08, volume: 0.11 });
+    playTone({ freq: 560, endFreq: 1080, type: 'triangle', startOffset: 0.17, duration: 0.11, volume: 0.13, filterFreq: 2600 });
+  },
 };
+
+export type ReactionSoundEffect =
+  | 'default'
+  | 'monkey'
+  | 'confetti'
+  | 'swoosh'
+  | 'boom'
+  | 'correct'
+  | 'none';
+
+export function playReactionSound(effect?: ReactionSoundEffect): void {
+  switch (effect) {
+    case 'none':
+      return;
+    case 'monkey':
+      sound.monkey();
+      return;
+    case 'confetti':
+      sound.confetti();
+      return;
+    case 'swoosh':
+      sound.swoosh();
+      return;
+    case 'boom':
+      sound.boom();
+      return;
+    case 'correct':
+      sound.correct(1);
+      return;
+    default:
+      sound.reaction();
+  }
+}

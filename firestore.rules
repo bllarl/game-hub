@@ -15,12 +15,14 @@ rules_version = '2';
 //    Access: Herkes okuyabilir (`allow read: if true`, oturum açılmadan önce bile canlı ayarlar yüklenir).
 //            Oluşturma, güncelleme ve silme yalnızca yetkili yöneticilere (`isAdmin`) açıktır.
 //            NOT: Herkese açık okunduğu için bu belgede kişisel veri (PII) saklanmamalıdır.
-//    Fields (yalnızca bu 8 anahtar):
+//    Fields (yalnızca bu 10 anahtar):
 //      - announcement: map | null (optional, <= 20 keys) - canlı duyuru bandı ayarları
 //      - features: map (optional, <= 100 keys) - özellik bayrakları
 //      - room: map (optional, <= 50 keys) - oda varsayılanları ve limitleri
 //      - categories: map | list (optional, <= 50 entries) - kategori sırası/görünürlüğü
 //      - games: map (optional, <= 200 keys) - oyun bazlı canlı ayar/görünürlük geçersiz kılmaları
+//      - avatars: list (optional, <= 60 items) - dinamik oyuncu avatar havuzu
+//      - reactions: list (optional, <= 40 items) - dinamik canlı tepki havuzu
 //      - schemaVersion: int (optional, 1..1000)
 //      - updatedAt: int (optional, > 0, epoch ms)
 //      - updatedBy: string (optional, <= 120 chars)
@@ -311,6 +313,8 @@ service cloud.firestore {
           'room',
           'categories',
           'games',
+          'avatars',
+          'reactions',
           'schemaVersion',
           'updatedAt',
           'updatedBy'
@@ -320,6 +324,8 @@ service cloud.firestore {
         && (!('room' in data) || (data.room is map && data.room.size() <= 50))
         && (!('categories' in data) || (data.categories is map && data.categories.size() <= 50) || (data.categories is list && data.categories.size() <= 50))
         && (!('games' in data) || (data.games is map && data.games.size() <= 200))
+        && (!('avatars' in data) || (data.avatars is list && data.avatars.size() <= 60))
+        && (!('reactions' in data) || (data.reactions is list && data.reactions.size() <= 40))
         && (!('schemaVersion' in data) || (data.schemaVersion is int && data.schemaVersion >= 1 && data.schemaVersion <= 1000))
         && (!('updatedAt' in data) || (data.updatedAt is int && data.updatedAt > 0))
         && (!('updatedBy' in data) || (data.updatedBy is string && data.updatedBy.size() <= 120));
