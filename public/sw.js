@@ -14,6 +14,11 @@ self.addEventListener('message', (event) => {
   }
 });
 
+self.addEventListener('fetch', (event) => {
+  const url = new URL(event.request.url);
+  if (url.pathname.startsWith('/__/')) return;
+});
+
 self.addEventListener('push', (event) => {
   let payload = {
     title: '🎮 Game Hub',

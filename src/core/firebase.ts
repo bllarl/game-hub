@@ -24,9 +24,21 @@ import { getFirestore } from 'firebase/firestore';
 
 export const ROOT_ADMIN_EMAIL = 'bllarl54@gmail.com';
 
+const DEFAULT_AUTH_DOMAIN = 'game-hub-c0c21.firebaseapp.com';
+const CUSTOM_AUTH_DOMAIN = (
+  import.meta.env.VITE_CUSTOM_AUTH_DOMAIN || 'game-hub.bllarl.com.tr'
+).trim();
+
+const resolvedAuthDomain =
+  typeof window !== 'undefined' &&
+  CUSTOM_AUTH_DOMAIN &&
+  window.location.hostname === CUSTOM_AUTH_DOMAIN
+    ? CUSTOM_AUTH_DOMAIN
+    : DEFAULT_AUTH_DOMAIN;
+
 const firebaseConfig = {
   apiKey: import.meta.env.VITE_FIREBASE_API_KEY,
-  authDomain: import.meta.env.VITE_FIREBASE_AUTH_DOMAIN,
+  authDomain: resolvedAuthDomain,
   projectId: import.meta.env.VITE_FIREBASE_PROJECT_ID,
   storageBucket: import.meta.env.VITE_FIREBASE_STORAGE_BUCKET,
   messagingSenderId: import.meta.env.VITE_FIREBASE_MESSAGING_SENDER_ID,
