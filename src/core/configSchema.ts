@@ -1,9 +1,16 @@
-import type { GameCategory, GamePace, MatchSummaryTone } from './types';
+import type {
+  AnnouncementConfig,
+  AnnouncementType,
+  GameCategory,
+  GamePace,
+  GameStatus,
+  MatchSummaryTone,
+} from './types';
 import type { ReactionSoundEffect } from './sound';
 
-export type GameStatus = 'active' | 'hidden' | 'maintenance';
+export type { AnnouncementConfig, AnnouncementType, GameStatus };
+
 export type ToggleStatus = 'active' | 'hidden';
-export type AnnouncementType = 'info' | 'warning' | 'event';
 export type ConfigParamGroup = 'timing' | 'scoring' | 'rules';
 export type GameModeKind = 'mode' | 'module' | 'difficulty';
 export type SetupOptionValue = number | string | boolean;
@@ -43,6 +50,7 @@ export interface GameModeSchemaDef {
 export interface GameModeOverride {
   status: GameStatus;
   maintenanceMessage?: string;
+  comingSoonMessage?: string;
   isDefault?: boolean;
   minPlayers?: number;
   maxPlayers?: number;
@@ -57,9 +65,11 @@ export interface ResolvedGameMode {
   kind: GameModeKind;
   status: GameStatus;
   maintenanceMessage: string;
+  comingSoonMessage: string;
   isDefault: boolean;
   minPlayers: number;
   maxPlayers: number;
+  isPlayable: boolean;
   isDraftPreview: boolean;
 }
 
@@ -105,13 +115,6 @@ export interface ResolvedSetupOption<T extends SetupOptionValue = SetupOptionVal
   allowHostOverride: boolean;
   resolve: (candidate: unknown) => T;
   getLabel: (val: T) => string;
-}
-
-export interface AnnouncementConfig {
-  enabled: boolean;
-  text: string;
-  type: AnnouncementType;
-  dismissible: boolean;
 }
 
 export interface FeatureFlagsConfig {
@@ -166,6 +169,7 @@ export type GameParamValues = Record<string, number | boolean | string>;
 export interface GameConfigOverride {
   status: GameStatus;
   maintenanceMessage: string;
+  comingSoonMessage?: string;
   name: string;
   description: string;
   icon: string;
@@ -244,12 +248,17 @@ export const CONFIG_PARAM_GROUPS: Array<{
 ];
 
 export const DEFAULT_MODE_MAINTENANCE_MSG = 'Bu mod şu an bakımda, kısa süre içinde açılacak.';
+export const DEFAULT_COMING_SOON_MSG = 'Çok yakında yayında!';
+export const DEFAULT_MODE_COMING_SOON_MSG = 'Çok yakında yayında!';
 
 export const DEFAULT_ANNOUNCEMENT: AnnouncementConfig = {
   enabled: false,
   text: '',
   type: 'info',
   dismissible: true,
+  musicEnabled: false,
+  musicYoutubeUrl: '',
+  musicTitle: '',
 };
 
 export const DEFAULT_FEATURES: FeatureFlagsConfig = {
@@ -2375,7 +2384,10 @@ export function sanitizeModesForGame(
   defs.forEach((def) => {
     const rawM = asRecord(src[def.id]);
     const status: GameStatus =
-      rawM.status === 'active' || rawM.status === 'hidden' || rawM.status === 'maintenance'
+      rawM.status === 'active' ||
+      rawM.status === 'coming_soon' ||
+      rawM.status === 'hidden' ||
+      rawM.status === 'maintenance'
         ? rawM.status
         : def.defaultStatus;
     const minPlayers = clampInt(rawM.minPlayers, def.defaultMinPlayers, 2, 20);
@@ -2387,6 +2399,9 @@ export function sanitizeModesForGame(
     };
     if (typeof rawM.maintenanceMessage === 'string' && rawM.maintenanceMessage.trim()) {
       entry.maintenanceMessage = rawM.maintenanceMessage.trim().slice(0, 200);
+    }
+    if (typeof rawM.comingSoonMessage === 'string' && rawM.comingSoonMessage.trim()) {
+      entry.comingSoonMessage = rawM.comingSoonMessage.trim().slice(0, 200);
     }
     if ((def.kind || 'mode') !== 'module') {
       if (hasExplicitDefault) {
@@ -2899,6 +2914,18 @@ export function mergeGlobalConfig(raw: unknown): GlobalAppConfig {
       typeof rawAnn.dismissible === 'boolean'
         ? rawAnn.dismissible
         : defaults.announcement.dismissible,
+    musicEnabled:
+      typeof rawAnn.musicEnabled === 'boolean'
+        ? rawAnn.musicEnabled
+        : defaults.announcement.musicEnabled,
+    musicYoutubeUrl:
+      typeof rawAnn.musicYoutubeUrl === 'string'
+        ? rawAnn.musicYoutubeUrl.trim().slice(0, 300)
+        : defaults.announcement.musicYoutubeUrl,
+    musicTitle:
+      typeof rawAnn.musicTitle === 'string'
+        ? rawAnn.musicTitle.trim().slice(0, 80)
+        : defaults.announcement.musicTitle,
   };
 
   // Features
@@ -2997,6 +3024,7 @@ export function mergeGlobalConfig(raw: unknown): GlobalAppConfig {
     const rawParams = asRecord(rawGame.params);
     const status: GameStatus =
       rawGame.status === 'active' ||
+      rawGame.status === 'coming_soon' ||
       rawGame.status === 'hidden' ||
       rawGame.status === 'maintenance'
         ? rawGame.status
@@ -3018,12 +3046,18 @@ export function mergeGlobalConfig(raw: unknown): GlobalAppConfig {
           .map((item) => item.trim().slice(0, 260))
       : [...defGame.howToPlay];
 
+    const rawComingSoonMsg =
+      typeof rawGame.comingSoonMessage === 'string' && rawGame.comingSoonMessage.trim()
+        ? rawGame.comingSoonMessage.trim().slice(0, 200)
+        : defGame.comingSoonMessage;
+
     games[gameId] = {
       status,
       maintenanceMessage:
         typeof rawGame.maintenanceMessage === 'string' && rawGame.maintenanceMessage.trim()
           ? rawGame.maintenanceMessage.trim().slice(0, 200)
           : defGame.maintenanceMessage,
+      ...(rawComingSoonMsg ? { comingSoonMessage: rawComingSoonMsg } : {}),
       name:
         typeof rawGame.name === 'string' && rawGame.name.trim()
           ? rawGame.name.trim().slice(0, 60)
@@ -3243,10 +3277,14 @@ export function resolveGameRuntimeConfig(
       kind: def.kind || 'mode',
       status: ov.status,
       maintenanceMessage: ov.maintenanceMessage || DEFAULT_MODE_MAINTENANCE_MSG,
+      comingSoonMessage: ov.comingSoonMessage || DEFAULT_MODE_COMING_SOON_MSG,
       isDefault: Boolean(ov.isDefault),
       minPlayers: ov.minPlayers ?? def.defaultMinPlayers,
       maxPlayers: ov.maxPlayers ?? def.defaultMaxPlayers,
-      isDraftPreview: ov.status === 'hidden' && showDraftModes,
+      isPlayable:
+        ov.status === 'active' ||
+        (showDraftModes && (ov.status === 'hidden' || ov.status === 'coming_soon')),
+      isDraftPreview: (ov.status === 'hidden' || ov.status === 'coming_soon') && showDraftModes,
     };
   });
 
@@ -3256,7 +3294,7 @@ export function resolveGameRuntimeConfig(
   const filterVisible = (list: ResolvedGameMode[]) =>
     list.filter((m) => m.status !== 'hidden' || showDraftModes);
   const filterPlayable = (list: ResolvedGameMode[]) =>
-    list.filter((m) => m.status === 'active' || (showDraftModes && m.status === 'hidden'));
+    list.filter((m) => m.isPlayable);
 
   const visibleModes = filterVisible(allModes);
   const activeModes = allModes.filter((m) => m.status === 'active');
@@ -3275,14 +3313,18 @@ export function resolveGameRuntimeConfig(
 
   let maintenanceBannerMessage = '';
   if (playableModes.length === 0) {
+    const comingSoon = allModes.find((m) => m.status === 'coming_soon');
     const maint = allModes.find((m) => m.status === 'maintenance');
     maintenanceBannerMessage =
       maint?.maintenanceMessage ||
+      comingSoon?.comingSoonMessage ||
       'Bu oyunun tüm modları şu an bakımda veya kapalı. Kısa süre sonra tekrar dene.';
   } else if (allModules.length > 0 && activeModules.length === 0) {
+    const comingSoonMod = allModules.find((m) => m.status === 'coming_soon');
     const maintMod = allModules.find((m) => m.status === 'maintenance');
     maintenanceBannerMessage =
       maintMod?.maintenanceMessage ||
+      comingSoonMod?.comingSoonMessage ||
       'Cihaz modüllerinin tamamı şu an bakımda. En az 1 modül aktif olduğunda görev başlatılabilir.';
   }
 

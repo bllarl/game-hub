@@ -5,6 +5,7 @@ export type PlayerPresenceStatus = 'ready' | 'tea' | 'phone';
 export type GameCategory = 'party' | 'deduction' | 'duel' | 'coop';
 export type GamePace = 'quick' | 'scenario';
 export type GameResultMode = 'ranked' | 'faction' | 'coop';
+export type GameStatus = 'active' | 'coming_soon' | 'maintenance' | 'hidden';
 
 export interface GameOutcome {
   outcomeType: GameResultMode;
@@ -55,6 +56,17 @@ export type MarathonLength = 3 | 5;
 export type MarathonStatus = 'SETUP' | 'ACTIVE' | 'FINISHED';
 export type RefereePersona = 'standard' | 'savage' | 'absurd';
 export type MatchSummaryTone = RefereePersona | 'mixed';
+export type AnnouncementType = 'info' | 'warning' | 'event';
+
+export interface AnnouncementConfig {
+  enabled: boolean;
+  text: string;
+  type: AnnouncementType;
+  dismissible: boolean;
+  musicEnabled: boolean;
+  musicYoutubeUrl: string;
+  musicTitle: string;
+}
 
 export interface PlayerMiniTitle {
   uid: string;
@@ -147,7 +159,7 @@ export interface GamePlugin {
   marathonEligible?: boolean;
   resultMode?: GameResultMode;
   supportsDropIn?: boolean;
-  defaultStatus?: 'active' | 'hidden' | 'maintenance';
+  defaultStatus?: GameStatus;
   disabled?: boolean;
   addedOrder: number;
   minPlayers: number;

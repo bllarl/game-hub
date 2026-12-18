@@ -288,7 +288,7 @@ export const GAME_REGISTRY: GamePlugin[] = ALL_GAMES.filter((g) => !g.disabled);
 
 export function getMarathonEligibleGames(): GamePlugin[] {
   return GAME_REGISTRY.filter(
-    (g) => g.marathonEligible !== false && g.defaultStatus !== 'hidden'
+    (g) => g.marathonEligible !== false && (g.defaultStatus ?? 'active') === 'active'
   );
 }
 
@@ -299,7 +299,7 @@ export function getGameById(id: string): GamePlugin | undefined {
 export function getNewestGameIds(limit = 2): Set<string> {
   return new Set(
     [...GAME_REGISTRY]
-      .filter((g) => g.defaultStatus !== 'hidden')
+      .filter((g) => (g.defaultStatus ?? 'active') === 'active')
       .sort((a, b) => b.addedOrder - a.addedOrder)
       .slice(0, limit)
       .map((g) => g.id)

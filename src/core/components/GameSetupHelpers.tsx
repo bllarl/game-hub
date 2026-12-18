@@ -93,8 +93,10 @@ export function SetupModeSelector({
       <div className={gridClass}>
         {modes.map((m) => {
           const isMaintenance = m.status === 'maintenance';
-          const isSelected = !isMaintenance && selectedModeId === m.id;
-          const canClick = isHost && !isMaintenance;
+          const isComingSoon = m.status === 'coming_soon';
+          const isLocked = !m.isPlayable;
+          const isSelected = !isLocked && selectedModeId === m.id;
+          const canClick = isHost && m.isPlayable;
 
           return (
             <button
@@ -110,6 +112,8 @@ export function SetupModeSelector({
               } ${
                 isMaintenance
                   ? 'bg-zinc-100/70 dark:bg-zinc-900/60 border-amber-400/50 dark:border-amber-500/40 text-zinc-500 dark:text-zinc-400 opacity-80'
+                  : isComingSoon && isLocked
+                  ? 'bg-gradient-to-br from-violet-500/8 via-zinc-50/90 to-indigo-500/8 dark:from-violet-950/35 dark:via-zinc-900/75 dark:to-indigo-950/35 border-violet-400/55 dark:border-violet-500/45 text-zinc-700 dark:text-zinc-300 opacity-90'
                   : isSelected
                   ? ACCENT_SELECTED[accent]
                   : 'bg-zinc-100 dark:bg-[#27272a] border-zinc-300 dark:border-zinc-700 text-zinc-900 dark:text-zinc-200'
@@ -130,6 +134,10 @@ export function SetupModeSelector({
                     <span className="text-[10px] font-black px-2 py-0.5 rounded-full bg-amber-400 text-zinc-950">
                       🛠️ Bakımda
                     </span>
+                  ) : isComingSoon ? (
+                    <span className="text-[10px] font-black px-2 py-0.5 rounded-full bg-gradient-to-r from-violet-600 to-indigo-600 text-white shadow-xs">
+                      🚀 Yakında
+                    </span>
                   ) : m.badge ? (
                     <span
                       className={`text-[10px] font-black px-2 py-0.5 rounded-full ${
@@ -147,12 +155,18 @@ export function SetupModeSelector({
                 className={`text-[11px] mt-1 font-medium leading-snug ${
                   isMaintenance
                     ? 'text-amber-800 dark:text-amber-300'
+                    : isComingSoon && !isSelected
+                    ? 'font-bold text-violet-700 dark:text-violet-300'
                     : isSelected
                     ? ACCENT_SUBTEXT[accent]
                     : 'text-zinc-600 dark:text-zinc-400'
                 }`}
               >
-                {isMaintenance ? m.maintenanceMessage : m.description}
+                {isMaintenance
+                  ? m.maintenanceMessage
+                  : isComingSoon
+                  ? m.comingSoonMessage
+                  : m.description}
               </p>
             </button>
           );

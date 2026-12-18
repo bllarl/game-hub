@@ -2198,6 +2198,8 @@ export function RoomInspectorDrawer({
                                   const badgeCls =
                                     st === 'active'
                                       ? 'bg-emerald-500/15 border-emerald-500/35 text-emerald-800 dark:text-emerald-200'
+                                      : st === 'coming_soon'
+                                      ? 'bg-violet-500/15 border-violet-500/35 text-violet-800 dark:text-violet-200'
                                       : st === 'maintenance'
                                       ? 'bg-amber-500/15 border-amber-500/35 text-amber-800 dark:text-amber-200'
                                       : 'bg-zinc-200/80 dark:bg-zinc-800 border-zinc-300 dark:border-zinc-700 text-zinc-500';

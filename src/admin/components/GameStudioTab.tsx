@@ -2,6 +2,8 @@ import { useMemo, useState } from 'react';
 import {
   buildDefaultGameConfig,
   CONFIG_PARAM_GROUPS,
+  DEFAULT_COMING_SOON_MSG,
+  DEFAULT_MODE_COMING_SOON_MSG,
   DEFAULT_MODE_MAINTENANCE_MSG,
   GAME_MODE_SCHEMAS,
   GAME_PARAM_SCHEMAS,
@@ -41,6 +43,12 @@ const STATUS_META: Record<
     short: 'Aktif',
     pill: 'bg-emerald-500/15 text-emerald-700 dark:text-emerald-300 border-emerald-500/30',
     activeBtn: 'bg-emerald-500 text-zinc-950 border-emerald-500 shadow-xs',
+  },
+  coming_soon: {
+    label: 'Yakında',
+    short: 'Yakında',
+    pill: 'bg-violet-500/15 text-violet-700 dark:text-violet-300 border-violet-500/35',
+    activeBtn: 'bg-gradient-to-r from-violet-600 to-indigo-600 text-white border-violet-600 shadow-xs',
   },
   maintenance: {
     label: 'Bakımda',
@@ -300,6 +308,7 @@ export function GameStudioTab({ draft, adminEmail, onChangeGame, onNotify }: Gam
         ...prev,
         status: defaults.status,
         maintenanceMessage: defaults.maintenanceMessage,
+        comingSoonMessage: defaults.comingSoonMessage || '',
         name: defaults.name,
         description: defaults.description,
         icon: defaults.icon,
@@ -381,6 +390,7 @@ export function GameStudioTab({ draft, adminEmail, onChangeGame, onNotify }: Gam
     const cur: GameModeOverride = activeGame.modes?.[schema.id] || {
       status: schema.defaultStatus,
       maintenanceMessage: DEFAULT_MODE_MAINTENANCE_MSG,
+      comingSoonMessage: DEFAULT_MODE_COMING_SOON_MSG,
       isDefault: Boolean(schema.defaultIsDefault),
       minPlayers: schema.defaultMinPlayers,
       maxPlayers: schema.defaultMaxPlayers,
@@ -392,6 +402,8 @@ export function GameStudioTab({ draft, adminEmail, onChangeGame, onNotify }: Gam
         className={`p-3.5 rounded-2xl border space-y-3 transition ${
           cur.status === 'active'
             ? 'bg-zinc-50 dark:bg-zinc-900/60 border-zinc-200 dark:border-zinc-800'
+            : cur.status === 'coming_soon'
+            ? 'bg-violet-500/6 border-violet-400/45'
             : cur.status === 'maintenance'
             ? 'bg-amber-500/5 border-amber-400/40'
             : 'bg-zinc-100/80 dark:bg-zinc-900/40 border-zinc-300/80 dark:border-zinc-800 opacity-85'
@@ -422,8 +434,8 @@ export function GameStudioTab({ draft, adminEmail, onChangeGame, onNotify }: Gam
             </div>
           </div>
 
-          <div className="inline-flex p-0.5 rounded-xl bg-white dark:bg-zinc-950 border border-zinc-200 dark:border-zinc-800 shrink-0 self-start">
-            {(['active', 'maintenance', 'hidden'] as GameStatus[]).map((st) => {
+          <div className="inline-flex flex-wrap p-0.5 rounded-xl bg-white dark:bg-zinc-950 border border-zinc-200 dark:border-zinc-800 shrink-0 self-start">
+            {(['active', 'coming_soon', 'maintenance', 'hidden'] as GameStatus[]).map((st) => {
               const isCur = cur.status === st;
               return (
                 <button
@@ -435,7 +447,7 @@ export function GameStudioTab({ draft, adminEmail, onChangeGame, onNotify }: Gam
                       status: st,
                     }))
                   }
-                  className={`px-2.5 py-1 rounded-lg text-[10px] font-extrabold transition cursor-pointer ${
+                  className={`px-2 py-1 rounded-lg text-[10px] font-extrabold transition cursor-pointer ${
                     isCur
                       ? STATUS_META[st].activeBtn
                       : 'text-zinc-500 dark:text-zinc-400 hover:text-zinc-900 dark:hover:text-white'
@@ -447,6 +459,27 @@ export function GameStudioTab({ draft, adminEmail, onChangeGame, onNotify }: Gam
             })}
           </div>
         </div>
+
+        {cur.status === 'coming_soon' && (
+          <div className="space-y-1">
+            <label className="block text-[11px] font-bold text-violet-700 dark:text-violet-300">
+              Yakında Mesajı (Teaser — Kurulum Ekranında Gösterilir)
+            </label>
+            <input
+              type="text"
+              maxLength={200}
+              value={cur.comingSoonMessage || ''}
+              placeholder="Örn: Bu hafta sonu açılıyor! (Boşsa: Çok yakında yayında!)"
+              onChange={(e) =>
+                updateMode(gameId, schema.id, (prevMode) => ({
+                  ...prevMode,
+                  comingSoonMessage: e.target.value,
+                }))
+              }
+              className="w-full px-3 py-1.5 rounded-xl bg-white dark:bg-zinc-950 border border-violet-400/60 text-xs font-medium text-zinc-900 dark:text-white focus:outline-none focus:border-violet-500"
+            />
+          </div>
+        )}
 
         {cur.status === 'maintenance' && (
           <div className="space-y-1">
@@ -571,8 +604,8 @@ export function GameStudioTab({ draft, adminEmail, onChangeGame, onNotify }: Gam
             ))}
           </select>
 
-          <div className="inline-flex p-0.5 rounded-xl bg-zinc-100 dark:bg-zinc-900 border border-zinc-200 dark:border-zinc-800">
-            {(['all', 'active', 'maintenance', 'hidden'] as const).map((st) => {
+          <div className="inline-flex flex-wrap p-0.5 rounded-xl bg-zinc-100 dark:bg-zinc-900 border border-zinc-200 dark:border-zinc-800">
+            {(['all', 'active', 'coming_soon', 'maintenance', 'hidden'] as const).map((st) => {
               const active = statusFilter === st;
               const label = st === 'all' ? 'Tümü' : STATUS_META[st].short;
               return (
@@ -679,14 +712,14 @@ export function GameStudioTab({ draft, adminEmail, onChangeGame, onNotify }: Gam
                       onClick={(e) => e.stopPropagation()}
                       className="inline-flex p-0.5 rounded-lg bg-zinc-100 dark:bg-zinc-900 border border-zinc-200 dark:border-zinc-800 shrink-0"
                     >
-                      {(['active', 'maintenance', 'hidden'] as GameStatus[]).map((st) => {
+                      {(['active', 'coming_soon', 'maintenance', 'hidden'] as GameStatus[]).map((st) => {
                         const isCur = game.status === st;
                         return (
                           <button
                             key={st}
                             type="button"
                             onClick={() => updateField(id, 'status', st)}
-                            className={`px-2 py-1 rounded-md text-[10px] font-extrabold transition cursor-pointer ${
+                            className={`px-1.5 py-1 rounded-md text-[10px] font-extrabold transition cursor-pointer ${
                               isCur
                                 ? STATUS_META[st].activeBtn
                                 : 'text-zinc-500 dark:text-zinc-400 hover:text-zinc-800 dark:hover:text-zinc-200'
@@ -809,22 +842,24 @@ export function GameStudioTab({ draft, adminEmail, onChangeGame, onNotify }: Gam
                     <label className="block text-xs font-extrabold uppercase tracking-wider text-zinc-500 dark:text-zinc-400">
                       Yayın Durumu
                     </label>
-                    <div className="grid grid-cols-3 gap-2">
-                      {(['active', 'maintenance', 'hidden'] as GameStatus[]).map((st) => {
+                    <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
+                      {(['active', 'coming_soon', 'maintenance', 'hidden'] as GameStatus[]).map((st) => {
                         const isCur = activeGame.status === st;
                         return (
                           <button
                             key={st}
                             type="button"
                             onClick={() => updateField(activeGameId, 'status', st)}
-                            className={`py-2 px-3 rounded-xl text-xs font-extrabold border transition cursor-pointer ${
+                            className={`py-2 px-2.5 rounded-xl text-xs font-extrabold border transition cursor-pointer ${
                               isCur
                                 ? STATUS_META[st].activeBtn
                                 : 'bg-white dark:bg-zinc-900 border-zinc-200 dark:border-zinc-700 text-zinc-600 dark:text-zinc-300 hover:border-zinc-400'
                             }`}
                           >
                             {st === 'active'
-                              ? '✅ Aktif'
+                              ? '🟢 Aktif'
+                              : st === 'coming_soon'
+                              ? '🚀 Yakında'
                               : st === 'maintenance'
                               ? '🛠️ Bakımda'
                               : '🙈 Gizli'}
@@ -832,6 +867,24 @@ export function GameStudioTab({ draft, adminEmail, onChangeGame, onNotify }: Gam
                         );
                       })}
                     </div>
+
+                    {activeGame.status === 'coming_soon' && (
+                      <div className="space-y-1.5 pt-1">
+                        <label className="block text-[11px] font-bold text-violet-700 dark:text-violet-300">
+                          Yakında Mesajı (Teaser — Vitrin Kartında Gösterilir)
+                        </label>
+                        <input
+                          type="text"
+                          maxLength={200}
+                          value={activeGame.comingSoonMessage || ''}
+                          placeholder={`Örn: Bu hafta sonu açılıyor! (Varsayılan: ${DEFAULT_COMING_SOON_MSG})`}
+                          onChange={(e) =>
+                            updateField(activeGameId, 'comingSoonMessage', e.target.value)
+                          }
+                          className="w-full px-3 py-2 rounded-xl bg-white dark:bg-zinc-950 border border-violet-400/60 text-xs font-medium text-zinc-900 dark:text-white focus:outline-none focus:border-violet-500"
+                        />
+                      </div>
+                    )}
 
                     {activeGame.status === 'maintenance' && (
                       <div className="space-y-1.5 pt-1">

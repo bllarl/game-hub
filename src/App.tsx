@@ -43,6 +43,7 @@ import { HeaderToolsMenu } from './core/components/HeaderToolsMenu';
 import { WhatsNewModal } from './core/components/WhatsNewModal';
 import { useVoiceChat } from './core/useVoiceChat';
 import { useWakeLock } from './core/useWakeLock';
+import { buildYoutubeEmbedUrl, extractYoutubeVideoId } from './core/youtube';
 import { GameErrorBoundary } from './core/components/GameErrorBoundary';
 import {
   FeedbackModal,
@@ -479,51 +480,153 @@ function AnnouncementBanner({
   announcement,
   dismissedKey,
   onDismiss,
+  voiceActive = false,
 }: {
   announcement: AnnouncementConfig;
   dismissedKey: string;
   onDismiss: (key: string) => void;
+  voiceActive?: boolean;
 }) {
+  const [musicOpen, setMusicOpen] = useState(false);
+  const prevVoiceActiveRef = useRef<boolean>(voiceActive);
+
   const cleanText = announcement.text.trim();
   const key = `${announcement.type}:${cleanText}`;
-  if (!announcement.enabled || !cleanText || dismissedKey === key) return null;
+  const isVisible = Boolean(announcement.enabled && cleanText && dismissedKey !== key);
+
+  const videoId =
+    isVisible && announcement.musicEnabled
+      ? extractYoutubeVideoId(announcement.musicYoutubeUrl)
+      : null;
+  const embedUrl = buildYoutubeEmbedUrl(videoId, { autoplay: true });
+  const canPlayMusic = Boolean(videoId && embedUrl);
+  const cleanMusicTitle = announcement.musicTitle.trim();
+  const musicButtonLabel = cleanMusicTitle || 'Müziği Dinle';
+  const musicNowPlayingLabel = cleanMusicTitle || 'Duyuru Müziği';
+
+  // Duyuru kapanırsa, müzik pasifleşirse veya link geçersizleşirse oynatıcıyı anında kapat
+  useEffect(() => {
+    if (!canPlayMusic) {
+      setMusicOpen(false);
+    }
+  }, [canPlayMusic, videoId]);
+
+  // Sesli sohbete (WebRTC) bağlanınca açık olan duyuru müziğini otomatik kapat
+  useEffect(() => {
+    if (voiceActive && !prevVoiceActiveRef.current) {
+      setMusicOpen(false);
+    }
+    prevVoiceActiveRef.current = voiceActive;
+  }, [voiceActive]);
+
+  if (!isVisible) return null;
 
   const styleMap = {
     info: {
       icon: '📢',
       cls: 'bg-indigo-100/95 dark:bg-indigo-500/15 border-indigo-300 dark:border-indigo-400/45 text-indigo-950 dark:text-indigo-100',
+      musicBtn:
+        'bg-indigo-600/15 hover:bg-indigo-600/25 dark:bg-indigo-400/20 dark:hover:bg-indigo-400/30 border-indigo-500/35 text-indigo-950 dark:text-indigo-100',
     },
     warning: {
       icon: '⚠️',
       cls: 'bg-amber-100/95 dark:bg-amber-500/15 border-amber-400/70 dark:border-amber-400/45 text-amber-950 dark:text-amber-100',
+      musicBtn:
+        'bg-amber-600/15 hover:bg-amber-600/25 dark:bg-amber-400/20 dark:hover:bg-amber-400/30 border-amber-500/40 text-amber-950 dark:text-amber-100',
     },
     event: {
       icon: '🎉',
       cls: 'bg-gradient-to-r from-fuchsia-500/15 via-indigo-500/15 to-emerald-500/15 border-fuchsia-400/60 dark:border-fuchsia-400/45 text-zinc-900 dark:text-white',
+      musicBtn:
+        'bg-fuchsia-600/15 hover:bg-fuchsia-600/25 dark:bg-fuchsia-400/20 dark:hover:bg-fuchsia-400/30 border-fuchsia-500/35 text-zinc-900 dark:text-white',
     },
   };
   const meta = styleMap[announcement.type] || styleMap.info;
 
   return (
     <div
-      className={`p-3 sm:px-4 rounded-2xl border backdrop-blur-md text-xs sm:text-sm font-bold flex items-center justify-between gap-2.5 animate-pop-in ${meta.cls}`}
+      className={`p-3 sm:px-4 rounded-2xl border backdrop-blur-md text-xs sm:text-sm font-bold space-y-2.5 animate-pop-in ${meta.cls}`}
     >
-      <span className="flex items-center gap-2 min-w-0">
-        <span className="shrink-0">{meta.icon}</span>
-        <span className="min-w-0 leading-snug">{cleanText}</span>
-      </span>
-      {announcement.dismissible && (
-        <button
-          type="button"
-          onClick={() => {
-            sound.select();
-            onDismiss(key);
-          }}
-          aria-label="Duyuruyu kapat"
-          className="px-2 py-0.5 rounded-full bg-black/10 dark:bg-white/10 hover:bg-black/15 dark:hover:bg-white/20 text-xs font-black cursor-pointer shrink-0"
-        >
-          ✕
-        </button>
+      <div className="flex items-start justify-between gap-2 min-w-0">
+        <div className="flex flex-wrap items-center gap-x-2.5 gap-y-2 min-w-0 flex-1">
+          <span className="flex items-start sm:items-center gap-2 min-w-0 flex-1 basis-[180px]">
+            <span className="shrink-0 mt-0.5 sm:mt-0">{meta.icon}</span>
+            <span className="min-w-0 leading-snug break-words">{cleanText}</span>
+          </span>
+
+          {canPlayMusic && (
+            <button
+              type="button"
+              onClick={() => {
+                sound.select();
+                setMusicOpen((prev) => !prev);
+              }}
+              aria-expanded={musicOpen}
+              className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full border text-[11px] sm:text-xs font-extrabold transition cursor-pointer max-w-full min-w-0 ${
+                musicOpen
+                  ? 'bg-zinc-900 text-white dark:bg-white dark:text-zinc-950 border-transparent shadow-xs'
+                  : meta.musicBtn
+              }`}
+            >
+              <span className="shrink-0">{musicOpen ? '⏹' : '🎵'}</span>
+              <span className="truncate max-w-[180px] sm:max-w-[220px]">
+                {musicOpen ? 'Müziği Kapat' : musicButtonLabel}
+              </span>
+            </button>
+          )}
+        </div>
+
+        {announcement.dismissible && (
+          <button
+            type="button"
+            onClick={() => {
+              sound.select();
+              setMusicOpen(false);
+              onDismiss(key);
+            }}
+            aria-label="Duyuruyu kapat"
+            className="px-2 py-0.5 rounded-full bg-black/10 dark:bg-white/10 hover:bg-black/15 dark:hover:bg-white/20 text-xs font-black cursor-pointer shrink-0"
+          >
+            ✕
+          </button>
+        )}
+      </div>
+
+      {canPlayMusic && musicOpen && embedUrl && (
+        <div className="pt-2.5 border-t border-black/10 dark:border-white/15 flex flex-col sm:flex-row items-stretch sm:items-center gap-2.5">
+          <div className="w-full sm:w-[180px] h-[102px] sm:h-[96px] rounded-xl overflow-hidden bg-black border border-black/15 dark:border-white/15 shrink-0 shadow-sm">
+            <iframe
+              src={embedUrl}
+              title={musicNowPlayingLabel}
+              allow="autoplay; encrypted-media; picture-in-picture"
+              allowFullScreen={false}
+              referrerPolicy="strict-origin-when-cross-origin"
+              className="w-full h-full border-0"
+            />
+          </div>
+
+          <div className="flex sm:flex-col items-center sm:items-start justify-between gap-2 min-w-0 flex-1">
+            <div className="min-w-0">
+              <div className="text-[10px] font-black uppercase tracking-wider opacity-75">
+                🎵 Şimdi Çalıyor
+              </div>
+              <div className="text-xs sm:text-sm font-extrabold truncate">
+                {musicNowPlayingLabel}
+              </div>
+            </div>
+
+            <button
+              type="button"
+              onClick={() => {
+                sound.select();
+                setMusicOpen(false);
+              }}
+              className="px-3 py-1.5 rounded-xl bg-black/12 dark:bg-white/15 hover:bg-black/20 dark:hover:bg-white/25 text-xs font-black cursor-pointer shrink-0 transition"
+            >
+              ⏹ Kapat
+            </button>
+          </div>
+        </div>
       )}
     </div>
   );
@@ -801,8 +904,42 @@ export default function App({
     getMarathonGames,
   } = useAppConfig();
   const adminAuth = useAdminAuth(false);
+  const [showDraftGames, setShowDraftGames] = useState(false);
+  const [comingSoonToast, setComingSoonToast] = useState<string | null>(null);
+  const comingSoonToastTimerRef = useRef<number | null>(null);
   const maxRoomPlayers = appConfig.room.maxPlayersPerRoom;
   const marathonGames = useMemo(() => getMarathonGames(), [getMarathonGames]);
+
+  const canStartGameById = (targetGameId: string): boolean => {
+    const target = getResolvedGame(targetGameId);
+    if (!target) return false;
+    if (target.status === 'active') return true;
+    if (
+      (target.status === 'hidden' || target.status === 'coming_soon') &&
+      adminAuth.isAdmin &&
+      showDraftGames
+    ) {
+      return true;
+    }
+    return false;
+  };
+
+  const triggerComingSoonToast = (gameName: string, message?: string) => {
+    sound.select();
+    const cleanTitle = getDisplayGameTitle(gameName);
+    const teaser = (message || '').trim();
+    setComingSoonToast(
+      teaser && teaser !== 'Çok yakında yayında!'
+        ? `🚀 ${cleanTitle}: ${teaser}`
+        : `🚀 ${cleanTitle} çok yakında yayında!`
+    );
+    if (comingSoonToastTimerRef.current) {
+      window.clearTimeout(comingSoonToastTimerRef.current);
+    }
+    comingSoonToastTimerRef.current = window.setTimeout(() => {
+      setComingSoonToast(null);
+    }, 3200);
+  };
 
   const {
     room,
@@ -843,6 +980,7 @@ export default function App({
     hostTimeoutSec: appConfig.room.hostTimeoutSec,
     buildGameSnapshot,
     marathonEligibleGames: marathonGames,
+    canStartGame: canStartGameById,
   });
 
   const {
@@ -926,7 +1064,6 @@ export default function App({
       return 'grid';
     }
   });
-  const [showDraftGames, setShowDraftGames] = useState(false);
   const [dismissedAnnouncementKey, setDismissedAnnouncementKey] = useState('');
 
   const seenReactionIdsRef = useRef<Set<string>>(new Set());
@@ -939,6 +1076,14 @@ export default function App({
   const prevMarathonFinishedRef = useRef<boolean>(false);
   const prevRoomCodeRef = useRef<string | null>(null);
   const knownPlayerIdsRef = useRef<Set<string>>(new Set());
+
+  useEffect(() => {
+    return () => {
+      if (comingSoonToastTimerRef.current) {
+        window.clearTimeout(comingSoonToastTimerRef.current);
+      }
+    };
+  }, []);
 
   useEffect(() => {
     applyTheme(theme);
@@ -1099,7 +1244,7 @@ export default function App({
   const rawActiveGame = room?.status === 'PLAYING' ? getResolvedGame(room.gameId) : undefined;
   const isActiveGameHiddenForUser = Boolean(
     rawActiveGame &&
-      rawActiveGame.status === 'hidden' &&
+      (rawActiveGame.status === 'hidden' || rawActiveGame.status === 'coming_soon') &&
       !(adminAuth.isAdmin && showDraftGames)
   );
   const activeGame = isActiveGameHiddenForUser ? undefined : rawActiveGame;
@@ -1108,6 +1253,10 @@ export default function App({
   const handleSafeStartGame = (targetGameId: string) => {
     const target = getResolvedGame(targetGameId);
     if (!target || target.status === 'maintenance') return;
+    if (target.status === 'coming_soon' && !(adminAuth.isAdmin && showDraftGames)) {
+      triggerComingSoonToast(target.name, target.comingSoonMessage);
+      return;
+    }
     if (target.status === 'hidden' && !(adminAuth.isAdmin && showDraftGames)) return;
     sound.swoosh();
     void startGame(targetGameId);
@@ -2097,7 +2246,27 @@ export default function App({
           announcement={appConfig.announcement}
           dismissedKey={dismissedAnnouncementKey}
           onDismiss={setDismissedAnnouncementKey}
+          voiceActive={inVoice || joiningVoice}
         />
+
+        {/* YAKINDA OYUN BİLGİLENDİRME TOAST'I */}
+        {comingSoonToast && (
+          <div
+            role="status"
+            aria-live="polite"
+            className="fixed bottom-[calc(4.5rem+env(safe-area-inset-bottom))] left-1/2 -translate-x-1/2 z-50 w-[min(92vw,420px)] px-4 py-3 rounded-2xl bg-gradient-to-r from-violet-600 via-fuchsia-600 to-indigo-600 text-white border border-violet-300/45 shadow-2xl flex items-center justify-between gap-2.5 text-xs sm:text-sm font-extrabold animate-pop-in"
+          >
+            <span className="min-w-0 leading-snug">{comingSoonToast}</span>
+            <button
+              type="button"
+              onClick={() => setComingSoonToast(null)}
+              aria-label="Bildirimi kapat"
+              className="px-2 py-0.5 rounded-full bg-white/15 hover:bg-white/25 text-xs font-black shrink-0 cursor-pointer"
+            >
+              ✕
+            </button>
+          </div>
+        )}
 
         {/* OTOMATİK HOST DEVRİ BİLDİRİMİ */}
         {hostMigrationNotice && (
@@ -2896,12 +3065,19 @@ export default function App({
                         const meta = getGameMeta(game, index);
                         const catMeta = appConfig.categories[game.category];
                         const isMaintenance = game.status === 'maintenance';
+                        const isComingSoon = game.status === 'coming_soon';
                         const isHiddenPreview = game.status === 'hidden';
+                        const isAdminDraftTest = Boolean(adminAuth.isAdmin && showDraftGames);
+                        const isComingSoonLocked = isComingSoon && !isAdminDraftTest;
                         const isNewGame =
-                          !isMaintenance && !isHiddenPreview && newestGameIds.has(game.id);
+                          !isMaintenance &&
+                          !isComingSoon &&
+                          !isHiddenPreview &&
+                          newestGameIds.has(game.id);
                         const canStart =
                           !isMaintenance &&
-                          (!isHiddenPreview || (adminAuth.isAdmin && showDraftGames)) &&
+                          !isComingSoonLocked &&
+                          (!isHiddenPreview || isAdminDraftTest) &&
                           players.length >= game.minPlayers &&
                           players.length <= game.maxPlayers;
                         const displayTitle = getDisplayGameTitle(game.name);
@@ -2910,21 +3086,40 @@ export default function App({
                           <div
                             key={game.id}
                             style={{ animationDelay: `${index * 25}ms` }}
-                            className={`group relative overflow-hidden rounded-2xl bg-white/90 dark:bg-[#222227]/90 border ${
+                            onClick={() => {
+                              if (isComingSoonLocked) {
+                                triggerComingSoonToast(game.name, game.comingSoonMessage);
+                              }
+                            }}
+                            className={`group relative overflow-hidden rounded-2xl border ${
                               isMaintenance
-                                ? 'border-amber-400/65 dark:border-amber-500/45 opacity-85'
+                                ? 'bg-white/90 dark:bg-[#222227]/90 border-amber-400/65 dark:border-amber-500/45 opacity-85'
+                                : isComingSoon
+                                ? 'bg-gradient-to-r from-violet-500/8 via-white/90 to-indigo-500/10 dark:from-violet-950/35 dark:via-[#222227]/90 dark:to-indigo-950/35 backdrop-blur-sm border-violet-400/70 dark:border-violet-500/50 cursor-pointer'
                                 : isHiddenPreview
-                                ? 'border-dashed border-indigo-400/75 dark:border-indigo-500/60 opacity-85'
+                                ? 'bg-white/90 dark:bg-[#222227]/90 border-dashed border-indigo-400/75 dark:border-indigo-500/60 opacity-85'
                                 : isNewGame
-                                ? 'border-amber-400/75 dark:border-amber-400/55 ring-1 ring-amber-400/35 dark:ring-amber-400/25'
-                                : 'border-zinc-200/90 dark:border-zinc-700/75'
-                            } ${isMaintenance ? '' : meta.glow} flex items-stretch transition duration-200 animate-fade-in-up min-w-0`}
+                                ? 'bg-white/90 dark:bg-[#222227]/90 border-amber-400/75 dark:border-amber-400/55 ring-1 ring-amber-400/35 dark:ring-amber-400/25'
+                                : 'bg-white/90 dark:bg-[#222227]/90 border-zinc-200/90 dark:border-zinc-700/75'
+                            } ${isMaintenance || isComingSoonLocked ? '' : meta.glow} flex items-stretch transition duration-200 animate-fade-in-up min-w-0`}
                           >
                             {/* Sol dikey tema şeridi */}
-                            <div className={`w-1.5 shrink-0 bg-gradient-to-b ${meta.accentBar}`} />
+                            <div
+                              className={`w-1.5 shrink-0 bg-gradient-to-b ${
+                                isComingSoon
+                                  ? 'from-violet-500 via-fuchsia-500 to-indigo-500'
+                                  : meta.accentBar
+                              }`}
+                            />
 
                             <div className="relative z-10 flex-1 min-w-0 p-3 sm:px-4 sm:py-3.5 flex items-center gap-3">
-                              <span className="w-10 h-10 sm:w-11 sm:h-11 rounded-xl bg-zinc-100/95 dark:bg-zinc-800/90 border border-zinc-200/80 dark:border-zinc-700/80 flex items-center justify-center text-xl sm:text-2xl shrink-0">
+                              <span
+                                className={`w-10 h-10 sm:w-11 sm:h-11 rounded-xl border flex items-center justify-center text-xl sm:text-2xl shrink-0 ${
+                                  isComingSoon
+                                    ? 'bg-violet-500/12 dark:bg-violet-500/15 border-violet-400/45'
+                                    : 'bg-zinc-100/95 dark:bg-zinc-800/90 border-zinc-200/80 dark:border-zinc-700/80'
+                                }`}
+                              >
                                 {meta.icon}
                               </span>
 
@@ -2937,6 +3132,16 @@ export default function App({
                                   {isMaintenance && (
                                     <span className="inline-flex items-center gap-0.5 px-2 py-0.5 rounded-full text-[9px] sm:text-[10px] font-black tracking-wide uppercase bg-amber-400 text-zinc-950 border border-amber-500/70 shadow-sm whitespace-nowrap">
                                       🛠️ Bakımda
+                                    </span>
+                                  )}
+                                  {isComingSoon && (
+                                    <span className="inline-flex items-center gap-0.5 px-2 py-0.5 rounded-full text-[9px] sm:text-[10px] font-black tracking-wide uppercase bg-gradient-to-r from-violet-600 via-fuchsia-600 to-indigo-600 text-white border border-violet-400/50 shadow-sm whitespace-nowrap">
+                                      🚀 Yakında
+                                    </span>
+                                  )}
+                                  {isComingSoon && isAdminDraftTest && (
+                                    <span className="inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded-full text-[9px] font-black bg-indigo-600 text-white whitespace-nowrap">
+                                      👁️ Test
                                     </span>
                                   )}
                                   {isHiddenPreview && (
@@ -2955,10 +3160,16 @@ export default function App({
                                   className={`text-[11px] sm:text-xs leading-snug line-clamp-1 sm:line-clamp-2 ${
                                     isMaintenance
                                       ? 'font-bold text-amber-800 dark:text-amber-300'
+                                      : isComingSoon
+                                      ? 'font-bold text-violet-700 dark:text-violet-300'
                                       : 'text-zinc-600 dark:text-zinc-300/90'
                                   }`}
                                 >
-                                  {isMaintenance ? game.maintenanceMessage : game.description}
+                                  {isMaintenance
+                                    ? game.maintenanceMessage
+                                    : isComingSoon
+                                    ? game.comingSoonMessage || 'Çok yakında yayında!'
+                                    : game.description}
                                 </p>
 
                                 <div className="flex flex-wrap items-center gap-1.5 text-[10px] sm:text-[11px] font-bold text-zinc-500 dark:text-zinc-400 pt-0.5">
@@ -2976,15 +3187,26 @@ export default function App({
                               {isHost && (
                                 <button
                                   type="button"
-                                  onClick={() => {
+                                  onClick={(e) => {
+                                    if (isComingSoonLocked) {
+                                      e.stopPropagation();
+                                      triggerComingSoonToast(game.name, game.comingSoonMessage);
+                                      return;
+                                    }
                                     if (!canStart) return;
                                     handleSafeStartGame(game.id);
                                   }}
-                                  disabled={!canStart}
-                                  className={`shrink-0 py-2 sm:py-2.5 px-3 sm:px-4 rounded-full font-display font-extrabold text-[11px] sm:text-xs tracking-wide whitespace-nowrap transition bento-press cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed disabled:shadow-none ${meta.btn}`}
+                                  disabled={!canStart && !isComingSoonLocked}
+                                  className={`shrink-0 py-2 sm:py-2.5 px-3 sm:px-4 rounded-full font-display font-extrabold text-[11px] sm:text-xs tracking-wide whitespace-nowrap transition ${
+                                    isComingSoonLocked
+                                      ? 'bg-violet-500/15 hover:bg-violet-500/25 text-violet-800 dark:text-violet-200 border border-violet-400/55 cursor-pointer'
+                                      : `bento-press cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed disabled:shadow-none ${meta.btn}`
+                                  }`}
                                 >
                                   {isMaintenance ? (
                                     <span>🛠️ Bakımda</span>
+                                  ) : isComingSoonLocked ? (
+                                    <span>🚀 Yakında</span>
                                   ) : !canStart ? (
                                     <span>
                                       {players.length > game.maxPlayers
@@ -3012,11 +3234,19 @@ export default function App({
                     {filteredGames.map((game, index) => {
                       const meta = getGameMeta(game, index);
                       const isMaintenance = game.status === 'maintenance';
+                      const isComingSoon = game.status === 'coming_soon';
                       const isHiddenPreview = game.status === 'hidden';
-                      const isNewGame = !isMaintenance && !isHiddenPreview && newestGameIds.has(game.id);
+                      const isAdminDraftTest = Boolean(adminAuth.isAdmin && showDraftGames);
+                      const isComingSoonLocked = isComingSoon && !isAdminDraftTest;
+                      const isNewGame =
+                        !isMaintenance &&
+                        !isComingSoon &&
+                        !isHiddenPreview &&
+                        newestGameIds.has(game.id);
                       const canStart =
                         !isMaintenance &&
-                        (!isHiddenPreview || (adminAuth.isAdmin && showDraftGames)) &&
+                        !isComingSoonLocked &&
+                        (!isHiddenPreview || isAdminDraftTest) &&
                         players.length >= game.minPlayers &&
                         players.length <= game.maxPlayers;
                       const displayTitle = getDisplayGameTitle(game.name);
@@ -3025,18 +3255,31 @@ export default function App({
                         <div
                           key={game.id}
                           style={{ animationDelay: `${index * 35}ms` }}
-                          className={`group relative overflow-hidden rounded-2xl sm:rounded-3xl bg-white/85 dark:bg-[#222227]/85 border ${
+                          onClick={() => {
+                            if (isComingSoonLocked) {
+                              triggerComingSoonToast(game.name, game.comingSoonMessage);
+                            }
+                          }}
+                          className={`group relative overflow-hidden rounded-2xl sm:rounded-3xl border ${
                             isMaintenance
-                              ? 'border-amber-400/65 dark:border-amber-500/45 opacity-85'
+                              ? 'bg-white/85 dark:bg-[#222227]/85 border-amber-400/65 dark:border-amber-500/45 opacity-85'
+                              : isComingSoon
+                              ? 'bg-gradient-to-br from-violet-500/10 via-white/90 to-indigo-500/10 dark:from-violet-950/35 dark:via-[#222227]/88 dark:to-indigo-950/35 backdrop-blur-sm border-violet-400/70 dark:border-violet-500/50 cursor-pointer'
                               : isHiddenPreview
-                              ? 'border-dashed border-indigo-400/75 dark:border-indigo-500/60 opacity-85'
+                              ? 'bg-white/85 dark:bg-[#222227]/85 border-dashed border-indigo-400/75 dark:border-indigo-500/60 opacity-85'
                               : isNewGame
-                              ? 'border-amber-400/75 dark:border-amber-400/55 ring-1 ring-amber-400/35 dark:ring-amber-400/25'
-                              : 'border-zinc-200/90 dark:border-zinc-700/75'
-                          } ${isMaintenance ? '' : meta.glow} flex flex-col justify-between transition duration-200 animate-fade-in-up min-w-0`}
+                              ? 'bg-white/85 dark:bg-[#222227]/85 border-amber-400/75 dark:border-amber-400/55 ring-1 ring-amber-400/35 dark:ring-amber-400/25'
+                              : 'bg-white/85 dark:bg-[#222227]/85 border-zinc-200/90 dark:border-zinc-700/75'
+                          } ${isMaintenance || isComingSoonLocked ? '' : meta.glow} flex flex-col justify-between transition duration-200 animate-fade-in-up min-w-0`}
                         >
                           {/* Üst parlak tema şeridi */}
-                          <div className={`h-1.5 w-full bg-gradient-to-r ${meta.accentBar}`} />
+                          <div
+                            className={`h-1.5 w-full bg-gradient-to-r ${
+                              isComingSoon
+                                ? 'from-violet-500 via-fuchsia-500 to-indigo-500'
+                                : meta.accentBar
+                            }`}
+                          />
 
                           {/* Sağ alt dev filigran ikonu */}
                           <span
@@ -3049,13 +3292,29 @@ export default function App({
                           <div className="relative z-10 p-3 sm:p-5 flex-1 flex flex-col justify-between gap-2.5 sm:gap-4 min-w-0">
                             <div className="space-y-1.5 sm:space-y-2.5 min-w-0">
                               <div className="flex items-start justify-between gap-1.5 min-w-0">
-                                <span className="w-8 h-8 sm:w-9 sm:h-9 rounded-xl bg-zinc-100/95 dark:bg-zinc-800/90 border border-zinc-200/80 dark:border-zinc-700/80 flex items-center justify-center text-lg sm:text-xl shrink-0">
+                                <span
+                                  className={`w-8 h-8 sm:w-9 sm:h-9 rounded-xl border flex items-center justify-center text-lg sm:text-xl shrink-0 ${
+                                    isComingSoon
+                                      ? 'bg-violet-500/12 dark:bg-violet-500/15 border-violet-400/45'
+                                      : 'bg-zinc-100/95 dark:bg-zinc-800/90 border-zinc-200/80 dark:border-zinc-700/80'
+                                  }`}
+                                >
                                   {meta.icon}
                                 </span>
                                 <div className="flex flex-wrap items-center justify-end gap-1 text-[10px] sm:text-[11px] font-bold text-zinc-500 dark:text-zinc-400 min-w-0">
                                   {isMaintenance && (
                                     <span className="inline-flex items-center gap-0.5 px-2 py-0.5 rounded-full text-[9px] sm:text-[10px] font-black tracking-wide uppercase bg-amber-400 text-zinc-950 border border-amber-500/70 shadow-sm whitespace-nowrap">
                                       🛠️ Bakımda
+                                    </span>
+                                  )}
+                                  {isComingSoon && (
+                                    <span className="inline-flex items-center gap-0.5 px-2 py-0.5 rounded-full text-[9px] sm:text-[10px] font-black tracking-wide uppercase bg-gradient-to-r from-violet-600 via-fuchsia-600 to-indigo-600 text-white border border-violet-400/50 shadow-sm whitespace-nowrap">
+                                      🚀 Yakında
+                                    </span>
+                                  )}
+                                  {isComingSoon && isAdminDraftTest && (
+                                    <span className="inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded-full text-[9px] font-black bg-indigo-600 text-white whitespace-nowrap">
+                                      👁️ Test
                                     </span>
                                   )}
                                   {isHiddenPreview && (
@@ -3086,24 +3345,42 @@ export default function App({
                                 className={`text-[11px] sm:text-xs leading-snug sm:leading-relaxed line-clamp-2 ${
                                   isMaintenance
                                     ? 'font-bold text-amber-800 dark:text-amber-300'
+                                    : isComingSoon
+                                    ? 'font-bold text-violet-700 dark:text-violet-300'
                                     : 'text-zinc-600 dark:text-zinc-300/90 line-clamp-1 sm:line-clamp-2'
                                 }`}
                               >
-                                {isMaintenance ? game.maintenanceMessage : game.description}
+                                {isMaintenance
+                                  ? game.maintenanceMessage
+                                  : isComingSoon
+                                  ? game.comingSoonMessage || 'Çok yakında yayında!'
+                                  : game.description}
                               </p>
                             </div>
 
                             {isHost && (
                               <button
-                                onClick={() => {
+                                type="button"
+                                onClick={(e) => {
+                                  if (isComingSoonLocked) {
+                                    e.stopPropagation();
+                                    triggerComingSoonToast(game.name, game.comingSoonMessage);
+                                    return;
+                                  }
                                   if (!canStart) return;
                                   handleSafeStartGame(game.id);
                                 }}
-                                disabled={!canStart}
-                                className={`w-full py-2 sm:py-2.5 px-2.5 sm:px-4 rounded-full font-display font-extrabold text-[11px] sm:text-xs tracking-wide transition bento-press cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed disabled:shadow-none ${meta.btn}`}
+                                disabled={!canStart && !isComingSoonLocked}
+                                className={`w-full py-2 sm:py-2.5 px-2.5 sm:px-4 rounded-full font-display font-extrabold text-[11px] sm:text-xs tracking-wide transition ${
+                                  isComingSoonLocked
+                                    ? 'bg-violet-500/15 hover:bg-violet-500/25 text-violet-800 dark:text-violet-200 border border-violet-400/55 cursor-pointer'
+                                    : `bento-press cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed disabled:shadow-none ${meta.btn}`
+                                }`}
                               >
                                 {isMaintenance ? (
                                   <span>🛠️ Bakımda</span>
+                                ) : isComingSoonLocked ? (
+                                  <span>🚀 Yakında</span>
                                 ) : !canStart ? (
                                   <>
                                     <span className="sm:hidden">Min {game.minPlayers} kişi</span>

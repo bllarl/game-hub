@@ -55,6 +55,7 @@ export interface UseRoomOptions {
   hostTimeoutSec?: number;
   buildGameSnapshot?: (gameId: string) => GameConfigSnapshot;
   marathonEligibleGames?: GamePlugin[];
+  canStartGame?: (gameId: string) => boolean;
 }
 
 const STORAGE_ROOM_KEY = 'gamehub_active_room';
@@ -1117,6 +1118,9 @@ export function useRoom(options?: UseRoomOptions) {
   // 10. Oyun seç ve bilgilendirme/hazır ekranına geç (aktif maç parametrelerini configSnapshot olarak dondur)
   async function startGame(gameId: string) {
     if (!room) return;
+    if (optionsRef.current?.canStartGame && !optionsRef.current.canStartGame(gameId)) {
+      return;
+    }
     const roomDocRef = doc(db, 'rooms', room.roomCode);
     const updates: Record<string, unknown> = {
       gameId,
@@ -1247,7 +1251,12 @@ export function useRoom(options?: UseRoomOptions) {
     if (!room || !uid || room.hostId !== uid) return;
     if (room.marathon?.status !== 'SETUP') return;
 
-    const uniqueQueue = Array.from(new Set(queue)).slice(0, length);
+    const eligibleSet = optionsRef.current?.marathonEligibleGames
+      ? new Set(optionsRef.current.marathonEligibleGames.map((g) => g.id))
+      : null;
+    const uniqueQueue = Array.from(new Set(queue))
+      .filter((id) => (!eligibleSet || eligibleSet.has(id)))
+      .slice(0, length);
     const roomDocRef = doc(db, 'rooms', room.roomCode);
     await updateDoc(roomDocRef, {
       'marathon.length': length,
@@ -1271,8 +1280,19 @@ export function useRoom(options?: UseRoomOptions) {
     if (!room || !uid || room.hostId !== uid) return;
     const m = room.marathon;
     if (!m || m.status !== 'SETUP') return;
-    const uniqueQueue = Array.from(new Set(m.queue || [])).slice(0, m.length);
+    const eligibleSet = optionsRef.current?.marathonEligibleGames
+      ? new Set(optionsRef.current.marathonEligibleGames.map((g) => g.id))
+      : null;
+    const uniqueQueue = Array.from(new Set(m.queue || []))
+      .filter((id) => (!eligibleSet || eligibleSet.has(id)))
+      .slice(0, m.length);
     if (uniqueQueue.length !== m.length) return;
+    if (
+      optionsRef.current?.canStartGame &&
+      uniqueQueue.some((id) => !optionsRef.current!.canStartGame!(id))
+    ) {
+      return;
+    }
 
     const roomDocRef = doc(db, 'rooms', room.roomCode);
     const nextMarathon: MarathonState = {
@@ -1493,6 +1513,9 @@ export function useRoom(options?: UseRoomOptions) {
     const upcomingIndex = m.currentIndex + 1;
     if (upcomingIndex >= m.queue.length) return;
     if (m.queue.includes(newGameId)) return;
+    if (optionsRef.current?.canStartGame && !optionsRef.current.canStartGame(newGameId)) {
+      return;
+    }
 
     const nextQueue = [...m.queue];
     nextQueue[upcomingIndex] = newGameId;

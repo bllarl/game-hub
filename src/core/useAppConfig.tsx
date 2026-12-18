@@ -12,6 +12,7 @@ import {
   buildDefaultGameConfig,
   buildDefaultGlobalConfig,
   buildGameConfigSnapshot,
+  DEFAULT_COMING_SOON_MSG,
   mergeGlobalConfig,
   resolveGameParams,
   resolveGameRuntimeConfig,
@@ -33,6 +34,7 @@ import { GAME_REGISTRY } from '../games/registry';
 export interface ResolvedGamePlugin extends GamePlugin {
   status: GameStatus;
   maintenanceMessage: string;
+  comingSoonMessage: string;
   icon: string;
   tagLabel: string;
   sortOrder: number;
@@ -79,6 +81,7 @@ function buildResolvedGames(config: GlobalAppConfig): ResolvedGamePlugin[] {
       maxPlayers: override.maxPlayers,
       status: override.status,
       maintenanceMessage: override.maintenanceMessage,
+      comingSoonMessage: override.comingSoonMessage?.trim() || DEFAULT_COMING_SOON_MSG,
       icon: override.icon,
       tagLabel: override.tagLabel,
       sortOrder: override.sortOrder,
@@ -137,7 +140,7 @@ function buildContextValue(
     getNewestGameIds: (gamesList?: ResolvedGamePlugin[]) => {
       const count = Math.max(0, config.room.newBadgeCount);
       if (count === 0) return new Set<string>();
-      const source = (gamesList || resolvedGames).filter((g) => g.status !== 'hidden');
+      const source = (gamesList || resolvedGames).filter((g) => g.status === 'active');
       return new Set(
         [...source]
           .sort((a, b) => b.addedOrder - a.addedOrder)

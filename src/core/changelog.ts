@@ -8,6 +8,16 @@ export interface ReleaseNote {
 
 export const RELEASES: ReleaseNote[] = [
 {
+    version: '2.8.1',
+    date: '18.12.2026',
+    title: '🎵 Duyuru Müziği & 🚀 Yakında Vitrin Kartları',
+    highlights: [
+      '🎵 Duyuru şeridine isteğe bağlı kompakt müzik oynatıcı eklendi: özel duyurularda tek dokunuşla parçayı dinleyebilir, istediğin an kapatabilirsin.',
+      '🎙️ Sesli sohbete bağlandığında açık olan duyuru müziği otomatik olarak durur, sohbeti bölmez.',
+      '🚀 Yakında gelecek yeni oyunlar ve alt modlar artık vitrinde ve kurulum ekranında özel "Yakında" kartlarıyla önceden görünür.',
+    ],
+},
+{
     version: '2.8.0',
     date: '17.12.2026',
     title: '🔎 Yeni Oyun: Vaka 404!',

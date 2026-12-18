@@ -1520,13 +1520,22 @@ export function OperationZero({
               <div className="flex flex-wrap gap-1.5">
                 {runtime.visibleModules.map((mod) => {
                   const isMaint = mod.status === 'maintenance';
+                  const isComingSoon = mod.status === 'coming_soon';
                   return (
                     <span
                       key={mod.id}
-                      title={isMaint ? mod.maintenanceMessage : mod.description}
+                      title={
+                        isMaint
+                          ? mod.maintenanceMessage
+                          : isComingSoon
+                          ? mod.comingSoonMessage
+                          : mod.description
+                      }
                       className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-full text-[11px] font-bold border ${
                         isMaint
                           ? 'bg-amber-500/12 border-amber-400/50 text-amber-800 dark:text-amber-200'
+                          : isComingSoon
+                          ? 'bg-violet-500/12 border-violet-400/50 text-violet-800 dark:text-violet-200'
                           : mod.isDraftPreview
                           ? 'bg-indigo-500/12 border-indigo-400/50 text-indigo-700 dark:text-indigo-300'
                           : 'bg-emerald-500/12 border-emerald-400/40 text-emerald-800 dark:text-emerald-200'
@@ -1535,7 +1544,10 @@ export function OperationZero({
                       <span>{mod.icon}</span>
                       <span>{mod.label}</span>
                       {isMaint && <span className="text-[10px]">• Bakımda</span>}
-                      {mod.isDraftPreview && <span className="text-[10px]">• 👁️ Taslak</span>}
+                      {isComingSoon && <span className="text-[10px]">• 🚀 Yakında</span>}
+                      {mod.isDraftPreview && !isComingSoon && (
+                        <span className="text-[10px]">• 👁️ Taslak</span>
+                      )}
                     </span>
                   );
                 })}

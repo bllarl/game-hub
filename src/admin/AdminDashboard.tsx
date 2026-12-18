@@ -5,6 +5,7 @@ import { MATCH_SUMMARY_TONE_OPTIONS } from '../core/referee';
 import { applyTheme, getInitialTheme, type ThemeMode } from '../core/theme';
 import { useAdminAuth } from '../core/useAdminAuth';
 import { useAppConfig } from '../core/useAppConfig';
+import { extractYoutubeVideoId } from '../core/youtube';
 import {
   saveGlobalConfig,
   subscribeAdminsList,
@@ -291,6 +292,7 @@ export default function AdminDashboard({ onNavigateLobby }: AdminDashboardProps)
   const totalOnlinePlayers = rooms.reduce((sum, r) => sum + r.playerCount + r.spectatorCount, 0);
   const gameValues = Object.values(draft.games);
   const activeGamesCount = gameValues.filter((g) => g.status === 'active').length;
+  const comingSoonGamesCount = gameValues.filter((g) => g.status === 'coming_soon').length;
   const maintenanceGamesCount = gameValues.filter((g) => g.status === 'maintenance').length;
   const hiddenGamesCount = gameValues.filter((g) => g.status === 'hidden').length;
   const pendingFeedbackCount = feedbackItems.filter(
@@ -523,6 +525,7 @@ export default function AdminDashboard({ onNavigateLobby }: AdminDashboardProps)
                   <span className="text-sm font-bold text-zinc-400">/{gameValues.length}</span>
                 </div>
                 <div className="text-[11px] text-zinc-500 dark:text-zinc-400 font-semibold mt-0.5">
+                  {comingSoonGamesCount > 0 ? `${comingSoonGamesCount} yakında • ` : ''}
                   {maintenanceGamesCount} bakım • {hiddenGamesCount} gizli
                 </div>
               </div>
@@ -674,8 +677,16 @@ export default function AdminDashboard({ onNavigateLobby }: AdminDashboardProps)
                   {/* Duyuru Durumu */}
                   <div className="p-3.5 rounded-xl bg-zinc-50 dark:bg-zinc-900/60 border border-zinc-200 dark:border-zinc-800 flex items-center justify-between gap-3">
                     <div className="min-w-0">
-                      <div className="text-xs font-extrabold text-zinc-900 dark:text-white">
-                        📢 Duyuru Bandı: {draft.announcement.enabled ? 'Yayında' : 'Kapalı'}
+                      <div className="text-xs font-extrabold text-zinc-900 dark:text-white flex flex-wrap items-center gap-1.5">
+                        <span>
+                          📢 Duyuru Bandı: {draft.announcement.enabled ? 'Yayında' : 'Kapalı'}
+                        </span>
+                        {draft.announcement.musicEnabled &&
+                          extractYoutubeVideoId(draft.announcement.musicYoutubeUrl) && (
+                            <span className="px-2 py-0.5 rounded-full text-[10px] font-extrabold bg-fuchsia-500/15 text-fuchsia-700 dark:text-fuchsia-300 border border-fuchsia-400/35">
+                              🎵 Müzik Açık
+                            </span>
+                          )}
                       </div>
                       <div className="text-[11px] text-zinc-500 dark:text-zinc-400 truncate">
                         {draft.announcement.text.trim() || 'Henüz duyuru metni girilmedi.'}
