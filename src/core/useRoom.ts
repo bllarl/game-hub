@@ -603,7 +603,11 @@ export function useRoom(options?: UseRoomOptions) {
   }, [hostMigrationNotice]);
 
   // 4. Yeni oda kur (arka planda 1 günden eski odaları da temizler)
-  async function createRoom(playerName: string, avatar = '🦊') {
+  async function createRoom(
+    playerName: string,
+    avatar = '🦊',
+    identity?: { isRegistered?: boolean; fullTag?: string }
+  ) {
     const trimmed = playerName.trim().replace(/\s+/g, ' ');
     if (!uid || !trimmed) return;
 
@@ -629,6 +633,25 @@ export function useRoom(options?: UseRoomOptions) {
       }
 
       const now = syncedNow();
+      const isReg = Boolean(identity?.isRegistered);
+      const cleanFullTag =
+        isReg && typeof identity?.fullTag === 'string' && identity.fullTag.trim()
+          ? identity.fullTag.trim().slice(0, 24)
+          : undefined;
+      const hostPlayer: Player = {
+        uid,
+        name: trimmed,
+        avatar,
+        isRegistered: isReg,
+        ...(cleanFullTag ? { fullTag: cleanFullTag } : {}),
+        score: 0,
+        trophies: 0,
+        winStreak: 0,
+        isReady: false,
+        presenceStatus: 'ready',
+        joinedAt: now,
+        lastSeen: now,
+      };
       const newRoom: Room = {
         roomCode: code,
         hostId: uid,
@@ -636,18 +659,7 @@ export function useRoom(options?: UseRoomOptions) {
         gameId: '',
         refereePersona: 'standard',
         players: {
-          [uid]: {
-            uid,
-            name: trimmed,
-            avatar,
-            score: 0,
-            trophies: 0,
-            winStreak: 0,
-            isReady: false,
-            presenceStatus: 'ready',
-            joinedAt: now,
-            lastSeen: now,
-          },
+          [uid]: hostPlayer,
         },
         spectators: {},
         reactions: {},
@@ -668,7 +680,12 @@ export function useRoom(options?: UseRoomOptions) {
   }
 
   // 5. Mevcut odaya katıl (Aynı isim kontrolü + oyun oynanıyorsa otomatik Seyirci Modu)
-  async function joinRoom(codeInput: string, playerName: string, avatar = '🦊') {
+  async function joinRoom(
+    codeInput: string,
+    playerName: string,
+    avatar = '🦊',
+    identity?: { isRegistered?: boolean; fullTag?: string }
+  ) {
     const trimmedName = playerName.trim().replace(/\s+/g, ' ');
     const normalizedCode = codeInput.trim().toUpperCase();
     if (!uid || !trimmedName || normalizedCode.length !== 4) return;
@@ -713,10 +730,17 @@ export function useRoom(options?: UseRoomOptions) {
         const isRoomFull = activePlayerCount >= maxPlayers && !existingPlayer;
         const joinAsSpectator = (data.status === 'PLAYING' || isRoomFull) && !existingPlayer;
         const targetBucket = joinAsSpectator ? 'spectators' : 'players';
+        const isReg = Boolean(identity?.isRegistered);
+        const cleanFullTag =
+          isReg && typeof identity?.fullTag === 'string' && identity.fullTag.trim()
+            ? identity.fullTag.trim().slice(0, 24)
+            : undefined;
         const playerObj: Player = {
           uid,
           name: trimmedName,
           avatar,
+          isRegistered: isReg,
+          ...(cleanFullTag ? { fullTag: cleanFullTag } : {}),
           score: existingPlayer?.score || 0,
           trophies: existingPlayer?.trophies || 0,
           winStreak: existingPlayer?.winStreak || 0,
@@ -965,6 +989,42 @@ export function useRoom(options?: UseRoomOptions) {
     await updateDoc(roomDocRef, {
       [`${bucket}.${uid}.avatar`]: nextAvatar.trim().slice(0, 12),
     });
+  }
+
+  // 8B-1b. Profil düzenlemesi sonrası odadaki oyuncu kimliğini canlı güncelle
+  async function syncPlayerIdentity(updates: {
+    name?: string;
+    avatar?: string;
+    isRegistered?: boolean;
+    fullTag?: string | null;
+  }) {
+    if (!room || !uid) return;
+    const bucket = room.players?.[uid]
+      ? 'players'
+      : room.spectators?.[uid]
+      ? 'spectators'
+      : null;
+    if (!bucket) return;
+
+    const payload: Record<string, unknown> = {};
+    if (typeof updates.name === 'string' && updates.name.trim()) {
+      payload[`${bucket}.${uid}.name`] = updates.name.trim().slice(0, 20);
+    }
+    if (typeof updates.avatar === 'string' && updates.avatar.trim()) {
+      payload[`${bucket}.${uid}.avatar`] = updates.avatar.trim().slice(0, 12);
+    }
+    if (typeof updates.isRegistered === 'boolean') {
+      payload[`${bucket}.${uid}.isRegistered`] = updates.isRegistered;
+    }
+    if (updates.fullTag === null) {
+      payload[`${bucket}.${uid}.fullTag`] = deleteField();
+    } else if (typeof updates.fullTag === 'string' && updates.fullTag.trim()) {
+      payload[`${bucket}.${uid}.fullTag`] = updates.fullTag.trim().slice(0, 24);
+    }
+
+    if (Object.keys(payload).length === 0) return;
+    const roomDocRef = doc(db, 'rooms', room.roomCode);
+    await updateDoc(roomDocRef, payload);
   }
 
   // 8B-2. Seyirci sonradan katılım (Drop-in) talebi aç/kapat
@@ -1739,6 +1799,7 @@ export function useRoom(options?: UseRoomOptions) {
     sendReaction,
     setPresenceStatus,
     syncPlayerAvatar,
+    syncPlayerIdentity,
     setWantsToJoin,
     promoteWaitingSpectators,
     writePlayerSecrets,

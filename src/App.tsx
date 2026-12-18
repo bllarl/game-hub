@@ -32,6 +32,7 @@ import {
 } from './core/matchSummaryContext';
 import { getRoomCodeFromUrl, useRoom } from './core/useRoom';
 import { useAdminAuth } from './core/useAdminAuth';
+import { useAuth } from './core/useAuth';
 import { useAppConfig, type ResolvedGamePlugin } from './core/useAppConfig';
 import {
   getReactionImageSrc,
@@ -49,6 +50,12 @@ import {
   PushNotificationModal,
 } from './core/components/PushNotificationControl';
 import { HeaderToolsMenu } from './core/components/HeaderToolsMenu';
+import {
+  AccountLoginTab,
+  EmailVerificationCard,
+  HandleSetupCard,
+} from './core/components/AuthOnboardingCards';
+import { ProfileModal } from './core/components/ProfileModal';
 import { WhatsNewModal } from './core/components/WhatsNewModal';
 import { useVoiceChat } from './core/useVoiceChat';
 import { useWakeLock } from './core/useWakeLock';
@@ -1056,6 +1063,9 @@ export default function App({
     getMarathonGames,
   } = useAppConfig();
   const adminAuth = useAdminAuth(false);
+  const userAuth = useAuth();
+  const [entryTab, setEntryTab] = useState<'guest' | 'account'>('guest');
+  const [profileModalOpen, setProfileModalOpen] = useState(false);
   const [showDraftGames, setShowDraftGames] = useState(false);
   const [comingSoonToast, setComingSoonToast] = useState<string | null>(null);
   const comingSoonToastTimerRef = useRef<number | null>(null);
@@ -1108,6 +1118,7 @@ export default function App({
     sendReaction,
     setPresenceStatus,
     syncPlayerAvatar,
+    syncPlayerIdentity,
     setWantsToJoin,
     promoteWaitingSpectators,
     writePlayerSecrets,
@@ -1247,6 +1258,52 @@ export default function App({
   const prevMarathonFinishedRef = useRef<boolean>(false);
   const prevRoomCodeRef = useRef<string | null>(null);
   const knownPlayerIdsRef = useRef<Set<string>>(new Set());
+  const hydratedCloudSyncForUidRef = useRef<string | null>(null);
+
+  // Kayıtlı hesap aktif olduğunda profil adı, avatarı ve bulut temasını senkronla
+  useEffect(() => {
+    if (!userAuth.isRegistered || !userAuth.profile) {
+      hydratedCloudSyncForUidRef.current = null;
+      return;
+    }
+    setPlayerName(userAuth.profile.displayName);
+    const resolvedProfAvatar = resolveActiveAvatar(
+      appConfig.avatars,
+      userAuth.profile.avatarId
+    );
+    setAvatar(resolvedProfAvatar);
+  }, [
+    userAuth.isRegistered,
+    userAuth.profile?.uid,
+    userAuth.profile?.displayName,
+    userAuth.profile?.avatarId,
+    appConfig.avatars,
+  ]);
+
+  useEffect(() => {
+    if (!userAuth.isRegistered || !userAuth.profile || !userAuth.privateSync) return;
+    if (hydratedCloudSyncForUidRef.current === userAuth.profile.uid) return;
+    hydratedCloudSyncForUidRef.current = userAuth.profile.uid;
+    if (
+      userAuth.privateSync.theme === 'dark' ||
+      userAuth.privateSync.theme === 'light'
+    ) {
+      setTheme(userAuth.privateSync.theme);
+    }
+    if (userAuth.privateSync.preferredAvatarId) {
+      const resolvedCloudAvatar = resolveActiveAvatar(
+        appConfig.avatars,
+        userAuth.privateSync.preferredAvatarId
+      );
+      setAvatar(resolvedCloudAvatar);
+    }
+  }, [
+    userAuth.isRegistered,
+    userAuth.profile?.uid,
+    userAuth.privateSync?.theme,
+    userAuth.privateSync?.preferredAvatarId,
+    appConfig.avatars,
+  ]);
 
   useEffect(() => {
     return () => {
@@ -1260,9 +1317,19 @@ export default function App({
     applyTheme(theme);
   }, [theme]);
 
+  const effectiveDisplayName =
+    userAuth.isRegistered && userAuth.profile
+      ? userAuth.profile.displayName
+      : playerName;
+  const effectiveAvatar =
+    userAuth.isRegistered && userAuth.profile
+      ? resolveDisplayAvatar(userAuth.profile.avatarId)
+      : avatar;
+
   const push = usePushNotifications({
-    playerName,
+    playerName: effectiveDisplayName,
     isAdminDevice: adminAuth.isAdmin,
+    isRegistered: userAuth.isRegistered,
   });
 
   useEffect(() => {
@@ -1273,20 +1340,28 @@ export default function App({
     }
   }, [playerName]);
 
-  // Cihaz zaten push bildirimine aboneyse isim değişiminde veya odaya girişte kaydı sessizce güncelle
+  // Cihaz zaten push bildirimine aboneyse isim, UID ve kayıtlı durumunu sessizce güncelle
   useEffect(() => {
     if (!push.isSubscribed) return;
     const roomPlayerName =
       (uid && (room?.players?.[uid]?.name || room?.spectators?.[uid]?.name)) ||
-      playerName;
+      effectiveDisplayName;
     const timer = setTimeout(() => {
       void syncPushSubscriptionMeta({
         playerName: roomPlayerName,
         isAdminDevice: adminAuth.isAdmin,
+        isRegistered: userAuth.isRegistered,
       });
     }, 900);
     return () => clearTimeout(timer);
-  }, [push.isSubscribed, playerName, room?.roomCode, uid, adminAuth.isAdmin]);
+  }, [
+    push.isSubscribed,
+    effectiveDisplayName,
+    room?.roomCode,
+    uid,
+    adminAuth.isAdmin,
+    userAuth.isRegistered,
+  ]);
 
   useEffect(() => {
     if (!configLoaded) return;
@@ -1745,8 +1820,33 @@ export default function App({
 
   function handleToggleTheme() {
     sound.select();
-    setTheme((prev) => (prev === 'dark' ? 'light' : 'dark'));
+    setTheme((prev) => {
+      const next: ThemeMode = prev === 'dark' ? 'light' : 'dark';
+      if (userAuth.isRegistered) {
+        void userAuth.syncPreferencesToCloud({ theme: next });
+      }
+      return next;
+    });
   }
+
+  async function handleAccountLogout() {
+    if (inVoice) {
+      await leaveVoice();
+    }
+    if (room) {
+      await leaveRoom();
+    }
+    await userAuth.logoutToGuest();
+  }
+
+  const profileMenuSummary =
+    userAuth.isRegistered && userAuth.profile
+      ? {
+          avatar: resolveDisplayAvatar(userAuth.profile.avatarId),
+          displayName: userAuth.profile.displayName,
+          fullTag: userAuth.profile.fullTag,
+        }
+      : null;
 
   function getInviteUrl(code: string): string {
     return `${window.location.origin}${window.location.pathname}?room=${code}`;
@@ -1949,12 +2049,38 @@ export default function App({
           onSubmitted={showFeedbackToast}
         />
       )}
+
+      {userAuth.isRegistered && userAuth.profile && (
+        <ProfileModal
+          open={profileModalOpen}
+          onClose={() => setProfileModalOpen(false)}
+          activeAvatars={activeAvatars}
+          inActiveRoom={Boolean(room)}
+          onProfileSaved={async (updated) => {
+            setPlayerName(updated.displayName);
+            setAvatar(updated.avatarId);
+            if (room) {
+              await syncPlayerIdentity({
+                name: updated.displayName,
+                avatar: updated.avatarId,
+                isRegistered: true,
+                fullTag: updated.fullTag,
+              });
+            }
+          }}
+          onConfirmLogout={handleAccountLogout}
+        />
+      )}
     </>
   );
 
-  // --- 1. EKRAN: GİRİŞ (ODA KUR / KATIL + AVATAR SEÇİMİ) ---
+  // --- 1. EKRAN: GİRİŞ (OTOMATİK OTURUM / E-POSTA DOĞRULAMA / ETİKET / MİSAFİR & HESAP) ---
   if (!room || !uid) {
     const hasPrefilledInvite = joinCode.trim().length === 4;
+    const roomIdentityPayload =
+      userAuth.isRegistered && userAuth.profile
+        ? { isRegistered: true, fullTag: userAuth.profile.fullTag }
+        : { isRegistered: false };
 
     return (
       <div className="theme-transition relative min-h-screen bg-zinc-100 dark:bg-[#09090b] text-zinc-900 dark:text-zinc-100 flex items-center justify-center p-4 pb-[calc(5rem+env(safe-area-inset-bottom))] overflow-x-hidden">
@@ -1971,7 +2097,7 @@ export default function App({
             dismissedMusicKey={dismissedMusicKey}
             onDismissMusic={setDismissedMusicKey}
           />
-        <div className="w-full game-surface border border-zinc-200/90 dark:border-zinc-800/90 rounded-3xl p-7 space-y-5">
+        <div className="w-full game-surface border border-zinc-200/90 dark:border-zinc-800/90 rounded-3xl p-6 sm:p-7 space-y-5">
           <div className="flex items-center justify-between gap-2 min-w-0">
             <span className="inline-flex items-center gap-1.5 text-[11px] font-extrabold uppercase tracking-wider px-2.5 py-1 rounded-full bg-indigo-500/10 dark:bg-indigo-500/15 text-indigo-700 dark:text-indigo-300 border border-indigo-400/30 truncate">
               ● Parti Platformu
@@ -2006,113 +2132,302 @@ export default function App({
                         })
                     : undefined
                 }
+                profileSummary={profileMenuSummary}
+                onOpenProfile={
+                  profileMenuSummary ? () => setProfileModalOpen(true) : undefined
+                }
                 isAdmin={adminAuth.isAdmin}
                 onOpenAdminPanel={onOpenAdminPanel}
               />
             </div>
           </div>
 
-          <div className="text-center space-y-1.5 pt-1">
-            <h1 className="text-4xl font-black tracking-tight text-zinc-900 dark:text-white">
-              🎮 Game Hub
-            </h1>
-            <p className="text-sm text-zinc-600 dark:text-zinc-400">
-              {hasPrefilledInvite
-                ? `${joinCode} odasına davet edildin! Adını yazıp hemen katıl.`
-                : 'Arkadaşlarınla anında odaya gir ve yarış'}
-            </p>
-          </div>
-
-          {error && (
-            <div className="p-3.5 rounded-2xl bg-rose-100 dark:bg-rose-500/15 border border-rose-300 dark:border-rose-500/40 text-rose-800 dark:text-rose-200 text-sm animate-shake">
-              {error}
+          {userAuth.authLoading ? (
+            <div className="py-12 text-center space-y-3">
+              <div className="w-14 h-14 mx-auto rounded-3xl bg-indigo-500/15 border border-indigo-400/35 flex items-center justify-center text-3xl animate-pulse">
+                🎮
+              </div>
+              <div className="text-sm font-extrabold text-zinc-700 dark:text-zinc-300">
+                Oturum kontrol ediliyor...
+              </div>
             </div>
-          )}
-
-          {/* AVATAR SEÇİCİ */}
-          <div className="space-y-2">
-            <label className="block text-xs font-bold uppercase tracking-wider text-zinc-600 dark:text-zinc-400">
-              Avatarını Seç
-            </label>
-            <div className="grid grid-cols-5 gap-2">
-              {activeAvatars.map((item) => {
-                const selected = avatar === item.emoji;
-                return (
-                  <button
-                    key={item.id}
-                    type="button"
-                    title={item.label}
-                    aria-label={item.label}
-                    onClick={() => {
-                      setAvatar(item.emoji);
-                      sound.select();
-                    }}
-                    className={`h-11 rounded-2xl border text-xl flex items-center justify-center transition bento-press cursor-pointer ${
-                      selected
-                        ? 'bg-indigo-100 dark:bg-indigo-500/25 border-indigo-500 ring-2 ring-indigo-500/30 scale-105 shadow-sm'
-                        : 'bg-zinc-100/80 dark:bg-[#27272a]/80 border-zinc-200 dark:border-zinc-700/80 hover:border-zinc-400'
-                    }`}
-                  >
-                    {item.emoji}
-                  </button>
-                );
-              })}
-            </div>
-          </div>
-
-          <div className="space-y-2">
-            <label className="block text-xs font-bold uppercase tracking-wider text-zinc-600 dark:text-zinc-400">
-              Oyuncu Adın
-            </label>
-            <input
-              type="text"
-              value={playerName}
-              onChange={(e) => setPlayerName(e.target.value)}
-              placeholder="Örn: Bilal"
-              maxLength={20}
-              className="w-full p-3.5 rounded-2xl bg-zinc-100/90 dark:bg-[#27272a]/90 border border-zinc-300/80 dark:border-zinc-700/80 text-zinc-900 dark:text-white font-semibold placeholder-zinc-500 focus:outline-none focus:border-indigo-500 dark:focus:border-indigo-400 focus:ring-2 focus:ring-indigo-500/20 transition"
-            />
-          </div>
-
-          <button
-            onClick={() => {
-              sound.select();
-              createRoom(playerName, avatar);
-            }}
-            disabled={loading || !playerName.trim()}
-            className="w-full py-3.5 rounded-full bg-indigo-600 hover:bg-indigo-500 dark:bg-indigo-500 dark:hover:bg-indigo-400 disabled:opacity-40 disabled:cursor-not-allowed font-display font-extrabold text-white tracking-wide shadow-[0_4px_0_#312e81] bento-press transition cursor-pointer"
-          >
-            {loading ? 'Oda Hazırlanıyor...' : 'Yeni Oda Kur'}
-          </button>
-
-          <div className="relative flex items-center py-0.5">
-            <div className="flex-grow border-t border-zinc-200 dark:border-zinc-800" />
-            <span className="px-3 text-xs font-semibold text-zinc-500 uppercase">
-              veya odaya katıl
-            </span>
-            <div className="flex-grow border-t border-zinc-200 dark:border-zinc-800" />
-          </div>
-
-          <div className="flex gap-2.5">
-            <input
-              type="text"
-              value={joinCode}
-              onChange={(e) => setJoinCode(e.target.value.toUpperCase())}
-              placeholder="KOD"
-              maxLength={4}
-              className="w-32 p-3.5 rounded-2xl bg-zinc-100/90 dark:bg-[#27272a]/90 border border-zinc-300/80 dark:border-zinc-700/80 text-zinc-900 dark:text-white uppercase tracking-[0.25em] text-center font-mono font-extrabold placeholder-zinc-500 focus:outline-none focus:border-emerald-500 dark:focus:border-emerald-400 transition"
-            />
-            <button
-              onClick={() => {
-                sound.select();
-                joinRoom(joinCode, playerName, avatar);
+          ) : userAuth.status === 'unverified_email' ? (
+            <EmailVerificationCard />
+          ) : userAuth.status === 'needs_handle' ? (
+            <HandleSetupCard
+              activeAvatars={activeAvatars}
+              defaultAvatarEmoji={defaultAvatarEmoji}
+              initialPlayerName={playerName}
+              onCompleted={({ displayName: nextName, avatarId: nextAvatar }) => {
+                setPlayerName(nextName);
+                setAvatar(nextAvatar);
               }}
-              disabled={loading || !playerName.trim() || joinCode.trim().length < 4}
-              className="flex-1 py-3.5 px-5 rounded-full bg-emerald-500 hover:bg-emerald-400 disabled:opacity-40 disabled:cursor-not-allowed font-display font-extrabold text-zinc-950 tracking-wide shadow-[0_4px_0_#065f46] bento-press transition cursor-pointer"
-            >
-              Katıl
-            </button>
-          </div>
+            />
+          ) : userAuth.status === 'registered' && userAuth.profile ? (
+            /* KAYITLI HESAP AKTİF GÖRÜNÜMÜ (OTOMATİK OTURUM DAHİL — GİRİŞ SEKMELERİ GÖSTERİLMEZ) */
+            <>
+              <div className="text-center space-y-1.5 pt-0.5">
+                <h1 className="text-4xl font-black tracking-tight text-zinc-900 dark:text-white">
+                  🎮 Game Hub
+                </h1>
+                <p className="text-sm text-zinc-600 dark:text-zinc-400">
+                  {hasPrefilledInvite
+                    ? `${joinCode} odasına davet edildin! Hemen katıl.`
+                    : 'Arkadaşlarınla anında odaya gir ve yarış'}
+                </p>
+              </div>
+
+              {error && (
+                <div className="p-3.5 rounded-2xl bg-rose-100 dark:bg-rose-500/15 border border-rose-300 dark:border-rose-500/40 text-rose-800 dark:text-rose-200 text-sm animate-shake">
+                  {error}
+                </div>
+              )}
+
+              {/* Aktif Profil Rozeti Kartı */}
+              <div className="p-3.5 rounded-2xl bg-indigo-500/8 dark:bg-indigo-500/12 border border-indigo-400/35 flex items-center justify-between gap-2.5 min-w-0">
+                <div className="flex items-center gap-3 min-w-0">
+                  <div className="w-12 h-12 rounded-2xl bg-white dark:bg-zinc-900 border border-indigo-400/45 flex items-center justify-center text-2xl shrink-0 shadow-xs">
+                    {effectiveAvatar}
+                  </div>
+                  <div className="min-w-0">
+                    <div className="text-sm font-black text-zinc-900 dark:text-white truncate">
+                      {userAuth.profile.displayName}
+                    </div>
+                    <div className="text-xs font-mono font-extrabold text-indigo-600 dark:text-indigo-400 truncate">
+                      {userAuth.profile.fullTag}
+                    </div>
+                  </div>
+                </div>
+                <div className="flex items-center gap-1.5 shrink-0">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      sound.select();
+                      setProfileModalOpen(true);
+                    }}
+                    className="px-2.5 py-1.5 rounded-xl bg-white/90 dark:bg-zinc-900 hover:bg-indigo-50 dark:hover:bg-zinc-800 border border-zinc-200 dark:border-zinc-700 text-xs font-extrabold text-zinc-800 dark:text-zinc-100 transition cursor-pointer whitespace-nowrap"
+                  >
+                    ⚙️ Profil
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      sound.select();
+                      void handleAccountLogout();
+                    }}
+                    className="px-2.5 py-1.5 rounded-xl bg-rose-500/12 hover:bg-rose-500/22 border border-rose-400/35 text-xs font-extrabold text-rose-600 dark:text-rose-300 transition cursor-pointer whitespace-nowrap"
+                  >
+                    Çıkış
+                  </button>
+                </div>
+              </div>
+
+              <button
+                onClick={() => {
+                  sound.select();
+                  void createRoom(effectiveDisplayName, effectiveAvatar, roomIdentityPayload);
+                }}
+                disabled={loading || !effectiveDisplayName.trim()}
+                className="w-full py-3.5 rounded-full bg-indigo-600 hover:bg-indigo-500 dark:bg-indigo-500 dark:hover:bg-indigo-400 disabled:opacity-40 disabled:cursor-not-allowed font-display font-extrabold text-white tracking-wide shadow-[0_4px_0_#312e81] bento-press transition cursor-pointer"
+              >
+                {loading ? 'Oda Hazırlanıyor...' : 'Yeni Oda Kur'}
+              </button>
+
+              <div className="relative flex items-center py-0.5">
+                <div className="flex-grow border-t border-zinc-200 dark:border-zinc-800" />
+                <span className="px-3 text-xs font-semibold text-zinc-500 uppercase">
+                  veya odaya katıl
+                </span>
+                <div className="flex-grow border-t border-zinc-200 dark:border-zinc-800" />
+              </div>
+
+              <div className="flex gap-2.5">
+                <input
+                  type="text"
+                  value={joinCode}
+                  onChange={(e) => setJoinCode(e.target.value.toUpperCase())}
+                  placeholder="KOD"
+                  maxLength={4}
+                  className="w-32 p-3.5 rounded-2xl bg-zinc-100/90 dark:bg-[#27272a]/90 border border-zinc-300/80 dark:border-zinc-700/80 text-zinc-900 dark:text-white uppercase tracking-[0.25em] text-center font-mono font-extrabold placeholder-zinc-500 focus:outline-none focus:border-emerald-500 dark:focus:border-emerald-400 transition"
+                />
+                <button
+                  onClick={() => {
+                    sound.select();
+                    void joinRoom(
+                      joinCode,
+                      effectiveDisplayName,
+                      effectiveAvatar,
+                      roomIdentityPayload
+                    );
+                  }}
+                  disabled={
+                    loading || !effectiveDisplayName.trim() || joinCode.trim().length < 4
+                  }
+                  className="flex-1 py-3.5 px-5 rounded-full bg-emerald-500 hover:bg-emerald-400 disabled:opacity-40 disabled:cursor-not-allowed font-display font-extrabold text-zinc-950 tracking-wide shadow-[0_4px_0_#065f46] bento-press transition cursor-pointer"
+                >
+                  Katıl
+                </button>
+              </div>
+            </>
+          ) : (
+            /* MİSAFİR / ÇIKIŞ DURUMU: 2'Lİ SEKME (⚡ MİSAFİR | 👤 HESAPLA GİRİŞ) */
+            <>
+              <div className="text-center space-y-1.5 pt-0.5">
+                <h1 className="text-4xl font-black tracking-tight text-zinc-900 dark:text-white">
+                  🎮 Game Hub
+                </h1>
+                <p className="text-sm text-zinc-600 dark:text-zinc-400">
+                  {hasPrefilledInvite
+                    ? `${joinCode} odasına davet edildin! Adını yazıp hemen katıl.`
+                    : 'Arkadaşlarınla anında odaya gir ve yarış'}
+                </p>
+              </div>
+
+              {/* Ana 2'li Sekme */}
+              <div className="grid grid-cols-2 gap-1.5 p-1 rounded-2xl bg-zinc-100 dark:bg-zinc-900 border border-zinc-200 dark:border-zinc-800">
+                <button
+                  type="button"
+                  onClick={() => {
+                    sound.select();
+                    setEntryTab('guest');
+                  }}
+                  className={`py-2.5 rounded-xl text-xs font-extrabold transition cursor-pointer ${
+                    entryTab === 'guest'
+                      ? 'bg-white dark:bg-zinc-800 text-zinc-900 dark:text-white shadow-sm'
+                      : 'text-zinc-500 dark:text-zinc-400 hover:text-zinc-900 dark:hover:text-white'
+                  }`}
+                >
+                  ⚡ Misafir
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    sound.select();
+                    setEntryTab('account');
+                  }}
+                  className={`py-2.5 rounded-xl text-xs font-extrabold transition cursor-pointer ${
+                    entryTab === 'account'
+                      ? 'bg-white dark:bg-zinc-800 text-indigo-700 dark:text-indigo-300 shadow-sm'
+                      : 'text-zinc-500 dark:text-zinc-400 hover:text-zinc-900 dark:hover:text-white'
+                  }`}
+                >
+                  👤 Hesapla Giriş
+                </button>
+              </div>
+
+              {entryTab === 'account' ? (
+                <AccountLoginTab />
+              ) : (
+                <>
+                  {error && (
+                    <div className="p-3.5 rounded-2xl bg-rose-100 dark:bg-rose-500/15 border border-rose-300 dark:border-rose-500/40 text-rose-800 dark:text-rose-200 text-sm animate-shake">
+                      {error}
+                    </div>
+                  )}
+
+                  {/* AVATAR SEÇİCİ */}
+                  <div className="space-y-2">
+                    <label className="block text-xs font-bold uppercase tracking-wider text-zinc-600 dark:text-zinc-400">
+                      Avatarını Seç
+                    </label>
+                    <div className="grid grid-cols-5 gap-2">
+                      {activeAvatars.map((item) => {
+                        const selected = avatar === item.emoji;
+                        return (
+                          <button
+                            key={item.id}
+                            type="button"
+                            title={item.label}
+                            aria-label={item.label}
+                            onClick={() => {
+                              setAvatar(item.emoji);
+                              sound.select();
+                            }}
+                            className={`h-11 rounded-2xl border text-xl flex items-center justify-center transition bento-press cursor-pointer ${
+                              selected
+                                ? 'bg-indigo-100 dark:bg-indigo-500/25 border-indigo-500 ring-2 ring-indigo-500/30 scale-105 shadow-sm'
+                                : 'bg-zinc-100/80 dark:bg-[#27272a]/80 border-zinc-200 dark:border-zinc-700/80 hover:border-zinc-400'
+                            }`}
+                          >
+                            {item.emoji}
+                          </button>
+                        );
+                      })}
+                    </div>
+                  </div>
+
+                  <div className="space-y-2">
+                    <label className="block text-xs font-bold uppercase tracking-wider text-zinc-600 dark:text-zinc-400">
+                      Oyuncu Adın
+                    </label>
+                    <input
+                      type="text"
+                      value={playerName}
+                      onChange={(e) => setPlayerName(e.target.value)}
+                      placeholder="Örn: Bilal"
+                      maxLength={20}
+                      className="w-full p-3.5 rounded-2xl bg-zinc-100/90 dark:bg-[#27272a]/90 border border-zinc-300/80 dark:border-zinc-700/80 text-zinc-900 dark:text-white font-semibold placeholder-zinc-500 focus:outline-none focus:border-indigo-500 dark:focus:border-indigo-400 focus:ring-2 focus:ring-indigo-500/20 transition"
+                    />
+                  </div>
+
+                  <button
+                    onClick={() => {
+                      sound.select();
+                      void createRoom(playerName, avatar, roomIdentityPayload);
+                    }}
+                    disabled={loading || !playerName.trim()}
+                    className="w-full py-3.5 rounded-full bg-indigo-600 hover:bg-indigo-500 dark:bg-indigo-500 dark:hover:bg-indigo-400 disabled:opacity-40 disabled:cursor-not-allowed font-display font-extrabold text-white tracking-wide shadow-[0_4px_0_#312e81] bento-press transition cursor-pointer"
+                  >
+                    {loading ? 'Oda Hazırlanıyor...' : 'Yeni Oda Kur'}
+                  </button>
+
+                  <div className="relative flex items-center py-0.5">
+                    <div className="flex-grow border-t border-zinc-200 dark:border-zinc-800" />
+                    <span className="px-3 text-xs font-semibold text-zinc-500 uppercase">
+                      veya odaya katıl
+                    </span>
+                    <div className="flex-grow border-t border-zinc-200 dark:border-zinc-800" />
+                  </div>
+
+                  <div className="flex gap-2.5">
+                    <input
+                      type="text"
+                      value={joinCode}
+                      onChange={(e) => setJoinCode(e.target.value.toUpperCase())}
+                      placeholder="KOD"
+                      maxLength={4}
+                      className="w-32 p-3.5 rounded-2xl bg-zinc-100/90 dark:bg-[#27272a]/90 border border-zinc-300/80 dark:border-zinc-700/80 text-zinc-900 dark:text-white uppercase tracking-[0.25em] text-center font-mono font-extrabold placeholder-zinc-500 focus:outline-none focus:border-emerald-500 dark:focus:border-emerald-400 transition"
+                    />
+                    <button
+                      onClick={() => {
+                        sound.select();
+                        void joinRoom(joinCode, playerName, avatar, roomIdentityPayload);
+                      }}
+                      disabled={loading || !playerName.trim() || joinCode.trim().length < 4}
+                      className="flex-1 py-3.5 px-5 rounded-full bg-emerald-500 hover:bg-emerald-400 disabled:opacity-40 disabled:cursor-not-allowed font-display font-extrabold text-zinc-950 tracking-wide shadow-[0_4px_0_#065f46] bento-press transition cursor-pointer"
+                    >
+                      Katıl
+                    </button>
+                  </div>
+
+                  <p className="text-[11px] text-center text-zinc-500 dark:text-zinc-400 leading-snug pt-0.5">
+                    Misafir olarak hemen oynayabilirsin; sıralamalar ve profil kaydı için{' '}
+                    <button
+                      type="button"
+                      onClick={() => {
+                        sound.select();
+                        setEntryTab('account');
+                      }}
+                      className="font-extrabold text-indigo-600 dark:text-indigo-400 hover:underline cursor-pointer"
+                    >
+                      hesapla giriş yap
+                    </button>
+                    .
+                  </p>
+                </>
+              )}
+            </>
+          )}
         </div>
         </div>
 
@@ -2369,6 +2684,24 @@ export default function App({
                 </div>
               ))}
 
+            {/* Kayıtlı kullanıcı profil kısayolu (sm+ üst barda, mobilde ☰ menüsünde) */}
+            {profileMenuSummary && (
+              <button
+                type="button"
+                onClick={() => {
+                  sound.select();
+                  setProfileModalOpen(true);
+                }}
+                title={`Profilim (${profileMenuSummary.fullTag})`}
+                className="hidden sm:inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-indigo-500/12 hover:bg-indigo-500/20 border border-indigo-400/35 text-xs font-extrabold text-indigo-800 dark:text-indigo-200 transition cursor-pointer shrink-0 max-w-[160px]"
+              >
+                <span className="shrink-0">{profileMenuSummary.avatar}</span>
+                <span className="font-mono text-[11px] truncate">
+                  {profileMenuSummary.fullTag}
+                </span>
+              </button>
+            )}
+
             {/* Yalnızca geniş masaüstünde (lg+) hızlı bildirim ve tema ikonları; mobilde ☰ menüsünde yer alır */}
             <PushNotificationControl
               status={push.status}
@@ -2386,7 +2719,7 @@ export default function App({
               className="hidden lg:inline-flex"
             />
 
-            {/* Tekli Araçlar Menüsü (Bildirimler, Tema, Yenilikler, Fikir, [Admin Panel], Odadan Çık) */}
+            {/* Tekli Araçlar Menüsü (Profil, Bildirimler, Tema, Yenilikler, Fikir, [Admin Panel], Odadan Çık) */}
             <HeaderToolsMenu
               theme={theme}
               onToggleTheme={handleToggleTheme}
@@ -2402,6 +2735,10 @@ export default function App({
                 appConfig.features.gameIdeasEnabled
                   ? () => openFeedbackModal()
                   : undefined
+              }
+              profileSummary={profileMenuSummary}
+              onOpenProfile={
+                profileMenuSummary ? () => setProfileModalOpen(true) : undefined
               }
               isAdmin={adminAuth.isAdmin}
               onOpenAdminPanel={onOpenAdminPanel}
@@ -2833,6 +3170,14 @@ export default function App({
                         )}
                       </span>
                       <span className="truncate max-w-[140px] sm:max-w-[200px]">{p.name}</span>
+                      {p.isRegistered && p.fullTag && (
+                        <span
+                          title={`Kayıtlı oyuncu: ${p.fullTag}`}
+                          className="text-[10px] font-mono font-bold text-indigo-600/90 dark:text-indigo-300/90 truncate max-w-[120px]"
+                        >
+                          {p.fullTag}
+                        </span>
+                      )}
 
                       {isStale && (
                         <span

@@ -1,4 +1,4 @@
-const SW_VERSION = '2.8.2';
+const SW_VERSION = '2.9.0';
 
 self.addEventListener('install', () => {
   // Yeni sürüm algılandı, kullanıcı "Güncelle" diyene kadar bekle

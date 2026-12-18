@@ -17,6 +17,34 @@ export interface AdminAuthState {
   email: string | null;
 }
 
+/**
+ * Salt-okunur, deterministik admin yetki değerlendiricisi:
+ * Yetki YALNIZCA doğrulanmış e-posta + (ROOT_ADMIN_EMAIL veya config/admins.emails listesi) üzerinden verilir.
+ * Normal Google veya E-posta kullanıcıları kesinlikle `isAdmin: false` alır.
+ */
+export function evaluateAdminAccess(input: {
+  isAnonymous: boolean;
+  email: string | null | undefined;
+  emailVerified: boolean;
+  adminEmails: string[];
+}): { isRootAdmin: boolean; isAdmin: boolean } {
+  if (input.isAnonymous || !input.emailVerified || !input.email) {
+    return { isRootAdmin: false, isAdmin: false };
+  }
+  const normalized = input.email.trim().toLowerCase();
+  if (!normalized) {
+    return { isRootAdmin: false, isAdmin: false };
+  }
+  const isRootAdmin = normalized === ROOT_ADMIN_EMAIL.toLowerCase();
+  if (isRootAdmin) {
+    return { isRootAdmin: true, isAdmin: true };
+  }
+  const allowed = input.adminEmails.some(
+    (e) => typeof e === 'string' && e.trim().toLowerCase() === normalized
+  );
+  return { isRootAdmin: false, isAdmin: allowed };
+}
+
 export function useAdminAuth(consumeRedirect = false): AdminAuthState {
   const [state, setState] = useState<AdminAuthState>({
     user: auth.currentUser,

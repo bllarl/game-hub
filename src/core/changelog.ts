@@ -8,6 +8,16 @@ export interface ReleaseNote {
 
 export const RELEASES: ReleaseNote[] = [
 {
+    version: '2.9.0',
+    date: '18.12.2026',
+    title: '👤 Hesapla Giriş, #XXXX Oyuncu Etiketi & Bulut Senkronu',
+    highlights: [
+      '👤 Hesapla Giriş (Google & E-posta): İstersen her zamanki gibi tek dokunuşla Misafir devam et, istersen Google veya E-posta hesabınla giriş yapıp oturumunu otomatik açık tut.',
+      '🏷️ Kişisel Oyuncu Etiketi (isim#XXXX): Doğrulanmış hesabına özel 4 haneli benzersiz oyuncu etiketi seç, profilinden görünen adını, avatarını ve gizlilik tercihlerini dilediğin an düzenle.',
+      '☁️ Cihazlar Arası İlerleme Senkronu: Tema, ses tercihi, favori avatarın ve Vaka 404 oynadığın vakalar hesabınla birlikte cihazların arasında otomatik eşitlenir.',
+    ],
+},
+{
     version: '2.8.2',
     date: '18.12.2026',
     title: '✨ Ufak Dokunuşlar & Görünüm İyileştirmeleri',

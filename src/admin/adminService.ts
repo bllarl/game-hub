@@ -28,7 +28,7 @@ import type {
   IdeaChatMessage,
 } from '../core/feedback';
 import type { PushPlatform, PushSubscriptionDoc } from '../core/pushNotifications';
-import type { Room } from '../core/types';
+import type { AuthProviderKind, Room, UserProfile } from '../core/types';
 import {
   EMPTY_FOOTBALL_PATCHES,
   invalidateFootballDbCache,
@@ -657,7 +657,8 @@ export function subscribePushSubscriptions(
               : {};
           return {
             id: docSnap.id,
-            uid: typeof d.uid === 'string' ? d.uid : '',
+            uid: typeof d.uid === 'string' ? d.uid : null,
+            isRegistered: Boolean(d.isRegistered),
             playerName: typeof d.playerName === 'string' ? d.playerName : '',
             endpoint: typeof d.endpoint === 'string' ? d.endpoint : '',
             keys: {
@@ -966,4 +967,74 @@ export async function generateVakaCaseDraftAsAdmin(params: {
     model: data.model,
     basicStructureOk: data.basicStructureOk,
   };
+}
+
+// ===============================================================
+// Kayıtlı Kullanıcı Listesi (`users/{uid}`) — Yalnızca Admin Paneli
+// ===============================================================
+
+export function subscribeRegisteredUsers(
+  onUpdate: (users: UserProfile[]) => void,
+  onError?: (err: Error) => void
+): () => void {
+  const q = query(collection(db, 'users'), limit(400));
+  return onSnapshot(
+    q,
+    (snap) => {
+      const items: UserProfile[] = snap.docs
+        .map((docSnap) => {
+          const d = docSnap.data() as Record<string, unknown>;
+          const username = typeof d.username === 'string' ? d.username.trim() : '';
+          const tag = typeof d.tag === 'string' ? d.tag.trim() : '';
+          const fullTag =
+            typeof d.fullTag === 'string' && d.fullTag.trim()
+              ? d.fullTag.trim()
+              : username && tag
+              ? `${username}#${tag}`
+              : docSnap.id.slice(0, 8);
+          const providers = Array.isArray(d.providers)
+            ? d.providers.filter(
+                (p): p is AuthProviderKind => p === 'google' || p === 'password'
+              )
+            : [];
+          const privacyRaw =
+            d.privacy && typeof d.privacy === 'object'
+              ? (d.privacy as Record<string, unknown>)
+              : {};
+          return {
+            uid: docSnap.id,
+            displayName:
+              typeof d.displayName === 'string' && d.displayName.trim()
+                ? d.displayName.trim()
+                : username || 'Oyuncu',
+            username,
+            tag,
+            fullTag,
+            fullTagLower:
+              typeof d.fullTagLower === 'string' && d.fullTagLower.trim()
+                ? d.fullTagLower.trim().toLowerCase()
+                : fullTag.toLowerCase(),
+            avatarId:
+              typeof d.avatarId === 'string' && d.avatarId.trim()
+                ? d.avatarId.trim()
+                : '🦊',
+            providers,
+            emailVerified: d.emailVerified === true,
+            createdAt: typeof d.createdAt === 'number' ? d.createdAt : 0,
+            lastSeenAt: typeof d.lastSeenAt === 'number' ? d.lastSeenAt : 0,
+            privacy: {
+              allowFriendRequests: privacyRaw.allowFriendRequests !== false,
+              allowRoomInvites: privacyRaw.allowRoomInvites !== false,
+              showOnlineStatus: privacyRaw.showOnlineStatus !== false,
+            },
+          };
+        })
+        .sort((a, b) => (b.lastSeenAt || b.createdAt) - (a.lastSeenAt || a.createdAt));
+
+      onUpdate(items);
+    },
+    (err) => {
+      onError?.(err);
+    }
+  );
 }

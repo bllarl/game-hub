@@ -14,10 +14,43 @@ export interface GameOutcome {
   summaryLabel?: string;
 }
 
+export type AuthProviderKind = 'google' | 'password';
+
+export interface UserPrivacySettings {
+  allowFriendRequests: boolean;
+  allowRoomInvites: boolean;
+  showOnlineStatus: boolean;
+}
+
+export interface UserProfile {
+  uid: string;
+  displayName: string;
+  username: string;
+  tag: string;
+  fullTag: string;
+  fullTagLower: string;
+  avatarId: string;
+  providers: AuthProviderKind[];
+  emailVerified: boolean;
+  createdAt: number;
+  lastSeenAt: number;
+  privacy: UserPrivacySettings;
+}
+
+export interface UserPrivateSync {
+  theme: 'dark' | 'light';
+  soundEnabled: boolean;
+  preferredAvatarId: string;
+  vaka404PlayedIds: string[];
+  updatedAt: number;
+}
+
 export interface Player {
   uid: string;
   name: string;
   avatar?: string;
+  isRegistered?: boolean;
+  fullTag?: string;
   score: number;
   trophies?: number;
   winStreak?: number;

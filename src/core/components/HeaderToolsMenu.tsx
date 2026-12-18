@@ -13,6 +13,8 @@ interface HeaderToolsMenuProps {
   updateAvailable: boolean;
   onOpenWhatsNew: () => void;
   onOpenFeedback?: () => void;
+  profileSummary?: { avatar: string; displayName: string; fullTag: string } | null;
+  onOpenProfile?: () => void;
   isAdmin?: boolean;
   onOpenAdminPanel?: () => void;
   onLeaveRoom?: () => void | Promise<void>;
@@ -27,6 +29,8 @@ export function HeaderToolsMenu({
   updateAvailable,
   onOpenWhatsNew,
   onOpenFeedback,
+  profileSummary,
+  onOpenProfile,
   isAdmin = false,
   onOpenAdminPanel,
   onLeaveRoom,
@@ -133,6 +137,36 @@ export function HeaderToolsMenu({
             style={{ top: coords.top, right: coords.right }}
             className="fixed z-[95] w-60 max-w-[calc(100vw-24px)] max-h-[80dvh] overflow-y-auto rounded-2xl bg-white/98 dark:bg-[#16161d]/98 border border-zinc-200 dark:border-zinc-800 shadow-2xl backdrop-blur-md p-1.5 space-y-0.5 animate-pop-in"
           >
+            {/* Kayıtlı Kullanıcı Profili */}
+            {profileSummary && onOpenProfile && (
+              <>
+                <button
+                  type="button"
+                  role="menuitem"
+                  onClick={() => runAndClose(onOpenProfile)}
+                  className="w-full px-3 py-2.5 rounded-xl bg-indigo-500/8 hover:bg-indigo-500/15 flex items-center justify-between gap-2 text-xs font-bold text-zinc-900 dark:text-white transition cursor-pointer"
+                >
+                  <span className="flex items-center gap-2 min-w-0">
+                    <span className="text-lg leading-none shrink-0">
+                      {profileSummary.avatar}
+                    </span>
+                    <span className="min-w-0 text-left">
+                      <span className="block font-extrabold truncate">
+                        {profileSummary.displayName}
+                      </span>
+                      <span className="block text-[10px] font-mono font-bold text-indigo-600 dark:text-indigo-400 truncate">
+                        {profileSummary.fullTag}
+                      </span>
+                    </span>
+                  </span>
+                  <span className="text-[10px] font-extrabold text-indigo-600 dark:text-indigo-400 shrink-0">
+                    ⚙️ Profil
+                  </span>
+                </button>
+                <div className="my-1 border-t border-zinc-200/80 dark:border-zinc-800" />
+              </>
+            )}
+
             {/* Bildirimler */}
             <button
               type="button"

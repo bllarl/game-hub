@@ -22,6 +22,11 @@ export function setMuted(muted: boolean): void {
   cachedMuted = muted;
   try {
     localStorage.setItem(STORAGE_MUTE_KEY, String(muted));
+    if (typeof window !== 'undefined') {
+      window.dispatchEvent(
+        new CustomEvent('gamehub:sound-changed', { detail: { muted } })
+      );
+    }
   } catch {
     // ignore
   }

@@ -18,14 +18,33 @@ export function getPlayedVakaIds(): string[] {
   }
 }
 
+export function setPlayedVakaIds(caseIds: string[]): string[] {
+  const unique = Array.from(
+    new Set(
+      caseIds
+        .filter((id): id is string => typeof id === 'string' && id.trim().length > 0)
+        .map((id) => id.trim())
+    )
+  ).slice(-200);
+  if (typeof window !== 'undefined') {
+    try {
+      localStorage.setItem(PLAYED_CASES_STORAGE_KEY, JSON.stringify(unique));
+    } catch {
+      // ignore
+    }
+  }
+  return unique;
+}
+
 export function markVakaAsPlayed(caseId: string): void {
   if (typeof window === 'undefined' || !caseId) return;
   try {
     const cur = getPlayedVakaIds();
     if (cur.includes(caseId)) return;
-    localStorage.setItem(
-      PLAYED_CASES_STORAGE_KEY,
-      JSON.stringify([...cur.slice(-100), caseId])
+    const next = [...cur.slice(-199), caseId];
+    localStorage.setItem(PLAYED_CASES_STORAGE_KEY, JSON.stringify(next));
+    window.dispatchEvent(
+      new CustomEvent('gamehub:vaka-played', { detail: { caseId, playedIds: next } })
     );
   } catch {
     // ignore

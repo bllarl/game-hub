@@ -1,11 +1,14 @@
 rules_version = '2';
 
 // ===============================================================
-// Assumed Data Model / Varsayılan Veri Modeli (Game Hub v2.6+)
+// Assumed Data Model / Varsayılan Veri Modeli (Game Hub v2.9+)
 // ===============================================================
 //
 // Auth:
-//   - Oyuncular: Firebase Anonymous Auth (PII saklanmaz; yalnızca takma ad ve avatar).
+//   - Misafir Oyuncular: Firebase Anonymous Auth (PII saklanmaz; yalnızca takma ad ve avatar).
+//   - Kayıtlı Oyuncular (`isRegisteredVerifiedUser`): Anonim olmayan ve e-postası doğrulanmış
+//     Google veya E-posta/Şifre hesapları (`sign_in_provider != 'anonymous'` && `email_verified == true`).
+//     NOT: Normal kayıtlı kullanıcılar kesinlikle yönetici yetkisi (`isAdmin`) kazanmaz.
 //   - Yöneticiler: Doğrulanmış Google Auth (`email_verified == true`).
 //     - Kök Yönetici (`isRootAdmin`): `bllarl54@gmail.com`
 //     - Yetkili Yöneticiler (`isAdmin`): Kök yönetici veya `config/admins.emails` listesinde yer alan
@@ -91,23 +94,29 @@ rules_version = '2';
 //
 // 6. Collection: push_subscriptions/{subId}
 //    Document ID: push abonelik uç noktasının SHA-256 hex özeti (16..128 karakter)
-//    Access: Tekil okuma (`get`) yetkili yöneticilere (`isAdmin`) veya doküman sahibine (`resource == null`
-//            kontrolüyle deterministik `subId` varlık sorgusu dahil) açıktır;
-//            listeleme (`list`) yetkili yöneticilere veya kendi `uid` filtresiyle oturum açmış sahibine açıktır;
+//    Access: Tekil okuma (`get`) yetkili yöneticilere (`isAdmin`) veya oturum açmış kullanıcıya
+//            (`resource == null`, çıkışta ayrılmış `resource.data.uid == null` veya `resource.data.uid == request.auth.uid`) açıktır;
+//            listeleme (`list`) yalnızca yetkili yöneticilere veya kendi `uid` filtresiyle oturum açmış sahibine açıktır;
 //            oluşturma (`create`) oturum açmış kullanıcının kendi `uid` değeri ve geçerli şemayla mümkündür;
-//            güncelleme (`update`) doküman sahibine (`uid` ve `createdAt` değiştirilemez) veya aynı tarayıcıda
-//            anonim oturumdan Google yönetici oturumuna geçen yetkili yöneticiye (`uid == request.auth.uid` ile) açıktır;
+//            güncelleme (`update`):
+//              (a) doküman sahibinin kendi aboneliğini güncellemesi (`uid` ve `createdAt` değiştirilemez), VEYA
+//              (b) doküman sahibinin çıkış yaparken cihazı hesaptan ayırması (`uid: null`, `isRegistered: false`,
+//                  `isAdminDevice: false`; `createdAt`, `endpoint`, `keys`, `platform` değiştirilemez), VEYA
+//              (c) oturum açmış kullanıcının ayrılmış (`resource.data.uid == null`) cihaz aboneliğini kendi
+//                  UID'si üzerine sahiplenmesi (`createdAt` değiştirilemez), VEYA
+//              (d) aynı tarayıcıda Google yönetici oturumuna geçen yetkili yöneticinin (`isAdmin`) kendi UID'siyle devralması;
 //            silme (`delete`) doküman sahibine veya yetkili yöneticiye (`isAdmin`) açıktır.
-//            NOT: `isAdminDevice: true` yalnızca yetkili yöneticiler (`isAdmin`) tarafından yazılabilir.
-//    Fields (yalnızca bu 9 anahtar):
-//      - uid: string (required, 1..128 chars, owner update'te immutable) - abonelik sahibi Firebase Auth UID
+//            NOT: `isAdminDevice: true` yalnızca `isAdmin()`, `isRegistered: true` yalnızca `isRegisteredVerifiedUser()` için izinlidir.
+//    Fields (yalnızca bu 10 anahtar):
+//      - uid: string | null (required, null veya 1..128 chars) - abonelik sahibi Firebase Auth UID (çıkışta null)
+//      - isRegistered: bool (optional; `true` değeri yalnızca `isRegisteredVerifiedUser()` için izinlidir) - kayıtlı hesap işareti
 //      - playerName: string (required, 0..80 chars) - oyuncunun görünen adı
 //      - endpoint: string (required, 10..2048 chars, `^https://.+`) - Web Push uç noktası URL'si
 //      - keys: map (required, yalnızca `p256dh` ve `auth`, her biri string 1..256 chars) - Web Push şifreleme anahtarları
 //      - platform: string (required, enum: 'android' | 'ios' | 'desktop') - istemci platformu
 //      - userAgentShort: string (optional, <= 120 chars) - kısaltılmış tarayıcı/cihaz bilgisi
 //      - isAdminDevice: bool (required; `true` değeri yalnızca `isAdmin()` için izinlidir) - yönetici cihazı işareti
-//      - createdAt: int (required, > 0, owner update'te immutable, epoch ms)
+//      - createdAt: int (required, > 0, immutable, epoch ms)
 //      - updatedAt: int (required, > 0, epoch ms)
 //
 // 7. Collection: push_logs/{logId}
@@ -204,6 +213,52 @@ rules_version = '2';
 //       - updatedAt: int (optional, > 0, epoch ms)
 //       - updatedBy: string (optional, <= 120 chars)
 //
+// 11. Collection: users/{uid}
+//     Document ID: kayıtlı kullanıcının Firebase Auth UID'si
+//     Access: Oturum açmış tüm kullanıcılar okuyabilir (`allow read: if isAuthenticated()` — PII içermez);
+//             oluşturma ve güncelleme yalnızca e-postası doğrulanmış kayıtlı hesap sahibine
+//             (`isRegisteredVerifiedUser() && request.auth.uid == uid`) açıktır (`uid` ve `createdAt` immutable);
+//             silme yalnızca yetkili yöneticilere (`isAdmin`) açıktır.
+//     Fields (yalnızca bu 12 anahtar, tümü zorunlu):
+//       - uid: string (required, == document ID, 1..128 chars, immutable)
+//       - displayName: string (required, 1..40 chars) - oyuncunun görünen adı
+//       - username: string (required, `^[a-z0-9_]{3,16}$`) - benzersiz etiket kullanıcı adı
+//       - tag: string (required, `^[0-9]{4}$`) - 4 haneli etiket kodu
+//       - fullTag: string (required, == `username + '#' + tag`) - `isim#XXXX`
+//       - fullTagLower: string (required, == `fullTag.lower()`) - küçük harfli arama anahtarı
+//       - avatarId: string (required, 1..16 chars) - seçili avatar ID/emoji
+//       - providers: list (required, <= 5 items, yalnızca 'google' | 'password') - bağlı giriş yöntemleri
+//       - emailVerified: bool (required, == true) - doğrulanmış hesap işareti
+//       - createdAt: int (required, > 0, immutable, epoch ms)
+//       - lastSeenAt: int (required, > 0, epoch ms)
+//       - privacy: map (required, yalnızca 3 bool anahtar: `allowFriendRequests`, `allowRoomInvites`, `showOnlineStatus`)
+//
+// 12. Subcollection: users/{uid}/private/{docId} (`docId == 'sync'`)
+//     Document ID: `sync`
+//     Access: Okuma, oluşturma ve güncelleme yalnızca e-postası doğrulanmış hesap sahibine
+//             (`isRegisteredVerifiedUser() && request.auth.uid == uid`; yazma yalnızca `docId == 'sync'`) açıktır;
+//             silme yetkili yöneticiye (`isAdmin`) veya doğrulanmış hesap sahibine açıktır.
+//     Fields (yalnızca bu 5 anahtar, tümü opsiyonel):
+//       - theme: string (optional, enum: 'dark' | 'light') - senkronize tema tercihi
+//       - soundEnabled: bool (optional) - senkronize ses tercihi
+//       - preferredAvatarId: string (optional, <= 16 chars) - senkronize varsayılan avatar
+//       - vaka404PlayedIds: list (optional, <= 200 items) - tamamlanan Vaka 404 vaka ID'leri
+//       - updatedAt: int (optional, > 0, epoch ms)
+//
+// 13. Collection: handles/{handleKey}
+//     Document ID: `username + '_' + tag` (benzersiz `isim#XXXX` rezervasyon kilidi)
+//     Access: Oturum açmış tüm kullanıcılar okuyabilir (`allow read: if isAuthenticated()` — uygunluk kontrolü);
+//             oluşturma yalnızca e-postası doğrulanmış kayıtlı kullanıcılara (`isRegisteredVerifiedUser()`),
+//             belge henüz mevcut değilse (`!exists(...)`) ve `uid == request.auth.uid` ise izinlidir;
+//             güncelleme tamamen kapalıdır (`allow update: if false`);
+//             silme yalnızca handle sahibine veya yetkili yöneticiye (`isAdmin`) açıktır.
+//     Fields (yalnızca bu 5 anahtar, tümü zorunlu):
+//       - uid: string (required, 1..128 chars, create: == request.auth.uid)
+//       - username: string (required, `^[a-z0-9_]{3,16}$`)
+//       - tag: string (required, `^[0-9]{4}$`)
+//       - fullTag: string (required, == `username + '#' + tag`)
+//       - createdAt: int (required, > 0, epoch ms)
+//
 // ===============================================================
 
 service cloud.firestore {
@@ -219,6 +274,15 @@ service cloud.firestore {
 
     function isOwner(userId) {
       return isAuthenticated() && request.auth.uid == userId;
+    }
+
+    function isRegisteredVerifiedUser() {
+      return isAuthenticated()
+        && 'firebase' in request.auth.token
+        && 'sign_in_provider' in request.auth.token.firebase
+        && request.auth.token.firebase.sign_in_provider != 'anonymous'
+        && 'email_verified' in request.auth.token
+        && request.auth.token.email_verified == true;
     }
 
     function hasVerifiedEmail() {
@@ -496,6 +560,7 @@ service cloud.firestore {
       return data is map
         && hasOnlyAllowedFields(data, [
           'uid',
+          'isRegistered',
           'playerName',
           'endpoint',
           'keys',
@@ -515,9 +580,8 @@ service cloud.firestore {
           'createdAt',
           'updatedAt'
         ])
-        && data.uid is string
-        && data.uid.size() >= 1
-        && data.uid.size() <= 128
+        && (data.uid == null || (data.uid is string && data.uid.size() >= 1 && data.uid.size() <= 128))
+        && (!('isRegistered' in data) || (data.isRegistered is bool && (!data.isRegistered || isRegisteredVerifiedUser())))
         && data.playerName is string
         && data.playerName.size() <= 80
         && data.endpoint is string
@@ -812,6 +876,124 @@ service cloud.firestore {
         && (!('updatedBy' in data) || (data.updatedBy is string && data.updatedBy.size() <= 120));
     }
 
+    function isValidUserProfile(data, uid) {
+      return data is map
+        && hasOnlyAllowedFields(data, [
+          'uid',
+          'displayName',
+          'username',
+          'tag',
+          'fullTag',
+          'fullTagLower',
+          'avatarId',
+          'providers',
+          'emailVerified',
+          'createdAt',
+          'lastSeenAt',
+          'privacy'
+        ])
+        && data.keys().hasAll([
+          'uid',
+          'displayName',
+          'username',
+          'tag',
+          'fullTag',
+          'fullTagLower',
+          'avatarId',
+          'providers',
+          'emailVerified',
+          'createdAt',
+          'lastSeenAt',
+          'privacy'
+        ])
+        && data.uid is string
+        && data.uid == uid
+        && data.uid.size() >= 1
+        && data.uid.size() <= 128
+        && data.displayName is string
+        && data.displayName.size() >= 1
+        && data.displayName.size() <= 40
+        && data.username is string
+        && data.username.matches('^[a-z0-9_]{3,16}$')
+        && data.tag is string
+        && data.tag.matches('^[0-9]{4}$')
+        && data.fullTag is string
+        && data.fullTag == data.username + '#' + data.tag
+        && data.fullTagLower is string
+        && data.fullTagLower == data.fullTag.lower()
+        && data.avatarId is string
+        && data.avatarId.size() >= 1
+        && data.avatarId.size() <= 16
+        && data.providers is list
+        && data.providers.size() <= 5
+        && data.providers.hasOnly(['google', 'password'])
+        && data.emailVerified == true
+        && data.createdAt is int
+        && data.createdAt > 0
+        && data.lastSeenAt is int
+        && data.lastSeenAt > 0
+        && data.privacy is map
+        && hasOnlyAllowedFields(data.privacy, [
+          'allowFriendRequests',
+          'allowRoomInvites',
+          'showOnlineStatus'
+        ])
+        && data.privacy.keys().hasAll([
+          'allowFriendRequests',
+          'allowRoomInvites',
+          'showOnlineStatus'
+        ])
+        && data.privacy.allowFriendRequests is bool
+        && data.privacy.allowRoomInvites is bool
+        && data.privacy.showOnlineStatus is bool;
+    }
+
+    function isValidUserPrivateSync(data) {
+      return data is map
+        && hasOnlyAllowedFields(data, [
+          'theme',
+          'soundEnabled',
+          'preferredAvatarId',
+          'vaka404PlayedIds',
+          'updatedAt'
+        ])
+        && (!('theme' in data) || data.theme in ['dark', 'light'])
+        && (!('soundEnabled' in data) || data.soundEnabled is bool)
+        && (!('preferredAvatarId' in data) || (data.preferredAvatarId is string && data.preferredAvatarId.size() <= 16))
+        && (!('vaka404PlayedIds' in data) || (data.vaka404PlayedIds is list && data.vaka404PlayedIds.size() <= 200))
+        && (!('updatedAt' in data) || (data.updatedAt is int && data.updatedAt > 0));
+    }
+
+    function isValidHandleDoc(data, handleKey) {
+      return data is map
+        && hasOnlyAllowedFields(data, [
+          'uid',
+          'username',
+          'tag',
+          'fullTag',
+          'createdAt'
+        ])
+        && data.keys().hasAll([
+          'uid',
+          'username',
+          'tag',
+          'fullTag',
+          'createdAt'
+        ])
+        && data.uid is string
+        && data.uid.size() >= 1
+        && data.uid.size() <= 128
+        && data.username is string
+        && data.username.matches('^[a-z0-9_]{3,16}$')
+        && data.tag is string
+        && data.tag.matches('^[0-9]{4}$')
+        && handleKey == data.username + '_' + data.tag
+        && data.fullTag is string
+        && data.fullTag == data.username + '#' + data.tag
+        && data.createdAt is int
+        && data.createdAt > 0;
+    }
+
     // ===============================================================
     // Canlı Sistem Yapılandırması (`config/global`)
     // ===============================================================
@@ -929,13 +1111,14 @@ service cloud.firestore {
     // ===============================================================
     // Web Push Abonelikleri (`push_subscriptions/{subId}`)
     // ===============================================================
-    // Her oyuncu yalnızca kendi push aboneliğini okuyabilir, oluşturabilir, güncelleyebilir ve silebilir.
+    // Her oyuncu kendi push aboneliğini okuyabilir, oluşturabilir, güncelleyebilir, çıkışta
+    // kullanıcı bağlantısından ayırabilir (`uid: null`), ayrılmış cihaz aboneliğini tekrar sahiplenebilir ve silebilir.
     // Yetkili yöneticiler (`isAdmin`) tüm abonelikleri okuyabilir/silebilir ve aynı tarayıcıda
     // Google oturumuna geçerken cihaz aboneliğini kendi UID'si üzerine devralabilir.
-    // `isAdminDevice: true` yalnızca yetkili yöneticiler tarafından yazılabilir.
+    // `isAdminDevice: true` yalnızca `isAdmin()`, `isRegistered: true` yalnızca `isRegisteredVerifiedUser()` için izinlidir.
     match /push_subscriptions/{subId} {
       allow get: if isAdmin()
-        || (isAuthenticated() && (resource == null || resource.data.uid == request.auth.uid));
+        || (isAuthenticated() && (resource == null || resource.data.uid == null || resource.data.uid == request.auth.uid));
 
       allow list: if isAdmin()
         || (isAuthenticated() && resource.data.uid == request.auth.uid);
@@ -947,12 +1130,30 @@ service cloud.firestore {
         && request.resource.data.uid == request.auth.uid;
 
       allow update: if (
+          // (a) Doküman sahibi kendi aboneliğini günceller
           isAuthenticated()
           && resource.data.uid == request.auth.uid
           && request.resource.data.uid == request.auth.uid
           && isValidPushSubscription(request.resource.data)
           && areImmutableFieldsUnchanged(['uid', 'createdAt'])
         ) || (
+          // (b) Doküman sahibi çıkış yaparken cihazı hesabından ayırır (genel push açık kalır)
+          isAuthenticated()
+          && resource.data.uid == request.auth.uid
+          && request.resource.data.uid == null
+          && (!('isRegistered' in request.resource.data) || request.resource.data.isRegistered == false)
+          && request.resource.data.isAdminDevice == false
+          && isValidPushSubscription(request.resource.data)
+          && areImmutableFieldsUnchanged(['createdAt', 'endpoint', 'keys', 'platform'])
+        ) || (
+          // (c) Oturum açmış kullanıcı ayrılmış (`uid == null`) cihaz aboneliğini sahiplenir
+          isAuthenticated()
+          && resource.data.uid == null
+          && request.resource.data.uid == request.auth.uid
+          && isValidPushSubscription(request.resource.data)
+          && areImmutableFieldsUnchanged(['createdAt'])
+        ) || (
+          // (d) Yetkili yönetici aynı tarayıcıdaki aboneliği kendi UID'si üzerine devralır
           isAdmin()
           && request.resource.data.uid == request.auth.uid
           && isValidPushSubscription(request.resource.data)
@@ -1012,6 +1213,57 @@ service cloud.firestore {
       allow read: if true;
       allow create, update: if isAdmin() && isValidVakaCaseDoc(request.resource.data);
       allow delete: if isAdmin();
+    }
+
+    // ===============================================================
+    // Kayıtlı Oyuncu Profilleri (`users/{uid}`) & Özel Bulut Eşitleme (`users/{uid}/private/{docId}`)
+    // ===============================================================
+    // `users/{uid}` yalnızca PII içermeyen profil kartını saklar (e-posta/şifre saklanmaz).
+    // Oluşturma ve güncelleme yalnızca e-postası doğrulanmış kayıtlı hesap sahibine açıktır.
+    match /users/{uid} {
+      allow read: if isAuthenticated();
+
+      allow create: if isRegisteredVerifiedUser()
+        && request.auth.uid == uid
+        && isValidUserProfile(request.resource.data, uid);
+
+      allow update: if isRegisteredVerifiedUser()
+        && request.auth.uid == uid
+        && isValidUserProfile(request.resource.data, uid)
+        && areImmutableFieldsUnchanged(['uid', 'createdAt']);
+
+      allow delete: if isAdmin();
+
+      // Kişisel bulut tercihleri ve oyun geçmişi (`users/{uid}/private/sync`)
+      match /private/{docId} {
+        allow read: if isRegisteredVerifiedUser() && request.auth.uid == uid;
+
+        allow create, update: if isRegisteredVerifiedUser()
+          && request.auth.uid == uid
+          && docId == 'sync'
+          && isValidUserPrivateSync(request.resource.data);
+
+        allow delete: if isAdmin() || (isRegisteredVerifiedUser() && request.auth.uid == uid);
+      }
+    }
+
+    // ===============================================================
+    // Benzersiz Oyuncu Etiketleri (`handles/{handleKey}`)
+    // ===============================================================
+    // `username_tag` anahtarıyla atomik `isim#XXXX` benzersizlik kilidi.
+    // Güncelleme kapalıdır; etiket değişikliği yeni belge oluşturma + eski belgeyi silme ile yapılır.
+    match /handles/{handleKey} {
+      allow read: if isAuthenticated();
+
+      allow create: if isRegisteredVerifiedUser()
+        && !exists(/databases/$(database)/documents/handles/$(handleKey))
+        && isValidHandleDoc(request.resource.data, handleKey)
+        && request.resource.data.uid == request.auth.uid;
+
+      allow update: if false;
+
+      allow delete: if isAdmin()
+        || (isAuthenticated() && resource.data.uid == request.auth.uid);
     }
 
     // ===============================================================

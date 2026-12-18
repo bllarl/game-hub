@@ -13,11 +13,13 @@ import {
   subscribeLiveRooms,
   subscribePushLogs,
   subscribePushSubscriptions,
+  subscribeRegisteredUsers,
   type AdminFeedbackItem,
   type AdminPushLog,
   type LiveRoomSummary,
 } from './adminService';
 import type { PushSubscriptionDoc } from '../core/pushNotifications';
+import type { UserProfile } from '../core/types';
 import { AdminsBackupTab } from './components/AdminsBackupTab';
 import { AvatarsReactionsTab } from './components/AvatarsReactionsTab';
 import { GameStudioTab } from './components/GameStudioTab';
@@ -25,9 +27,11 @@ import { NotificationsTab } from './components/NotificationsTab';
 import { RoomInspectorDrawer } from './components/RoomInspectorDrawer';
 import { RoomsAndIdeasTab } from './components/RoomsAndIdeasTab';
 import { SystemTab } from './components/SystemTab';
+import { UsersTab } from './components/UsersTab';
 
 type AdminTabId =
   | 'overview'
+  | 'users'
   | 'games'
   | 'avatars-reactions'
   | 'system'
@@ -71,6 +75,7 @@ export default function AdminDashboard({ onNavigateLobby }: AdminDashboardProps)
   const [adminEmails, setAdminEmails] = useState<string[]>([]);
   const [pushSubscriptions, setPushSubscriptions] = useState<PushSubscriptionDoc[]>([]);
   const [pushLogs, setPushLogs] = useState<AdminPushLog[]>([]);
+  const [registeredUsers, setRegisteredUsers] = useState<UserProfile[]>([]);
   const [inspectedRoomCode, setInspectedRoomCode] = useState<string | null>(null);
 
   useEffect(() => {
@@ -92,6 +97,7 @@ export default function AdminDashboard({ onNavigateLobby }: AdminDashboardProps)
       setAdminEmails([]);
       setPushSubscriptions([]);
       setPushLogs([]);
+      setRegisteredUsers([]);
       return;
     }
 
@@ -100,6 +106,7 @@ export default function AdminDashboard({ onNavigateLobby }: AdminDashboardProps)
     const unsubAdmins = subscribeAdminsList(setAdminEmails);
     const unsubPushSubs = subscribePushSubscriptions(setPushSubscriptions);
     const unsubPushLogs = subscribePushLogs(setPushLogs);
+    const unsubUsers = subscribeRegisteredUsers(setRegisteredUsers);
 
     return () => {
       unsubRooms();
@@ -107,6 +114,7 @@ export default function AdminDashboard({ onNavigateLobby }: AdminDashboardProps)
       unsubAdmins();
       unsubPushSubs();
       unsubPushLogs();
+      unsubUsers();
     };
   }, [authState.isAdmin]);
 
@@ -304,6 +312,12 @@ export default function AdminDashboard({ onNavigateLobby }: AdminDashboardProps)
 
   const navItems: Array<{ id: AdminTabId; icon: string; label: string; badge?: number }> = [
     { id: 'overview', icon: '📊', label: 'Genel Bakış' },
+    {
+      id: 'users',
+      icon: '👥',
+      label: 'Kullanıcılar',
+      badge: registeredUsers.length || undefined,
+    },
     { id: 'games', icon: '🎮', label: 'Oyun Stüdyosu' },
     { id: 'avatars-reactions', icon: '🎭', label: 'Avatar & Reaksiyon' },
     { id: 'system', icon: '⚙️', label: 'Sistem & Duyuru' },
@@ -488,7 +502,7 @@ export default function AdminDashboard({ onNavigateLobby }: AdminDashboardProps)
         <main className="flex-1 p-4 sm:p-6 pb-28">
           <div className="max-w-6xl mx-auto space-y-5">
             {/* CANLI ÖZET METRİK KARTLARI */}
-            <section className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-5 gap-3">
+            <section className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-3">
               <div className="p-4 rounded-2xl bg-white dark:bg-[#141418] border border-zinc-200/90 dark:border-zinc-800 shadow-xs">
                 <div className="flex items-center justify-between text-xs font-bold text-zinc-500 dark:text-zinc-400">
                   <span>Aktif Odalar</span>
@@ -501,6 +515,23 @@ export default function AdminDashboard({ onNavigateLobby }: AdminDashboardProps)
                   {rooms.filter((r) => r.status === 'PLAYING').length} oda şu an oyunda
                 </div>
               </div>
+
+              <button
+                type="button"
+                onClick={() => setActiveTab('users')}
+                className="text-left p-4 rounded-2xl bg-white dark:bg-[#141418] hover:border-indigo-400/60 border border-zinc-200/90 dark:border-zinc-800 shadow-xs transition cursor-pointer"
+              >
+                <div className="flex items-center justify-between text-xs font-bold text-zinc-500 dark:text-zinc-400">
+                  <span>Kayıtlı Kullanıcı</span>
+                  <span>👥</span>
+                </div>
+                <div className="mt-1.5 text-2xl font-black font-mono text-indigo-600 dark:text-indigo-400">
+                  {registeredUsers.length}
+                </div>
+                <div className="text-[11px] text-zinc-500 dark:text-zinc-400 font-semibold mt-0.5">
+                  Kullanıcıları Gör →
+                </div>
+              </button>
 
               <div className="p-4 rounded-2xl bg-white dark:bg-[#141418] border border-zinc-200/90 dark:border-zinc-800 shadow-xs">
                 <div className="flex items-center justify-between text-xs font-bold text-zinc-500 dark:text-zinc-400">
@@ -775,6 +806,8 @@ export default function AdminDashboard({ onNavigateLobby }: AdminDashboardProps)
                 </div>
               </div>
             )}
+
+            {activeTab === 'users' && <UsersTab users={registeredUsers} />}
 
             {activeTab === 'games' && (
               <GameStudioTab

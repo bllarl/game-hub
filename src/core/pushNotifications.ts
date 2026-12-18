@@ -1,12 +1,13 @@
 import { useCallback, useEffect, useState } from 'react';
-import { deleteDoc, doc, getDoc, setDoc } from 'firebase/firestore';
-import { db, ensureAuth } from './firebase';
+import { deleteDoc, doc, getDoc, setDoc, updateDoc } from 'firebase/firestore';
+import { auth, db, ensureAuth } from './firebase';
 
 export type PushPlatform = 'android' | 'ios' | 'desktop';
 
 export interface PushSubscriptionDoc {
   id: string;
-  uid: string;
+  uid: string | null;
+  isRegistered?: boolean;
   playerName: string;
   endpoint: string;
   keys: {
@@ -180,7 +181,7 @@ function keysEqual(a: Uint8Array, b: Uint8Array): boolean {
 
 async function persistSubscriptionToFirestore(
   sub: PushSubscription,
-  options: { playerName: string; isAdminDevice: boolean }
+  options: { playerName: string; isAdminDevice: boolean; isRegistered?: boolean }
 ): Promise<string> {
   const user = await ensureAuth();
   const p256dh = arrayBufferToBase64Url(sub.getKey('p256dh'));
@@ -207,8 +208,14 @@ async function persistSubscriptionToFirestore(
     // Mevcut doküman farklı bir UID'ye aitse aşağıda yazma/yenileme akışı devreye girer
   }
 
+  const isRegistered =
+    typeof options.isRegistered === 'boolean'
+      ? options.isRegistered
+      : Boolean(!user.isAnonymous && user.emailVerified);
+
   const payload = {
     uid: user.uid,
+    isRegistered,
     playerName: cleanName,
     endpoint: sub.endpoint.slice(0, 2048),
     keys: {
@@ -236,6 +243,7 @@ async function persistSubscriptionToFirestore(
 export async function subscribeDeviceToPush(options: {
   playerName: string;
   isAdminDevice?: boolean;
+  isRegistered?: boolean;
 }): Promise<SubscribePushResult> {
   if (isIosSafariNotStandalone()) {
     return {
@@ -312,6 +320,7 @@ export async function subscribeDeviceToPush(options: {
       const subId = await persistSubscriptionToFirestore(sub, {
         playerName: options.playerName,
         isAdminDevice: Boolean(options.isAdminDevice),
+        isRegistered: options.isRegistered,
       });
       return { ok: true, subId };
     } catch {
@@ -324,6 +333,7 @@ export async function subscribeDeviceToPush(options: {
       const subId = await persistSubscriptionToFirestore(freshSub, {
         playerName: options.playerName,
         isAdminDevice: Boolean(options.isAdminDevice),
+        isRegistered: options.isRegistered,
       });
       return { ok: true, subId };
     }
@@ -383,11 +393,12 @@ export async function unsubscribeDeviceFromPush(): Promise<{
 }
 
 /**
- * Cihaz zaten bildirimlere aboneyse oyuncu adını ve son görülme zamanını sessizce günceller.
+ * Cihaz zaten bildirimlere aboneyse oyuncu adını, UID ve kayıtlı durumunu sessizce günceller.
  */
 export async function syncPushSubscriptionMeta(options: {
   playerName: string;
   isAdminDevice?: boolean;
+  isRegistered?: boolean;
 }): Promise<void> {
   if (!isWebPushSupported()) return;
   if (Notification.permission !== 'granted') return;
@@ -396,18 +407,70 @@ export async function syncPushSubscriptionMeta(options: {
     const sub = await getCurrentBrowserPushSubscription();
     if (!sub?.endpoint) return;
 
-    await persistSubscriptionToFirestore(sub, {
-      playerName: options.playerName,
-      isAdminDevice: Boolean(options.isAdminDevice),
-    });
+    try {
+      await persistSubscriptionToFirestore(sub, {
+        playerName: options.playerName,
+        isAdminDevice: Boolean(options.isAdminDevice),
+        isRegistered: options.isRegistered,
+      });
+    } catch {
+      // Farklı önceki anonim UID ile kayıtlıysa yeni kullanıcı adına aboneliği yenile
+      const vapidPublicKey = getVapidPublicKey();
+      if (!vapidPublicKey) return;
+      const reg = await getReadyServiceWorker();
+      await sub.unsubscribe().catch(() => {});
+      const freshSub = await reg.pushManager.subscribe({
+        userVisibleOnly: true,
+        applicationServerKey: urlBase64ToUint8Array(vapidPublicKey),
+      });
+      await persistSubscriptionToFirestore(freshSub, {
+        playerName: options.playerName,
+        isAdminDevice: Boolean(options.isAdminDevice),
+        isRegistered: options.isRegistered,
+      });
+    }
   } catch {
     // Sessiz arka plan senkronizasyonu: kullanıcı deneyimini bozma
+  }
+}
+
+/**
+ * Kullanıcı çıkış yaptığında cihazın mevcut Web Push aboneliğini genel duyurulara açık bırakıp
+ * kullanıcı bağlantısını temizler (`uid: null`, `isRegistered: false`, `isAdminDevice: false`).
+ * Oturum kapanmadan hemen önce çağrılmalıdır.
+ */
+export async function detachPushSubscriptionFromUser(): Promise<void> {
+  if (!isWebPushSupported()) return;
+  if (!auth.currentUser) return;
+
+  try {
+    const sub = await getCurrentBrowserPushSubscription();
+    const subId = sub?.endpoint
+      ? await hashEndpointToSubId(sub.endpoint)
+      : (() => {
+          try {
+            return localStorage.getItem(STORAGE_SUB_ID_KEY);
+          } catch {
+            return null;
+          }
+        })();
+
+    if (!subId) return;
+    await updateDoc(doc(db, 'push_subscriptions', subId), {
+      uid: null,
+      isRegistered: false,
+      isAdminDevice: false,
+      updatedAt: Date.now(),
+    });
+  } catch {
+    // Abonelik dokümanı yoksa veya erişim gerekmiyorsa sessizce geç
   }
 }
 
 export function usePushNotifications(options: {
   playerName: string;
   isAdminDevice?: boolean;
+  isRegistered?: boolean;
 }) {
   const [status, setStatus] = useState<PushUiStatus>(() => {
     if (isIosSafariNotStandalone()) return 'ios-needs-pwa';
@@ -481,6 +544,7 @@ export function usePushNotifications(options: {
       const result = await subscribeDeviceToPush({
         playerName: options.playerName,
         isAdminDevice: options.isAdminDevice,
+        isRegistered: options.isRegistered,
       });
       if (!result.ok && result.error) {
         setErrorMessage(result.error);
@@ -490,7 +554,7 @@ export function usePushNotifications(options: {
     } finally {
       setBusy(false);
     }
-  }, [options.playerName, options.isAdminDevice, refresh]);
+  }, [options.playerName, options.isAdminDevice, options.isRegistered, refresh]);
 
   const unsubscribe = useCallback(async () => {
     setBusy(true);
