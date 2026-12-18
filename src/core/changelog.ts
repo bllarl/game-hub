@@ -8,6 +8,18 @@ export interface ReleaseNote {
 
 export const RELEASES: ReleaseNote[] = [
 {
+    version: '2.9.6',
+    date: '19.12.2026',
+    title: '✨ Daha Ferah Üst Bar & Kompakt Lobi Oyuncu Kartları',
+    highlights: [
+      '🧭 Üst menü çubuğu tüm ekranlarda tek satırda kalacak şekilde sadeleştirildi; bildirim ve tema hızlı ayarları ☰ menüsünün en üstüne taşındı.',
+      '👥 Lobideki oyuncu listesi kompakt yan yana hap görünümüne kavuştu — herhangi bir oyuncunun üzerine dokunarak etiketini, durumunu ve arkadaşlık seçeneklerini açılır kartta anında görebilirsin.',
+    ],
+    fixes: [
+      '📱 Dar mobil ekranlarda lobi başlığı, profil kartı ve arkadaş listesi satırlarındaki taşmalar tamamen giderildi.',
+    ],
+},
+{
     version: '2.9.5',
     date: '18.12.2026',
     title: '👥 Arkadaşlık Sistemi, Canlı Durum & Bildirimli Oda Daveti',

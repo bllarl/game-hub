@@ -404,8 +404,8 @@ export function FriendsModal({
                         key={friendship.id}
                         className="p-3 rounded-2xl bg-zinc-50 dark:bg-zinc-900/70 border border-zinc-200/90 dark:border-zinc-800 space-y-2"
                       >
-                        <div className="flex items-center justify-between gap-2.5 min-w-0">
-                          <div className="flex items-center gap-2.5 min-w-0">
+                        <div className="flex flex-wrap items-center justify-between gap-2 min-w-0">
+                          <div className="flex items-center gap-2.5 min-w-0 flex-1 basis-[160px]">
                             <div className="relative w-10 h-10 rounded-2xl bg-white dark:bg-zinc-800 border border-zinc-200 dark:border-zinc-700 flex items-center justify-center text-xl shrink-0">
                               {resolveAvatar(user?.avatarId)}
                               <span
@@ -442,7 +442,7 @@ export function FriendsModal({
                             </div>
                           </div>
 
-                          <div className="flex items-center gap-1.5 shrink-0">
+                          <div className="flex flex-wrap items-center gap-1.5 ml-auto shrink-0">
                             {canJoinFriendLobby && badge.roomCode && (
                               <button
                                 type="button"

@@ -60,11 +60,9 @@ import {
   syncPushSubscriptionMeta,
   usePushNotifications,
 } from './core/pushNotifications';
-import {
-  PushNotificationControl,
-  PushNotificationModal,
-} from './core/components/PushNotificationControl';
+import { PushNotificationModal } from './core/components/PushNotificationControl';
 import { HeaderToolsMenu } from './core/components/HeaderToolsMenu';
+import { LobbyPlayerPopover } from './core/components/LobbyPlayerPopover';
 import {
   AccountLoginTab,
   EmailVerificationCard,
@@ -882,42 +880,6 @@ function PoweredByBadge({
   );
 }
 
-function ThemeToggleButton({
-  theme,
-  onToggle,
-  iconOnly = false,
-  className = '',
-}: {
-  theme: ThemeMode;
-  onToggle: () => void;
-  iconOnly?: boolean;
-  className?: string;
-}) {
-  const isDark = theme === 'dark';
-  const hasCustomDisplay = /\b(hidden|flex|inline-flex|block|inline-block|grid)\b/.test(
-    className
-  );
-
-  return (
-    <button
-      type="button"
-      onClick={onToggle}
-      aria-label={isDark ? 'Aydınlık temaya geç' : 'Karanlık temaya geç'}
-      title={isDark ? 'Aydınlık Tema' : 'Karanlık Tema'}
-      className={`group relative ${
-        hasCustomDisplay ? '' : 'inline-flex'
-      } items-center justify-center gap-2 rounded-full bg-zinc-100/90 dark:bg-[#27272a]/90 hover:bg-zinc-200 dark:hover:bg-zinc-700 border border-zinc-300/90 dark:border-zinc-700/80 text-zinc-800 dark:text-zinc-100 text-xs font-bold shadow-sm bento-press cursor-pointer shrink-0 ${
-        iconOnly ? 'w-8 h-8 sm:w-9 sm:h-9' : 'px-3.5 py-1.5'
-      } ${className}`}
-    >
-      <span key={theme} className="text-sm leading-none animate-theme-icon select-none">
-        {isDark ? '☀️' : '🌙'}
-      </span>
-      {!iconOnly && <span className="hidden sm:inline">{isDark ? 'Aydınlık' : 'Karanlık'}</span>}
-    </button>
-  );
-}
-
 function ConfettiOverlay({ active }: { active: boolean }) {
   const pieces = useMemo(
     () =>
@@ -1085,6 +1047,10 @@ export default function App({
     open: boolean;
     tab: FriendsModalTab;
   }>({ open: false, tab: 'friends' });
+  const [selectedPlayerPopover, setSelectedPlayerPopover] = useState<{
+    uid: string;
+    anchorEl: HTMLElement;
+  } | null>(null);
   const [createFriendsOnly, setCreateFriendsOnly] = useState(false);
   const [urlInviteFlag, setUrlInviteFlag] = useState<boolean>(() =>
     isInviteLinkFromUrl()
@@ -1572,6 +1538,16 @@ export default function App({
       sound.select();
     }
   }, [hostMigrationNotice]);
+
+  useEffect(() => {
+    if (!room || room.status !== 'LOBBY') {
+      setSelectedPlayerPopover(null);
+      return;
+    }
+    if (selectedPlayerPopover && !room.players?.[selectedPlayerPopover.uid]) {
+      setSelectedPlayerPopover(null);
+    }
+  }, [room?.roomCode, room?.status, room?.players, selectedPlayerPopover?.uid]);
 
   // --- YENİ OYUNCU KATILINCA KARŞILAMA SESİ ---
   useEffect(() => {
@@ -2558,11 +2534,13 @@ export default function App({
             dismissedMusicKey={dismissedMusicKey}
             onDismissMusic={setDismissedMusicKey}
           />
-        <div className="w-full game-surface border border-zinc-200/90 dark:border-zinc-800/90 rounded-3xl p-6 sm:p-7 space-y-5">
-          <div className="flex items-center justify-between gap-2 min-w-0">
-            <span className="inline-flex items-center gap-1.5 text-[11px] font-extrabold uppercase tracking-wider px-2.5 py-1 rounded-full bg-indigo-500/10 dark:bg-indigo-500/15 text-indigo-700 dark:text-indigo-300 border border-indigo-400/30 truncate">
-              ● Parti Platformu
-            </span>
+        <div className="w-full game-surface border border-zinc-200/90 dark:border-zinc-800/90 rounded-3xl p-4 sm:p-7 space-y-5 min-w-0">
+          <div className="flex flex-nowrap items-center justify-between gap-2 w-full min-w-0">
+            <div className="flex items-center gap-2 min-w-0 flex-1">
+              <span className="inline-flex items-center gap-1.5 text-[10px] sm:text-[11px] font-extrabold uppercase tracking-wider px-2.5 py-1 rounded-full bg-indigo-500/10 dark:bg-indigo-500/15 text-indigo-700 dark:text-indigo-300 border border-indigo-400/30 truncate">
+                ● Parti Platformu
+              </span>
+            </div>
             <div className="flex items-center gap-1.5 shrink-0">
               {userAuth.isRegistered && userAuth.profile && (
                 <button
@@ -2573,7 +2551,7 @@ export default function App({
                   }}
                   title="Arkadaşlar ve Davetler"
                   aria-label="Arkadaşlar ve Davetler"
-                  className="relative w-8 h-8 rounded-full bg-indigo-500/12 hover:bg-indigo-500/22 border border-indigo-400/35 text-sm flex items-center justify-center transition cursor-pointer shrink-0"
+                  className="relative w-9 h-9 rounded-full bg-indigo-500/12 hover:bg-indigo-500/22 border border-indigo-400/35 text-sm flex items-center justify-center transition cursor-pointer shrink-0"
                 >
                   <span>👥</span>
                   {friends.badgeCount > 0 && (
@@ -2583,15 +2561,20 @@ export default function App({
                   )}
                 </button>
               )}
-              <PushNotificationControl
-                status={push.status}
-                onOpen={() => {
-                  push.clearError();
-                  setNotifModalOpen(true);
-                }}
-                iconOnly
-              />
-              <ThemeToggleButton theme={theme} onToggle={handleToggleTheme} iconOnly />
+              {profileMenuSummary && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    sound.select();
+                    setProfileModalOpen(true);
+                  }}
+                  title={`${profileMenuSummary.displayName} (${profileMenuSummary.fullTag})`}
+                  aria-label={`Profilim: ${profileMenuSummary.displayName}`}
+                  className="w-9 h-9 rounded-full bg-indigo-500/12 hover:bg-indigo-500/22 border border-indigo-400/35 text-lg flex items-center justify-center transition cursor-pointer shrink-0"
+                >
+                  <span className="leading-none">{profileMenuSummary.avatar}</span>
+                </button>
+              )}
               <HeaderToolsMenu
                 theme={theme}
                 onToggleTheme={handleToggleTheme}
@@ -2665,13 +2648,13 @@ export default function App({
                 </div>
               )}
 
-              {/* Aktif Profil Rozeti Kartı */}
-              <div className="p-3.5 rounded-2xl bg-indigo-500/8 dark:bg-indigo-500/12 border border-indigo-400/35 flex items-center justify-between gap-2.5 min-w-0">
-                <div className="flex items-center gap-3 min-w-0">
-                  <div className="w-12 h-12 rounded-2xl bg-white dark:bg-zinc-900 border border-indigo-400/45 flex items-center justify-center text-2xl shrink-0 shadow-xs">
+              {/* Aktif Profil Rozeti Kartı — Mobilde taşmasız sarılan kompakt düzen */}
+              <div className="p-3 sm:p-3.5 rounded-2xl bg-indigo-500/8 dark:bg-indigo-500/12 border border-indigo-400/35 flex flex-wrap items-center justify-between gap-2.5 w-full min-w-0">
+                <div className="flex items-center gap-2.5 sm:gap-3 min-w-0 flex-1 basis-[175px]">
+                  <div className="w-11 h-11 sm:w-12 sm:h-12 rounded-2xl bg-white dark:bg-zinc-900 border border-indigo-400/45 flex items-center justify-center text-2xl shrink-0 shadow-xs">
                     {effectiveAvatar}
                   </div>
-                  <div className="min-w-0">
+                  <div className="min-w-0 flex-1">
                     <div className="text-sm font-black text-zinc-900 dark:text-white truncate">
                       {userAuth.profile.displayName}
                     </div>
@@ -2680,7 +2663,7 @@ export default function App({
                     </div>
                   </div>
                 </div>
-                <div className="flex items-center gap-1.5 shrink-0">
+                <div className="flex items-center gap-1.5 ml-auto shrink-0">
                   <button
                     type="button"
                     onClick={() => {
@@ -3074,7 +3057,7 @@ export default function App({
 
   return (
     <MatchSummaryContext.Provider value={matchSummaryContextValue}>
-    <div className="theme-transition relative min-h-screen bg-zinc-100 dark:bg-[#09090b] text-zinc-900 dark:text-zinc-100 p-4 sm:p-6 pb-[calc(6.5rem+env(safe-area-inset-bottom))] sm:pb-24 flex justify-center overflow-x-hidden">
+    <div className="theme-transition relative min-h-screen bg-zinc-100 dark:bg-[#09090b] text-zinc-900 dark:text-zinc-100 p-3 sm:p-6 pb-[calc(6.5rem+env(safe-area-inset-bottom))] sm:pb-24 flex justify-center overflow-x-hidden">
       <AmbientBackdrop
         topClass={activeAmbient.ambientTop}
         bottomClass={activeAmbient.ambientBottom}
@@ -3107,55 +3090,30 @@ export default function App({
         </div>
       )}
 
-      <div className="relative z-10 w-full max-w-3xl space-y-5">
-        {/* ÜST MENÜ — Tek satır, taşmasız, dar mobil ekranlarda (360px+) çakışmasız */}
-        <header className="flex items-center justify-between gap-1.5 sm:gap-2 px-2 sm:px-3.5 py-1.5 sm:py-2 rounded-full bg-white/85 dark:bg-zinc-900/85 border border-zinc-200/80 dark:border-zinc-800/90 backdrop-blur-md shadow-sm min-w-0">
-          {/* SOL: Oda Kodu + Paylaş + (geniş ekranda aktif oyun adı) */}
-          <div className="flex items-center gap-1 sm:gap-1.5 min-w-0">
+      <div className="relative z-10 w-full max-w-3xl min-w-0 space-y-5">
+        {/* ÜST MENÜ — Her ekranda tek satır (flex-nowrap), ferah ve taşmasız */}
+        <header className="flex flex-nowrap items-center justify-between gap-2 px-2.5 sm:px-3.5 py-1.5 sm:py-2 rounded-full bg-white/85 dark:bg-zinc-900/85 border border-zinc-200/80 dark:border-zinc-800/90 backdrop-blur-md shadow-sm w-full min-w-0">
+          {/* SOL: Yalnızca Kompakt Oda Kodu Kopyalama + Aktif Oyun Adı */}
+          <div className="flex items-center gap-2 min-w-0 flex-1">
             <button
               type="button"
               onClick={() => handleCopyInvite(room.roomCode)}
-              title="Davet bağlantısını kopyala"
-              className="inline-flex items-center gap-1 sm:gap-1.5 px-2 sm:px-3 py-1.5 rounded-full bg-indigo-500/15 hover:bg-indigo-500/25 border border-indigo-400/35 text-indigo-700 dark:text-indigo-200 font-mono font-black text-[11px] sm:text-sm tracking-wider transition cursor-pointer shrink-0"
+              title="Oda kodunu ve davet bağlantısını kopyala"
+              className="inline-flex items-center gap-1.5 px-2.5 sm:px-3 py-1.5 rounded-full bg-indigo-500/15 hover:bg-indigo-500/25 border border-indigo-400/35 text-indigo-700 dark:text-indigo-200 font-mono font-black text-xs sm:text-sm tracking-wider transition cursor-pointer shrink-0"
             >
               <span>{room.roomCode}</span>
-              <span className="text-[11px] sm:text-xs">{copied ? '✓' : '🔗'}</span>
+              <span className="text-xs">{copied ? '✓' : '🔗'}</span>
             </button>
-
-            <button
-              type="button"
-              onClick={() => void handleShareInvite(room.roomCode)}
-              title="Davet linkini paylaş"
-              aria-label="Davet linkini paylaş"
-              className="w-7 h-7 sm:w-8 sm:h-8 rounded-full bg-emerald-500/15 hover:bg-emerald-500/25 border border-emerald-400/35 text-emerald-700 dark:text-emerald-300 flex items-center justify-center text-xs sm:text-sm transition cursor-pointer shrink-0"
-            >
-              📤
-            </button>
-
-            {userAuth.isRegistered && userAuth.profile && (
-              <button
-                type="button"
-                onClick={() => {
-                  sound.select();
-                  setFriendsModal({ open: true, tab: 'friends' });
-                }}
-                title="Arkadaşlarını bu odaya davet et"
-                className="inline-flex items-center gap-1 px-2 sm:px-2.5 py-1.5 rounded-full bg-violet-500/15 hover:bg-violet-500/25 border border-violet-400/35 text-violet-700 dark:text-violet-200 text-[11px] font-extrabold whitespace-nowrap transition cursor-pointer shrink-0"
-              >
-                <span>📨</span>
-                <span className="hidden md:inline">Arkadaş Davet Et</span>
-              </button>
-            )}
 
             {room.status === 'PLAYING' && activeGame && (
-              <span className="hidden md:inline-block text-xs font-extrabold text-zinc-600 dark:text-zinc-300 truncate max-w-[160px] pl-1">
+              <span className="hidden min-[420px]:inline-block truncate text-sm font-semibold text-zinc-700 dark:text-zinc-200 min-w-0">
                 {activeGame.name}
               </span>
             )}
           </div>
 
-          {/* SAĞ: Kritik aksiyonlar (Lobiye Dön + Sesli Sohbet) + Masaüstü kısayollar (lg+) + Tekli Araçlar Menüsü */}
-          <div className="flex items-center gap-1 sm:gap-1.5 shrink-0">
+          {/* SAĞ: [← Lobi] + [🎤 Sese Katıl] + [👥] + Yuvarlak Avatar + [☰] */}
+          <div className="flex items-center gap-1.5 shrink-0">
             {isHost && room.status === 'PLAYING' && !isMarathonActive && (
               <button
                 type="button"
@@ -3164,10 +3122,11 @@ export default function App({
                   updateRoomStatus('LOBBY');
                 }}
                 title="Odayı lobiye döndür"
-                className="inline-flex items-center gap-1 px-2 sm:px-3 py-1.5 rounded-full bg-zinc-100/90 dark:bg-zinc-800/90 hover:bg-zinc-200 dark:hover:bg-zinc-700 border border-zinc-300/80 dark:border-zinc-700 text-zinc-800 dark:text-zinc-100 text-[11px] sm:text-xs font-extrabold whitespace-nowrap transition cursor-pointer shrink-0"
+                aria-label="Lobiye dön"
+                className="inline-flex items-center justify-center gap-1 h-9 px-2.5 sm:px-3 rounded-full bg-zinc-100/90 dark:bg-zinc-800/90 hover:bg-zinc-200 dark:hover:bg-zinc-700 border border-zinc-300/80 dark:border-zinc-700 text-zinc-800 dark:text-zinc-100 text-xs font-extrabold whitespace-nowrap transition cursor-pointer shrink-0"
               >
                 <span>←</span>
-                <span>Lobi</span>
+                <span className="hidden sm:inline">Lobi</span>
               </button>
             )}
 
@@ -3182,9 +3141,9 @@ export default function App({
                   }}
                   title="Canlı sesli sohbete katıl"
                   aria-label="Sesli sohbete katıl"
-                  className="inline-flex items-center justify-center gap-1 sm:gap-1.5 text-xs font-bold px-2 sm:px-3 py-1.5 rounded-full bg-indigo-500/15 hover:bg-indigo-500/25 border border-indigo-500/35 text-indigo-700 dark:text-indigo-300 disabled:opacity-50 whitespace-nowrap transition cursor-pointer shrink-0"
+                  className="inline-flex items-center justify-center gap-1.5 h-9 px-2.5 sm:px-3 rounded-full bg-indigo-500/15 hover:bg-indigo-500/25 border border-indigo-500/35 text-indigo-700 dark:text-indigo-300 text-xs font-bold disabled:opacity-50 whitespace-nowrap transition cursor-pointer shrink-0"
                 >
-                  <span>🎙️</span>
+                  <span>🎤</span>
                   <span className="hidden sm:inline">
                     {joiningVoice ? 'Bağlanıyor...' : 'Sese Katıl'}
                   </span>
@@ -3195,7 +3154,7 @@ export default function App({
                   )}
                 </button>
               ) : (
-                <div className="inline-flex items-center gap-0.5 p-0.5 rounded-full bg-emerald-500/15 border border-emerald-500/40 shrink-0">
+                <div className="inline-flex items-center gap-0.5 h-9 p-1 rounded-full bg-emerald-500/15 border border-emerald-500/40 shrink-0">
                   <button
                     type="button"
                     onClick={() => {
@@ -3204,20 +3163,20 @@ export default function App({
                     }}
                     title={isVoiceMuted ? 'Mikrofonu Aç' : 'Mikrofonu Kapat'}
                     aria-label={isVoiceMuted ? 'Mikrofonu Aç' : 'Mikrofonu Kapat'}
-                    className={`inline-flex items-center justify-center gap-1 text-xs font-extrabold px-1.5 sm:px-2.5 py-1 rounded-full transition cursor-pointer shrink-0 ${
+                    className={`inline-flex items-center justify-center gap-1 text-xs font-extrabold h-7 px-2 sm:px-2.5 rounded-full transition cursor-pointer shrink-0 ${
                       isVoiceMuted
                         ? 'bg-rose-500 text-white'
                         : 'bg-emerald-500 text-zinc-950'
                     }`}
                   >
-                    <span>{isVoiceMuted ? '🔇' : '🎙️'}</span>
+                    <span>{isVoiceMuted ? '🔇' : '🎤'}</span>
                     <span className="hidden sm:inline">
                       {isVoiceMuted ? 'Kapalı' : 'Açık'}
                     </span>
                   </button>
                   <span
                     title="Sesteki kişi sayısı"
-                    className="px-1 sm:px-1.5 text-[10px] sm:text-[11px] font-mono font-extrabold text-emerald-800 dark:text-emerald-200 whitespace-nowrap shrink-0"
+                    className="px-1 text-[10px] sm:text-[11px] font-mono font-extrabold text-emerald-800 dark:text-emerald-200 whitespace-nowrap shrink-0"
                   >
                     🎧{activeVoiceCount}
                   </span>
@@ -3249,7 +3208,7 @@ export default function App({
                 }}
                 title="Arkadaşlar ve Davetler"
                 aria-label="Arkadaşlar ve Davetler"
-                className="relative w-8 h-8 rounded-full bg-indigo-500/12 hover:bg-indigo-500/22 border border-indigo-400/35 text-sm flex items-center justify-center transition cursor-pointer shrink-0"
+                className="relative w-9 h-9 rounded-full bg-indigo-500/12 hover:bg-indigo-500/22 border border-indigo-400/35 text-sm flex items-center justify-center transition cursor-pointer shrink-0"
               >
                 <span>👥</span>
                 {friends.badgeCount > 0 && (
@@ -3260,7 +3219,7 @@ export default function App({
               </button>
             )}
 
-            {/* Kayıtlı kullanıcı profil kısayolu (sm+ üst barda, mobilde ☰ menüsünde) */}
+            {/* Kayıtlı kullanıcı yuvarlak kompakt Avatar butonu */}
             {profileMenuSummary && (
               <button
                 type="button"
@@ -3268,34 +3227,15 @@ export default function App({
                   sound.select();
                   setProfileModalOpen(true);
                 }}
-                title={`Profilim (${profileMenuSummary.fullTag})`}
-                className="hidden sm:inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-indigo-500/12 hover:bg-indigo-500/20 border border-indigo-400/35 text-xs font-extrabold text-indigo-800 dark:text-indigo-200 transition cursor-pointer shrink-0 max-w-[160px]"
+                title={`${profileMenuSummary.displayName} (${profileMenuSummary.fullTag})`}
+                aria-label={`Profilim: ${profileMenuSummary.displayName}`}
+                className="w-9 h-9 rounded-full bg-indigo-500/12 hover:bg-indigo-500/22 border border-indigo-400/35 text-lg flex items-center justify-center transition cursor-pointer shrink-0"
               >
-                <span className="shrink-0">{profileMenuSummary.avatar}</span>
-                <span className="font-mono text-[11px] truncate">
-                  {profileMenuSummary.fullTag}
-                </span>
+                <span className="leading-none">{profileMenuSummary.avatar}</span>
               </button>
             )}
 
-            {/* Yalnızca geniş masaüstünde (lg+) hızlı bildirim ve tema ikonları; mobilde ☰ menüsünde yer alır */}
-            <PushNotificationControl
-              status={push.status}
-              onOpen={() => {
-                push.clearError();
-                setNotifModalOpen(true);
-              }}
-              iconOnly
-              className="hidden lg:inline-flex"
-            />
-            <ThemeToggleButton
-              theme={theme}
-              onToggle={handleToggleTheme}
-              iconOnly
-              className="hidden lg:inline-flex"
-            />
-
-            {/* Tekli Araçlar Menüsü (Profil, Bildirimler, Tema, Yenilikler, Fikir, [Admin Panel], Odadan Çık) */}
+            {/* Tekli Araçlar Menüsü (Hızlı Bildirim + Tema, Profil, Paylaş, Yenilikler, Fikir, [Admin], Odadan Çık) */}
             <HeaderToolsMenu
               theme={theme}
               onToggleTheme={handleToggleTheme}
@@ -3318,6 +3258,7 @@ export default function App({
               }
               isAdmin={adminAuth.isAdmin}
               onOpenAdminPanel={onOpenAdminPanel}
+              onShareRoom={() => handleShareInvite(room.roomCode)}
               onLeaveRoom={async () => {
                 if (inVoice) {
                   await leaveVoice();
@@ -3562,38 +3503,7 @@ export default function App({
                         <span>
                           {isReady ? '✓ Hazır' : '⏳ Bekleniyor'} • {p.name}
                         </span>
-                        {(() => {
-                        const addState = getFriendQuickAddState(p.uid);
-                        if (addState === 'add') {
-                          return (
-                            <button
-                              type="button"
-                              onClick={() => {
-                                sound.select();
-                                handleQuickAddFriend(p.uid);
-                              }}
-                              title={`${p.name} oyuncusunu arkadaş ekle`}
-                              aria-label={`${p.name} oyuncusunu arkadaş ekle`}
-                              className="w-5 h-5 rounded-full bg-indigo-500/20 hover:bg-indigo-500/35 text-indigo-700 dark:text-indigo-200 text-[10px] font-black flex items-center justify-center transition cursor-pointer"
-                            >
-                              ➕
-                            </button>
-                          );
-                        }
-                        if (addState === 'pending') {
-                          return (
-                            <span
-                              title="Arkadaşlık isteği bekliyor"
-                              className="text-[10px] font-extrabold px-1.5 py-0.5 rounded-full bg-amber-500/15 text-amber-700 dark:text-amber-300"
-                            >
-                              ⏳
-                            </span>
-                          );
-                        }
-                        return null;
-                      })()}
-
-                      {isHost && p.uid !== uid && (
+                        {isHost && p.uid !== uid && (
                           <button
                             type="button"
                             onClick={() => kickPlayer(p.uid)}
@@ -3701,67 +3611,68 @@ export default function App({
         ) : (
           /* --- 3. EKRAN: LOBİ & OYUN VİTRİNİ --- */
           <main className="space-y-5 animate-fade-in-up">
-            <section className="game-surface border border-zinc-200/90 dark:border-zinc-800/90 rounded-3xl p-5 sm:p-6 space-y-3.5">
-              <div className="flex flex-wrap items-center justify-between gap-2">
+            <section className="game-surface border border-zinc-200/90 dark:border-zinc-800/90 rounded-3xl p-4 sm:p-6 space-y-3.5 min-w-0">
+              {/* LOBİ ÜST BAŞLIĞI — Mobilde (360px+) taşmadan temizce alt satıra sarılır */}
+              <div className="flex flex-wrap items-center justify-between gap-2 w-full min-w-0">
                 <div className="flex flex-wrap items-center gap-2 min-w-0">
-                  <h2 className="text-xs font-bold text-zinc-600 dark:text-zinc-400 uppercase tracking-wider">
+                  <h2 className="text-xs font-bold text-zinc-600 dark:text-zinc-400 uppercase tracking-wider whitespace-nowrap">
                     Odadaki Oyuncular ({players.length}/{maxRoomPlayers})
                   </h2>
+                  <span className="inline-flex items-center gap-1.5 text-xs text-emerald-600 dark:text-emerald-400 font-semibold whitespace-nowrap">
+                    <span className="w-2 h-2 rounded-full bg-emerald-500 animate-pulse" />
+                    Canlı Bağlı
+                  </span>
                   {players.length >= maxRoomPlayers && (
-                    <span className="text-[10px] font-extrabold px-2 py-0.5 rounded-full bg-amber-100 dark:bg-amber-500/20 text-amber-800 dark:text-amber-300 border border-amber-300 dark:border-amber-500/40">
+                    <span className="text-[10px] font-extrabold px-2 py-0.5 rounded-full bg-amber-100 dark:bg-amber-500/20 text-amber-800 dark:text-amber-300 border border-amber-300 dark:border-amber-500/40 whitespace-nowrap">
                       Oda dolu ({maxRoomPlayers}/{maxRoomPlayers})
                     </span>
                   )}
-                  {room.friendsOnly && (
-                    <span className="text-[10px] font-extrabold px-2.5 py-0.5 rounded-full bg-amber-500/15 text-amber-800 dark:text-amber-300 border border-amber-400/45">
+                  {room.friendsOnly && !(isHost && userAuth.isRegistered && userAuth.profile) && (
+                    <span className="text-xs font-extrabold px-2.5 py-1 rounded-full bg-amber-500/15 text-amber-800 dark:text-amber-300 border border-amber-400/45 whitespace-nowrap">
                       🔒 Sadece Arkadaşlar
                     </span>
                   )}
                 </div>
-                <div className="flex flex-wrap items-center gap-2 shrink-0">
-                  {userAuth.isRegistered && userAuth.profile && (
+
+                {userAuth.isRegistered && userAuth.profile && (
+                  <div className="flex flex-wrap items-center gap-1.5 min-w-0 max-w-full">
                     <button
                       type="button"
                       onClick={() => {
                         sound.select();
                         setFriendsModal({ open: true, tab: 'friends' });
                       }}
-                      className="px-2.5 py-1 rounded-full bg-violet-500/15 hover:bg-violet-500/25 border border-violet-400/35 text-violet-700 dark:text-violet-200 text-[11px] font-extrabold transition cursor-pointer whitespace-nowrap"
+                      className="px-2.5 py-1 rounded-full bg-violet-500/15 hover:bg-violet-500/25 border border-violet-400/35 text-violet-700 dark:text-violet-200 text-xs font-extrabold transition cursor-pointer whitespace-nowrap"
                     >
                       📨 Arkadaş Davet Et
                     </button>
-                  )}
-                  {isHost && userAuth.isRegistered && userAuth.profile && (
-                    <button
-                      type="button"
-                      onClick={() => {
-                        sound.select();
-                        void setRoomFriendsOnly(!room.friendsOnly);
-                      }}
-                      title="Odaya sadece arkadaşların ve davetlilerin katılmasını sınırla"
-                      className={`px-2.5 py-1 rounded-full border text-[11px] font-extrabold transition cursor-pointer whitespace-nowrap ${
-                        room.friendsOnly
-                          ? 'bg-amber-500 text-zinc-950 border-amber-500 shadow-xs'
-                          : 'bg-zinc-100 dark:bg-zinc-800/90 hover:bg-zinc-200 dark:hover:bg-zinc-700 text-zinc-700 dark:text-zinc-200 border-zinc-300 dark:border-zinc-700'
-                      }`}
-                    >
-                      {room.friendsOnly ? '🔒 Sadece Arkadaşlar: Açık' : '🔓 Sadece Arkadaşlar'}
-                    </button>
-                  )}
-                  <span className="inline-flex items-center gap-1.5 text-xs text-emerald-600 dark:text-emerald-400 font-semibold shrink-0">
-                    <span className="w-2 h-2 rounded-full bg-emerald-500 animate-pulse" />
-                    Canlı Bağlı
-                  </span>
-                </div>
+                    {isHost && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          sound.select();
+                          void setRoomFriendsOnly(!room.friendsOnly);
+                        }}
+                        title="Odaya sadece arkadaşların ve davetlilerin katılmasını sınırla"
+                        className={`px-2.5 py-1 rounded-full border text-xs font-extrabold transition cursor-pointer whitespace-nowrap ${
+                          room.friendsOnly
+                            ? 'bg-amber-500 text-zinc-950 border-amber-500 shadow-xs'
+                            : 'bg-zinc-100 dark:bg-zinc-800/90 hover:bg-zinc-200 dark:hover:bg-zinc-700 text-zinc-700 dark:text-zinc-200 border-zinc-300 dark:border-zinc-700'
+                        }`}
+                      >
+                        {room.friendsOnly ? '🔒 Sadece Arkadaşlar' : '🔓 Sadece Arkadaşlar'}
+                      </button>
+                    )}
+                  </div>
+                )}
               </div>
 
-              <div className="flex flex-wrap gap-2.5">
+              {/* OYUNCU LİSTESİ — Kompakt yan yana haplar (chips) + tıklayınca açılır floating popover */}
+              <div className="flex flex-wrap items-center gap-2 w-full min-w-0">
                 {sortedLobbyPlayers.map((p, idx) => {
                   const isMe = p.uid === uid;
-                  const trophies = p.trophies || 0;
-                  const winStreak = p.winStreak || 0;
+                  const isSelected = selectedPlayerPopover?.uid === p.uid;
                   const prestige = getPlayerPrestige(p);
-                  const presence = getPresenceMeta(p.presenceStatus);
                   const peerVoice = voicePeersMap[p.uid];
                   const isTalking = Boolean(peerVoice && !peerVoice.muted && speakingUids[p.uid]);
                   const isStale =
@@ -3769,176 +3680,95 @@ export default function App({
                     typeof p.lastSeen === 'number' &&
                     lobbyNowMs - p.lastSeen > PLAYER_STALE_MS;
 
-                  const pillStyle = isStale
-                    ? 'opacity-60 bg-zinc-100/70 dark:bg-[#27272a]/50 border-dashed border-zinc-300 dark:border-zinc-700 text-zinc-500 dark:text-zinc-400'
+                  const chipStyle = isSelected
+                    ? 'bg-indigo-600 text-white border-indigo-500 shadow-sm ring-2 ring-indigo-400/40'
+                    : isStale
+                    ? 'opacity-65 bg-zinc-100/70 dark:bg-[#27272a]/50 border-dashed border-zinc-300 dark:border-zinc-700 text-zinc-500 dark:text-zinc-400'
+                    : isTalking
+                    ? 'bg-emerald-500/15 dark:bg-emerald-500/20 border-emerald-500/70 text-zinc-900 dark:text-white'
                     : prestige.tier !== 'none'
                     ? `${prestige.pillAccent} text-zinc-900 dark:text-white`
                     : isMe
                     ? 'bg-indigo-500/12 dark:bg-indigo-500/18 border-indigo-500/45 text-zinc-900 dark:text-white'
-                    : 'bg-zinc-100/90 dark:bg-[#27272a]/90 border-zinc-200 dark:border-zinc-700/80 text-zinc-800 dark:text-zinc-200';
-
-                  const avatarRingStyle = isTalking
-                    ? 'bg-white dark:bg-zinc-900 border-emerald-500 ring-2 ring-emerald-500/75 scale-110'
-                    : prestige.tier !== 'none'
-                    ? prestige.avatarFrame
-                    : peerVoice
-                    ? 'bg-white dark:bg-zinc-900 border-indigo-400/70'
-                    : 'bg-white dark:bg-zinc-900 border-zinc-200 dark:border-zinc-700';
+                    : 'bg-zinc-100/90 dark:bg-[#27272a]/90 border-zinc-200 dark:border-zinc-700/80 text-zinc-800 dark:text-zinc-200 hover:border-zinc-300 dark:hover:border-zinc-600';
 
                   return (
-                    <div
+                    <button
                       key={p.uid}
-                      title={prestige.title || undefined}
-                      style={{ animationDelay: `${idx * 35}ms` }}
-                      className={`animate-pop-in pl-1.5 pr-2.5 sm:pr-3 py-1.5 ${
-                        isMe ? 'rounded-2xl sm:rounded-full' : 'rounded-full'
-                      } border text-sm font-semibold flex flex-wrap items-center gap-1.5 sm:gap-2 max-w-full transition ${pillStyle}`}
+                      type="button"
+                      data-lobby-player-chip="true"
+                      aria-expanded={isSelected}
+                      title={prestige.title || p.name}
+                      style={{ animationDelay: `${idx * 30}ms` }}
+                      onClick={(e) => {
+                        sound.select();
+                        const targetEl = e.currentTarget;
+                        setSelectedPlayerPopover((prev) =>
+                          prev?.uid === p.uid ? null : { uid: p.uid, anchorEl: targetEl }
+                        );
+                      }}
+                      className={`animate-pop-in inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full border text-sm font-medium transition cursor-pointer select-none max-w-full ${chipStyle}`}
                     >
-                      <span
-                        className={`relative w-7 h-7 rounded-full border flex items-center justify-center text-base leading-none shadow-sm transition-all shrink-0 ${avatarRingStyle}`}
-                      >
-                        {prestige.crownIcon && (
-                          <span
-                            aria-hidden="true"
-                            className="absolute -top-2 -left-1.5 text-[11px] leading-none drop-shadow select-none"
-                          >
-                            {prestige.crownIcon}
-                          </span>
-                        )}
+                      <span className="relative text-base leading-none shrink-0">
                         {resolveDisplayAvatar(p.avatar)}
                         {peerVoice && (
-                          <span className="absolute -bottom-1 -right-1 text-[9px] leading-none bg-zinc-900 text-white rounded-full px-0.5">
-                            {peerVoice.muted ? '🔇' : '🎙️'}
+                          <span className="absolute -bottom-1 -right-1 text-[8px] leading-none bg-zinc-900 text-white rounded-full px-0.5">
+                            {peerVoice.muted ? '🔇' : '🎤'}
                           </span>
                         )}
                       </span>
-                      <span className="truncate max-w-[140px] sm:max-w-[200px]">{p.name}</span>
-                      {p.isRegistered && p.fullTag && (
-                        <span
-                          title={`Kayıtlı oyuncu: ${p.fullTag}`}
-                          className="text-[10px] font-mono font-bold text-indigo-600/90 dark:text-indigo-300/90 truncate max-w-[120px]"
-                        >
-                          {p.fullTag}
+                      <span className="truncate max-w-[140px] sm:max-w-[190px]">
+                        {p.name}
+                      </span>
+                      {p.uid === room.hostId && (
+                        <span className="text-xs leading-none shrink-0" aria-label="Ev sahibi">
+                          👑
                         </span>
                       )}
-
                       {isStale && (
-                        <span
-                          title="Bağlantı sinyali gecikiyor"
-                          className="text-[10px] font-bold px-1.5 py-0.5 rounded-full bg-zinc-200 dark:bg-zinc-800 text-zinc-600 dark:text-zinc-400"
-                        >
+                        <span className="text-xs leading-none shrink-0" aria-label="Pasif">
                           💤
                         </span>
                       )}
-
-                      {appConfig.features.lobbyPresenceEnabled && !isMe && (
-                        <span
-                          title={`Durum: ${presence.label}`}
-                          className={`text-[10px] sm:text-[11px] font-bold px-2 py-0.5 rounded-full border ${presence.badgeClass}`}
-                        >
-                          {presence.icon} {presence.label}
-                        </span>
-                      )}
-
-                      {winStreak >= 2 && (
-                        <span
-                          title={`${winStreak} maç üst üste galibiyet serisi!`}
-                          className="text-[11px] font-black bg-orange-100 dark:bg-orange-500/25 text-orange-800 dark:text-orange-200 border border-orange-400/60 px-2 py-0.5 rounded-full font-mono"
-                        >
-                          🔥 {winStreak} Seri
-                        </span>
-                      )}
-
-                      {trophies > 0 && (
-                        <span
-                          title="Bu odada kazanılan oyun sayısı"
-                          className="text-[11px] font-black bg-amber-100 dark:bg-amber-500/20 text-amber-800 dark:text-amber-300 border border-amber-400/50 px-2 py-0.5 rounded-full font-mono"
-                        >
-                          🏆 {trophies}
-                        </span>
-                      )}
-
-                      {p.uid === room.hostId && (
-                        <span className="text-[11px] font-bold bg-indigo-500/15 dark:bg-indigo-500/20 text-indigo-800 dark:text-indigo-300 border border-indigo-500/30 px-2 py-0.5 rounded-full">
-                          👑 Host
-                        </span>
-                      )}
-
-                      {appConfig.features.lobbyPresenceEnabled && isMe && (
-                        <div
-                          role="group"
-                          aria-label="Lobi durumun"
-                          className="inline-flex items-center gap-0.5 p-0.5 rounded-full bg-white/80 dark:bg-zinc-900/80 border border-zinc-200/90 dark:border-zinc-700/80"
-                        >
-                          {PRESENCE_OPTIONS.map((opt) => {
-                            const active = presence.id === opt.id;
-                            return (
-                              <button
-                                key={opt.id}
-                                type="button"
-                                onClick={() => {
-                                  if (active) return;
-                                  sound.select();
-                                  void setPresenceStatus(opt.id);
-                                }}
-                                className={`px-2 py-0.5 rounded-full text-[10px] sm:text-[11px] font-extrabold border transition cursor-pointer whitespace-nowrap ${
-                                  active
-                                    ? opt.activeBtnClass
-                                    : 'border-transparent text-zinc-600 dark:text-zinc-300 hover:bg-zinc-200/70 dark:hover:bg-zinc-800'
-                                }`}
-                              >
-                                {opt.icon} {opt.label}
-                              </button>
-                            );
-                          })}
-                        </div>
-                      )}
-
-                      {(() => {
-                        const addState = getFriendQuickAddState(p.uid);
-                        if (addState === 'add') {
-                          return (
-                            <button
-                              type="button"
-                              onClick={() => {
-                                sound.select();
-                                handleQuickAddFriend(p.uid);
-                              }}
-                              title={`${p.name} oyuncusunu arkadaş ekle`}
-                              aria-label={`${p.name} oyuncusunu arkadaş ekle`}
-                              className="w-5 h-5 rounded-full bg-indigo-500/20 hover:bg-indigo-500/35 text-indigo-700 dark:text-indigo-200 text-[10px] font-black flex items-center justify-center transition cursor-pointer"
-                            >
-                              ➕
-                            </button>
-                          );
-                        }
-                        if (addState === 'pending') {
-                          return (
-                            <span
-                              title="Arkadaşlık isteği bekliyor"
-                              className="text-[10px] font-extrabold px-1.5 py-0.5 rounded-full bg-amber-500/15 text-amber-700 dark:text-amber-300"
-                            >
-                              ⏳
-                            </span>
-                          );
-                        }
-                        return null;
-                      })()}
-
-                      {isHost && p.uid !== uid && (
-                        <button
-                          type="button"
-                          onClick={() => kickPlayer(p.uid)}
-                          title={`${p.name} oyuncusunu odadan çıkar`}
-                          className="w-5 h-5 rounded-full bg-rose-500/15 hover:bg-rose-500/30 text-rose-600 dark:text-rose-300 text-[10px] font-black flex items-center justify-center transition cursor-pointer"
-                        >
-                          ✕
-                        </button>
-                      )}
-                    </div>
+                    </button>
                   );
                 })}
               </div>
+
+              {selectedPlayerPopover &&
+                room.players?.[selectedPlayerPopover.uid] && (() => {
+                  const targetPlayer = room.players[selectedPlayerPopover.uid];
+                  const targetIsMe = targetPlayer.uid === uid;
+                  return (
+                    <LobbyPlayerPopover
+                      player={targetPlayer}
+                      anchorEl={selectedPlayerPopover.anchorEl}
+                      myUid={uid}
+                      hostId={room.hostId}
+                      isMe={targetIsMe}
+                      isHost={isHost}
+                      isViewerRegistered={Boolean(userAuth.isRegistered && userAuth.profile)}
+                      resolvedAvatar={resolveDisplayAvatar(targetPlayer.avatar)}
+                      presenceEnabled={appConfig.features.lobbyPresenceEnabled}
+                      presenceMeta={getPresenceMeta(targetPlayer.presenceStatus)}
+                      presenceOptions={PRESENCE_OPTIONS}
+                      friendRelation={
+                        !targetIsMe ? friends.relationByUid[targetPlayer.uid] : undefined
+                      }
+                      onClose={() => setSelectedPlayerPopover(null)}
+                      onChangeMyPresence={(nextStatus) => {
+                        void setPresenceStatus(nextStatus);
+                      }}
+                      onQuickAddFriend={handleQuickAddFriend}
+                      onAcceptFriendRequest={(pairId) => {
+                        void friends.acceptFriendRequest(pairId);
+                      }}
+                      onKickPlayer={(targetUid) => {
+                        void kickPlayer(targetUid);
+                      }}
+                    />
+                  );
+                })()}
 
               {spectators.length > 0 && (
                 <div className="pt-2 border-t border-zinc-200 dark:border-zinc-800 flex flex-wrap items-center gap-2 text-xs text-zinc-500 dark:text-zinc-400">

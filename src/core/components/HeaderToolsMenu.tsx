@@ -17,6 +17,7 @@ interface HeaderToolsMenuProps {
   onOpenProfile?: () => void;
   isAdmin?: boolean;
   onOpenAdminPanel?: () => void;
+  onShareRoom?: () => void | Promise<void>;
   onLeaveRoom?: () => void | Promise<void>;
 }
 
@@ -33,6 +34,7 @@ export function HeaderToolsMenu({
   onOpenProfile,
   isAdmin = false,
   onOpenAdminPanel,
+  onShareRoom,
   onLeaveRoom,
 }: HeaderToolsMenuProps) {
   const [open, setOpen] = useState(false);
@@ -112,17 +114,21 @@ export function HeaderToolsMenu({
         aria-expanded={open}
         aria-label="Menü ve ayarlar"
         title="Menü ve ayarlar"
-        className={`relative w-8 h-8 sm:w-9 sm:h-9 rounded-full border flex items-center justify-center text-sm font-black shadow-sm bento-press transition cursor-pointer shrink-0 ${
+        className={`relative w-9 h-9 rounded-full border flex items-center justify-center text-sm font-black shadow-sm bento-press transition cursor-pointer shrink-0 ${
           open
             ? 'bg-indigo-600 border-indigo-500 text-white'
             : 'bg-zinc-100/90 dark:bg-[#27272a]/90 hover:bg-zinc-200 dark:hover:bg-zinc-700 border-zinc-300/90 dark:border-zinc-700/80 text-zinc-800 dark:text-zinc-100'
         }`}
       >
         <span className="leading-none select-none">{open ? '✕' : '☰'}</span>
-        {!open && (updateAvailable || isSubscribed) && (
+        {!open && (updateAvailable || isSubscribed || isDenied) && (
           <span
             className={`absolute -top-0.5 -right-0.5 w-2.5 h-2.5 rounded-full ring-2 ring-white dark:ring-zinc-900 ${
-              updateAvailable ? 'bg-indigo-500 animate-pulse' : 'bg-emerald-500'
+              updateAvailable
+                ? 'bg-indigo-500 animate-pulse'
+                : isDenied
+                ? 'bg-rose-500'
+                : 'bg-emerald-500'
             }`}
           />
         )}
@@ -135,8 +141,48 @@ export function HeaderToolsMenu({
             ref={menuRef}
             role="menu"
             style={{ top: coords.top, right: coords.right }}
-            className="fixed z-[95] w-60 max-w-[calc(100vw-24px)] max-h-[80dvh] overflow-y-auto rounded-2xl bg-white/98 dark:bg-[#16161d]/98 border border-zinc-200 dark:border-zinc-800 shadow-2xl backdrop-blur-md p-1.5 space-y-0.5 animate-pop-in"
+            className="fixed z-[95] w-64 max-w-[calc(100vw-24px)] max-h-[80dvh] overflow-y-auto rounded-2xl bg-white/98 dark:bg-[#16161d]/98 border border-zinc-200 dark:border-zinc-800 shadow-2xl backdrop-blur-md p-1.5 space-y-0.5 animate-pop-in"
           >
+            {/* En Üstte Tek Satırlık Hızlı Erişim Araçları: Bildirimler + Tema */}
+            <div className="grid grid-cols-2 gap-1.5 p-1">
+              <button
+                type="button"
+                role="menuitem"
+                onClick={() => runAndClose(onOpenNotifications)}
+                className="px-2.5 py-2 rounded-xl bg-zinc-100/90 dark:bg-zinc-900 hover:bg-zinc-200/80 dark:hover:bg-zinc-800 border border-zinc-200/80 dark:border-zinc-800 flex items-center justify-center gap-1.5 text-xs font-extrabold text-zinc-800 dark:text-zinc-100 transition cursor-pointer min-w-0"
+              >
+                <span className="relative text-sm leading-none shrink-0">
+                  🔔
+                  <span
+                    className={`absolute -top-0.5 -right-1 w-2 h-2 rounded-full ${
+                      isSubscribed
+                        ? 'bg-emerald-500'
+                        : isDenied
+                        ? 'bg-rose-500'
+                        : 'bg-zinc-400'
+                    }`}
+                  />
+                </span>
+                <span className="truncate">Bildirim</span>
+              </button>
+
+              <button
+                type="button"
+                role="menuitem"
+                onClick={() => runAndClose(onToggleTheme)}
+                className="px-2.5 py-2 rounded-xl bg-zinc-100/90 dark:bg-zinc-900 hover:bg-zinc-200/80 dark:hover:bg-zinc-800 border border-zinc-200/80 dark:border-zinc-800 flex items-center justify-center gap-1.5 text-xs font-extrabold text-zinc-800 dark:text-zinc-100 transition cursor-pointer min-w-0"
+              >
+                <span className="text-sm leading-none shrink-0">
+                  {theme === 'dark' ? '☀️' : '🌙'}
+                </span>
+                <span className="truncate">
+                  {theme === 'dark' ? 'Aydınlık' : 'Karanlık'}
+                </span>
+              </button>
+            </div>
+
+            <div className="my-1 border-t border-zinc-200/80 dark:border-zinc-800" />
+
             {/* Kayıtlı Kullanıcı Profili */}
             {profileSummary && onOpenProfile && (
               <>
@@ -167,45 +213,18 @@ export function HeaderToolsMenu({
               </>
             )}
 
-            {/* Bildirimler */}
-            <button
-              type="button"
-              role="menuitem"
-              onClick={() => runAndClose(onOpenNotifications)}
-              className="w-full px-3 py-2.5 rounded-xl hover:bg-zinc-100 dark:hover:bg-zinc-800/80 flex items-center justify-between gap-2 text-xs font-bold text-zinc-800 dark:text-zinc-100 transition cursor-pointer"
-            >
-              <span className="flex items-center gap-2.5">
-                <span className="text-base leading-none">🔔</span>
-                <span>Bildirimler</span>
-              </span>
-              <span
-                className={`px-2 py-0.5 rounded-full text-[10px] font-extrabold border ${
-                  isSubscribed
-                    ? 'bg-emerald-500/15 text-emerald-700 dark:text-emerald-300 border-emerald-500/35'
-                    : isDenied
-                    ? 'bg-rose-500/15 text-rose-700 dark:text-rose-300 border-rose-500/35'
-                    : 'bg-zinc-100 dark:bg-zinc-900 text-zinc-500 dark:text-zinc-400 border-zinc-200 dark:border-zinc-700'
-                }`}
+            {/* Oda Paylaşımı (Odadayken) */}
+            {onShareRoom && (
+              <button
+                type="button"
+                role="menuitem"
+                onClick={() => runAndClose(onShareRoom)}
+                className="w-full px-3 py-2.5 rounded-xl hover:bg-zinc-100 dark:hover:bg-zinc-800/80 flex items-center gap-2.5 text-xs font-bold text-zinc-800 dark:text-zinc-100 transition cursor-pointer"
               >
-                {isSubscribed ? 'Açık' : isDenied ? 'Engelli' : 'Kapalı'}
-              </span>
-            </button>
-
-            {/* Tema */}
-            <button
-              type="button"
-              role="menuitem"
-              onClick={() => runAndClose(onToggleTheme)}
-              className="w-full px-3 py-2.5 rounded-xl hover:bg-zinc-100 dark:hover:bg-zinc-800/80 flex items-center justify-between gap-2 text-xs font-bold text-zinc-800 dark:text-zinc-100 transition cursor-pointer"
-            >
-              <span className="flex items-center gap-2.5">
-                <span className="text-base leading-none">
-                  {theme === 'dark' ? '☀️' : '🌙'}
-                </span>
-                <span>{theme === 'dark' ? 'Aydınlık Tema' : 'Karanlık Tema'}</span>
-              </span>
-              <span className="text-[10px] font-semibold text-zinc-400">Değiştir</span>
-            </button>
+                <span className="text-base leading-none">📤</span>
+                <span>Oda Linkini Paylaş</span>
+              </button>
+            )}
 
             {/* Yenilikler */}
             <button
