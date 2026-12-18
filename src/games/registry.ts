@@ -47,6 +47,9 @@ const OperationZero = lazy(() =>
 const FootballPair = lazy(() =>
   import('./football-pair/FootballPair').then((m) => ({ default: m.FootballPair }))
 );
+const Vaka404 = lazy(() =>
+  import('./vaka-404/Vaka404').then((m) => ({ default: m.Vaka404 }))
+);
 
 const ALL_GAMES: GamePlugin[] = [
   {
@@ -257,6 +260,27 @@ const ALL_GAMES: GamePlugin[] = [
     minPlayers: 2,
     maxPlayers: 12,
     component: FootballPair,
+  },
+  {
+    id: 'vaka-404',
+    name: '🔎 Vaka 404',
+    description:
+      'Delil klasörleri ekibe gizlice bölünür! Konuşarak çelişkileri yakalayın, ortak panoya sabitleyin ve final raporunda %100 uzlaşma sağlayın.',
+    howToPlay: [
+      '4 delil klasörü ekipteki oyunculara gizlice paylaştırılır — her oyuncu yalnızca kendi dosyalarını okuyabilir.',
+      'Önemli bulduğun delilleri 📌 Ortak Pano’ya sabitle, çelişen kayıtları işaretle ve sesli konuşarak faili daralt.',
+      'Final raporunda Fail, Kesin Delil ve Motivasyon sorularında tüm aktif oyuncular %100 aynı şıkta uzlaşmadan rapor teslim edilemez!',
+    ],
+    category: 'coop',
+    pace: 'scenario',
+    marathonEligible: false,
+    resultMode: 'coop',
+    supportsDropIn: false,
+    defaultStatus: 'active',
+    addedOrder: 12,
+    minPlayers: 2,
+    maxPlayers: 6,
+    component: Vaka404,
   },
 ];
 

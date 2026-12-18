@@ -346,6 +346,32 @@ export function buildSingleGameMatchFacts(params: {
     }
   }
 
+  if (game.id === 'vaka-404') {
+    const caseTitle = typeof gameState.caseTitle === 'string' ? gameState.caseTitle.trim() : '';
+    const evalObj =
+      gameState.evaluation && typeof gameState.evaluation === 'object'
+        ? (gameState.evaluation as Record<string, unknown>)
+        : null;
+    const hintsUsed = Number(gameState.hintsUsed || 0);
+    if (caseTitle) {
+      highlights.push(`Vaka: ${caseTitle}`);
+    }
+    if (evalObj) {
+      const rank = typeof evalObj.rank === 'string' ? evalObj.rank : '';
+      const rankLabel = typeof evalObj.rankLabel === 'string' ? evalObj.rankLabel : '';
+      const remSec = Number(evalObj.remainingSecAtFinish || 0);
+      const correctCount =
+        (evalObj.culpritCorrect ? 1 : 0) +
+        (evalObj.evidenceCorrect ? 1 : 0) +
+        (evalObj.motiveCorrect ? 1 : 0);
+      highlights.push(
+        `3 sorudan ${correctCount} doğru uzlaşma, rütbe: ${rank} (${rankLabel}), kullanılan ipucu: ${hintsUsed}${
+          remSec > 0 ? `, kalan süre: ${remSec} sn` : ''
+        }.`
+      );
+    }
+  }
+
   const shieldsLeft = (gameState.shieldsLeft as Record<string, number> | undefined) || undefined;
   const pairsFound = (gameState.pairsFound as Record<string, number> | undefined) || undefined;
 

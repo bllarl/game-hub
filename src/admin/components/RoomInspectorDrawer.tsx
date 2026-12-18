@@ -24,6 +24,14 @@ import type {
   GridAxisCriterion,
   GridCellState,
 } from '../../games/football-pair/types';
+import { fetchAllVakaCases } from '../../games/vaka-404/caseStore';
+import { evaluateAllQuestionsConsensus } from '../../games/vaka-404/engine';
+import type {
+  FinalVotesMap,
+  PinnedClueItem,
+  VakaCase,
+  VakaPublicFolderSlot,
+} from '../../games/vaka-404/types';
 
 interface RoomInspectorDrawerProps {
   roomCode: string | null;
@@ -159,6 +167,10 @@ function getLiveCountdown(
     return Math.max(0, Math.ceil(dur - (nowMs - gs.phaseStartedAt) / 1000));
   }
 
+  if (phase === 'playing' && typeof gs.endsAt === 'number' && gs.endsAt > 0) {
+    return Math.max(0, Math.ceil((gs.endsAt - nowMs) / 1000));
+  }
+
   if (phase === 'playing' && typeof gs.turnStartedAt === 'number' && gs.turnStartedAt > 0) {
     const defaultDur = gameId === 'hot-cold' ? 12 : 15;
     const dur = getNumParam(snapshotParams as Record<string, number>, 'turnDurationSec', defaultDur);
@@ -226,6 +238,11 @@ function getProgressLabel(gameId: string, gs: Record<string, unknown>): string |
     if (qs.length > 0) {
       return `Tur ${Math.min(Number(gs.currentIndex || 0) + 1, qs.length)} / ${qs.length}`;
     }
+  }
+  if (gameId === 'vaka-404' && gs.phase && gs.phase !== 'setup') {
+    const title = typeof gs.caseTitle === 'string' ? gs.caseTitle : 'Vaka';
+    const pinned = Array.isArray(gs.pinnedClues) ? gs.pinnedClues.length : 0;
+    return `${title} • 📌 ${pinned}`;
   }
   return null;
 }
@@ -314,6 +331,19 @@ function hasPlayerActedInCurrentTurn(
     }
   }
 
+  if (gameId === 'vaka-404' && phase === 'playing') {
+    const votes = asRecord(gs.votes);
+    const cVoted = Boolean(asRecord(votes.culprit)[uid]);
+    const eVoted = Boolean(asRecord(votes.evidence)[uid]);
+    const mVoted = Boolean(asRecord(votes.motive)[uid]);
+    const count = (cVoted ? 1 : 0) + (eVoted ? 1 : 0) + (mVoted ? 1 : 0);
+    return {
+      applicable: true,
+      acted: count === 3,
+      label: count === 3 ? '3/3 Oy Verdi' : `Final Oyu ${count}/3`,
+    };
+  }
+
   return { applicable: false, acted: false, label: '' };
 }
 
@@ -358,6 +388,7 @@ export function RoomInspectorDrawer({
   const [confirmAction, setConfirmAction] = useState<'reset' | 'delete' | null>(null);
   const [actionBusy, setActionBusy] = useState(false);
   const [footballDb, setFootballDb] = useState<IndexedFootballDb | null>(null);
+  const [vakaCases, setVakaCases] = useState<VakaCase[] | null>(null);
 
   // Canlı oda + gizli kasa dinleyicisi (çekmece kapanınca temiz unsubscribe)
   useEffect(() => {
@@ -416,6 +447,22 @@ export function RoomInspectorDrawer({
       cancelled = true;
     };
   }, [room?.gameId, footballDb]);
+
+  // Yalnızca vaka-404 odası incelenirken vaka kütüphanesini lazily yükle
+  useEffect(() => {
+    if (room?.gameId !== 'vaka-404' || vakaCases) return;
+    let cancelled = false;
+    fetchAllVakaCases()
+      .then((loaded) => {
+        if (!cancelled) setVakaCases(loaded);
+      })
+      .catch(() => {
+        // sessizce atla
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [room?.gameId, vakaCases]);
 
   const gs = useMemo(() => asRecord(room?.gameState), [room?.gameState]);
   const players = useMemo(() => Object.values(room?.players || {}), [room?.players]);
@@ -1679,6 +1726,155 @@ export function RoomInspectorDrawer({
                 </div>
               );
             })}
+          </div>
+        </div>
+      );
+    }
+
+    if (gameId === 'vaka-404') {
+      const activeCaseId = String(gs.activeCaseId || '');
+      const fullCase = vakaCases?.find((c) => c.id === activeCaseId) || null;
+      const folderSlots = Array.isArray(gs.folderSlots)
+        ? (gs.folderSlots as VakaPublicFolderSlot[])
+        : [];
+      const pinnedClues = Array.isArray(gs.pinnedClues)
+        ? (gs.pinnedClues as PinnedClueItem[])
+        : [];
+      const votesObj = asRecord(gs.votes);
+      const votes: FinalVotesMap = {
+        culprit: asRecord(votesObj.culprit) as Record<string, string>,
+        evidence: asRecord(votesObj.evidence) as Record<string, string>,
+        motive: asRecord(votesObj.motive) as Record<string, string>,
+      };
+      const consensus = evaluateAllQuestionsConsensus(
+        votes,
+        players.map((p) => p.uid)
+      );
+      const culprit = fullCase?.suspects.find((s) => s.id === fullCase.questions.culpritId);
+      const correctEvidence = fullCase?.questions.evidenceOptions.find(
+        (e) => e.id === fullCase.questions.correctEvidenceId
+      );
+      const correctMotive = fullCase?.questions.motiveOptions.find(
+        (m) => m.id === fullCase.questions.correctMotiveId
+      );
+      const playerNameByUid = new Map(players.map((p) => [p.uid, `${p.avatar || '🕵️'} ${p.name}`]));
+
+      return (
+        <div className="space-y-3 text-xs">
+          {/* Aktif Vaka & Gerçek Çözüm (Admin Spoiler) */}
+          <div className="p-3 rounded-xl bg-amber-500/10 border border-amber-400/40 space-y-1.5">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <span className="font-black text-zinc-900 dark:text-white">
+                🔎 {String(gs.caseTitle || 'Vaka Seçiliyor')}
+              </span>
+              <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-zinc-900/10 dark:bg-white/10 text-zinc-700 dark:text-zinc-200">
+                İpucu: {Number(gs.hintsUsed || 0)}/{Number(gs.maxHints ?? 2)}
+              </span>
+            </div>
+            {fullCase ? (
+              <div className="space-y-1 text-[11px]">
+                <div>
+                  <strong className="text-rose-700 dark:text-rose-300">Gerçek Fail:</strong>{' '}
+                  {culprit ? `${culprit.avatarEmoji} ${culprit.name} (${culprit.role})` : '-'}
+                </div>
+                <div>
+                  <strong className="text-amber-800 dark:text-amber-300">Kritik Delil:</strong>{' '}
+                  {correctEvidence?.label || '-'}
+                </div>
+                <div>
+                  <strong className="text-indigo-700 dark:text-indigo-300">Motivasyon:</strong>{' '}
+                  {correctMotive?.label || '-'}
+                </div>
+              </div>
+            ) : (
+              <div className="text-[11px] text-zinc-500">Vaka detayı yükleniyor...</div>
+            )}
+          </div>
+
+          {/* Klasör Sahiplik Haritası */}
+          {folderSlots.length > 0 && (
+            <div className="p-3 rounded-xl bg-zinc-50 dark:bg-zinc-900/60 border border-zinc-200 dark:border-zinc-800 space-y-1.5">
+              <div className="font-extrabold text-zinc-700 dark:text-zinc-300">
+                📂 Klasör Dağılımı ({folderSlots.length} slot)
+              </div>
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-1.5">
+                {folderSlots.map((sl) => (
+                  <div
+                    key={sl.slotId}
+                    className="px-2.5 py-1.5 rounded-lg bg-white dark:bg-zinc-950 border border-zinc-200 dark:border-zinc-800 flex items-center justify-between gap-2"
+                  >
+                    <span className="font-bold truncate">
+                      {sl.icon} {sl.title}
+                      {sl.partLabel ? ` (${sl.partLabel})` : ''}
+                    </span>
+                    <span className="text-[11px] font-semibold text-indigo-600 dark:text-indigo-300 shrink-0">
+                      {playerNameByUid.get(sl.ownerUid) || '⚠️ Ayrıldı'}
+                    </span>
+                  </div>
+                ))}
+              </div>
+            </div>
+          )}
+
+          {/* Final 3 Soru Canlı Uzlaşma Durumu */}
+          <div className="p-3 rounded-xl bg-zinc-50 dark:bg-zinc-900/60 border border-zinc-200 dark:border-zinc-800 space-y-1.5">
+            <div className="font-extrabold text-zinc-700 dark:text-zinc-300">
+              ⚖️ Final Uzlaşma Durumu ({consensus.allUnanimous ? '✅ Teslime Hazır' : '⏳ Sürüyor'})
+            </div>
+            {[
+              { label: '1) Fail', st: consensus.culprit },
+              { label: '2) Kesin Delil', st: consensus.evidence },
+              { label: '3) Motivasyon', st: consensus.motive },
+            ].map((row) => (
+              <div
+                key={row.label}
+                className="flex items-center justify-between px-2.5 py-1.5 rounded-lg bg-white dark:bg-zinc-950 border border-zinc-200 dark:border-zinc-800"
+              >
+                <span className="font-bold">{row.label}</span>
+                <span
+                  className={`px-2 py-0.5 rounded-full text-[10px] font-black ${
+                    row.st.isUnanimous
+                      ? 'bg-emerald-500/15 text-emerald-700 dark:text-emerald-300'
+                      : 'bg-amber-500/15 text-amber-800 dark:text-amber-300'
+                  }`}
+                >
+                  {row.st.isUnanimous
+                    ? `✅ Uzlaşıldı (${row.st.totalActive}/${row.st.totalActive})`
+                    : `⚠️ ${row.st.topChoiceCount}/${row.st.totalActive} (Oy: ${row.st.votedCount})`}
+                </span>
+              </div>
+            ))}
+          </div>
+
+          {/* Ortak Panoya Sabitlenen İpuçları */}
+          <div className="p-3 rounded-xl bg-zinc-50 dark:bg-zinc-900/60 border border-zinc-200 dark:border-zinc-800 space-y-1.5">
+            <div className="font-extrabold text-zinc-700 dark:text-zinc-300">
+              📌 Ortak Pano ({pinnedClues.length} kart)
+            </div>
+            {pinnedClues.length === 0 ? (
+              <div className="text-[11px] text-zinc-500">Henüz panoya sabitlenen kart yok.</div>
+            ) : (
+              <div className="space-y-1.5">
+                {pinnedClues.map((p) => (
+                  <div
+                    key={p.clueId}
+                    className={`p-2 rounded-lg border text-[11px] ${
+                      p.isContradiction
+                        ? 'bg-rose-500/10 border-rose-400/45'
+                        : 'bg-white dark:bg-zinc-950 border-zinc-200 dark:border-zinc-800'
+                    }`}
+                  >
+                    <div className="flex items-center justify-between gap-2 font-bold mb-0.5">
+                      <span>
+                        {p.folderIcon} {p.folderTitle} {p.isContradiction ? '• ⚠️ ÇELİŞKİ' : ''}
+                      </span>
+                      <span className="text-[10px] text-zinc-400">📌 {p.pinnedByName}</span>
+                    </div>
+                    <div className="text-zinc-700 dark:text-zinc-300">{p.text}</div>
+                  </div>
+                ))}
+              </div>
+            )}
           </div>
         </div>
       );

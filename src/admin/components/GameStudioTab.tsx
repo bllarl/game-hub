@@ -21,6 +21,7 @@ import {
 } from '../../core/configSchema';
 import type { GameCategory, GamePace } from '../../core/types';
 import { FootballPatchesPanel } from './FootballPatchesPanel';
+import { VakaLibraryPanel } from './VakaLibraryPanel';
 
 interface GameStudioTabProps {
   draft: GlobalAppConfig;
@@ -29,7 +30,7 @@ interface GameStudioTabProps {
   onNotify: (msg: string, tone?: 'success' | 'error' | 'info') => void;
 }
 
-type EditorSubTab = 'showcase' | 'modes' | 'setup' | 'mechanics' | 'football-patches';
+type EditorSubTab = 'showcase' | 'modes' | 'setup' | 'mechanics' | 'football-patches' | 'vaka-library';
 
 const STATUS_META: Record<
   GameStatus,
@@ -757,9 +758,13 @@ export function GameStudioTab({ draft, adminEmail, onChangeGame, onNotify }: Gam
                 ...(activeGameId === 'football-pair'
                   ? [{ id: 'football-patches' as EditorSubTab, label: '⚽ Futbol Yaması' }]
                   : []),
+                ...(activeGameId === 'vaka-404'
+                  ? [{ id: 'vaka-library' as EditorSubTab, label: '🗂️ Vaka Kütüphanesi' }]
+                  : []),
               ].map((t) => {
                 const effectiveTab: EditorSubTab =
-                  subTab === 'football-patches' && activeGameId !== 'football-pair'
+                  (subTab === 'football-patches' && activeGameId !== 'football-pair') ||
+                  (subTab === 'vaka-library' && activeGameId !== 'vaka-404')
                     ? 'showcase'
                     : subTab;
                 const active = effectiveTab === t.id;
@@ -1632,6 +1637,11 @@ export function GameStudioTab({ draft, adminEmail, onChangeGame, onNotify }: Gam
               {/* 5. FUTBOL VERİSİ YAMASI (YALNIZCA football-pair) */}
               {subTab === 'football-patches' && activeGameId === 'football-pair' && (
                 <FootballPatchesPanel adminEmail={adminEmail} onNotify={onNotify} />
+              )}
+
+              {/* 6. VAKA KÜTÜPHANESİ & AI TASLAK ÜRETİCİ (YALNIZCA vaka-404) */}
+              {subTab === 'vaka-library' && activeGameId === 'vaka-404' && (
+                <VakaLibraryPanel adminEmail={adminEmail} onNotify={onNotify} />
               )}
             </div>
           </div>

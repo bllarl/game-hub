@@ -444,6 +444,20 @@ function getGameMeta(
     });
   }
 
+  if (key.includes('vaka-404') || key.includes('vaka 404') || key.includes('🔎')) {
+    return applyOverrides({
+      tag: 'Dedektiflik Co-op',
+      duration: '~10 dk',
+      icon: '🔎',
+      accentBar: 'from-amber-500 via-orange-500 to-indigo-500',
+      badge: 'bg-amber-500/15 text-amber-800 dark:text-amber-200 border-amber-400/45',
+      glow: 'hover:border-amber-400/80 hover:shadow-[0_14px_34px_-16px_rgba(245,158,11,0.45)]',
+      btn: 'bg-amber-500 hover:bg-amber-400 text-zinc-950 shadow-[0_4px_0_#b45309]',
+      ambientTop: 'bg-amber-500/20 dark:bg-amber-500/20',
+      ambientBottom: 'bg-indigo-500/18 dark:bg-indigo-500/20',
+    });
+  }
+
   if (key.includes('eşini') || key.includes('memory') || key.includes('🃏')) {
     return applyOverrides({
       ...FALLBACK_THEMES[3],

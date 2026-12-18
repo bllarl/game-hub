@@ -179,6 +179,31 @@ rules_version = '2';
 //      - updatedAt: int (optional, > 0, epoch ms)
 //      - updatedBy: string (optional, <= 120 chars)
 //
+// 10. Collection: vaka_cases/{caseId}
+//     Document ID: vaka kimliği (`id` alanı, 1..80 karakter)
+//     Access: Herkes okuyabilir (`allow read: if true`, oyuncular yerleşik vakalarla birlikte
+//             aktif/yayınlanmış vakaları oturum açılmadan önce veya anonim oturum sırasında yükler).
+//             Oluşturma, güncelleme ve silme yalnızca yetkili yöneticilere (`isAdmin`) açıktır.
+//             NOT: Herkese açık okunduğu için bu belgelerde kişisel veri (PII) saklanmamalıdır.
+//     Fields (yalnızca bu 17 anahtar):
+//       - id: string (required, 1..80 chars) - benzersiz vaka kimliği
+//       - title: string (required, 1..120 chars) - vaka başlığı
+//       - subtitle: string (optional, <= 200 chars) - vaka alt başlığı
+//       - difficulty: string (required, enum: 'easy' | 'medium' | 'hard') - zorluk derecesi
+//       - estimatedMinutes: int (optional, 1..60) - tahmini çözüm süresi (dakika)
+//       - themeTag: string (optional, <= 60 chars) - tema etiketi
+//       - isBuiltIn: bool (optional) - yerleşik vaka işareti
+//       - status: string (optional, enum: 'active' | 'hidden' | 'maintenance') - vaka yayın durumu
+//       - summary: string (required, 1..1200 chars) - olay özeti
+//       - suspects: list (required, size == 4) - 4 şüpheli listesi
+//       - folders: list (required, size == 4) - 4 asimetrik delil klasörü
+//       - hints: list (required, 1..4 items) - kademeli yardımcı ipuçları
+//       - questions: map (required, <= 10 keys) - final suçlu/delil/sebep soruları ve doğru yanıtları
+//       - resolutionStory: map (required, <= 10 keys) - kilit çelişki ve çözüm kronolojisi
+//       - createdAt: int (optional, > 0, epoch ms)
+//       - updatedAt: int (optional, > 0, epoch ms)
+//       - updatedBy: string (optional, <= 120 chars)
+//
 // ===============================================================
 
 service cloud.firestore {
@@ -723,6 +748,70 @@ service cloud.firestore {
         && (!('updatedBy' in data) || (data.updatedBy is string && data.updatedBy.size() <= 120));
     }
 
+    function isValidVakaCaseDoc(data) {
+      return data is map
+        && hasOnlyAllowedFields(data, [
+          'id',
+          'title',
+          'subtitle',
+          'difficulty',
+          'estimatedMinutes',
+          'themeTag',
+          'isBuiltIn',
+          'status',
+          'summary',
+          'suspects',
+          'folders',
+          'hints',
+          'questions',
+          'resolutionStory',
+          'createdAt',
+          'updatedAt',
+          'updatedBy'
+        ])
+        && data.keys().hasAll([
+          'id',
+          'title',
+          'difficulty',
+          'summary',
+          'suspects',
+          'folders',
+          'hints',
+          'questions',
+          'resolutionStory'
+        ])
+        && data.id is string
+        && data.id.size() >= 1
+        && data.id.size() <= 80
+        && data.title is string
+        && data.title.size() >= 1
+        && data.title.size() <= 120
+        && (!('subtitle' in data) || (data.subtitle is string && data.subtitle.size() <= 200))
+        && data.difficulty is string
+        && data.difficulty in ['easy', 'medium', 'hard']
+        && (!('estimatedMinutes' in data) || (data.estimatedMinutes is int && data.estimatedMinutes >= 1 && data.estimatedMinutes <= 60))
+        && (!('themeTag' in data) || (data.themeTag is string && data.themeTag.size() <= 60))
+        && (!('isBuiltIn' in data) || data.isBuiltIn is bool)
+        && (!('status' in data) || (data.status is string && data.status in ['active', 'hidden', 'maintenance']))
+        && data.summary is string
+        && data.summary.size() >= 1
+        && data.summary.size() <= 1200
+        && data.suspects is list
+        && data.suspects.size() == 4
+        && data.folders is list
+        && data.folders.size() == 4
+        && data.hints is list
+        && data.hints.size() >= 1
+        && data.hints.size() <= 4
+        && data.questions is map
+        && data.questions.size() <= 10
+        && data.resolutionStory is map
+        && data.resolutionStory.size() <= 10
+        && (!('createdAt' in data) || (data.createdAt is int && data.createdAt > 0))
+        && (!('updatedAt' in data) || (data.updatedAt is int && data.updatedAt > 0))
+        && (!('updatedBy' in data) || (data.updatedBy is string && data.updatedBy.size() <= 120));
+    }
+
     // ===============================================================
     // Canlı Sistem Yapılandırması (`config/global`)
     // ===============================================================
@@ -911,6 +1000,17 @@ service cloud.firestore {
           'updatedBy'
         ]);
 
+      allow delete: if isAdmin();
+    }
+
+    // ===============================================================
+    // Vaka 404 — Vaka Kütüphanesi (`vaka_cases/{caseId}`)
+    // ===============================================================
+    // Herkes okuyabilir (yerleşik vakalarla birlikte aktif vakalar yüklenir; PII içermez);
+    // yalnızca yetkili yöneticiler (`isAdmin`) oluşturabilir, güncelleyebilir ve silebilir.
+    match /vaka_cases/{caseId} {
+      allow read: if true;
+      allow create, update: if isAdmin() && isValidVakaCaseDoc(request.resource.data);
       allow delete: if isAdmin();
     }
 

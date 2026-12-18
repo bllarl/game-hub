@@ -8,6 +8,17 @@ export interface ReleaseNote {
 
 export const RELEASES: ReleaseNote[] = [
 {
+    version: '2.8.0',
+    date: '17.12.2026',
+    title: '🔎 Yeni Oyun: Vaka 404!',
+    highlights: [
+      '🔎 Vaka 404 (2–6 Kişi, İş Birliği & Senaryo) vitrinde yayında — 5 özgün Türkçe gizem vakasıyla ekibinle masaya otur!',
+      '📂 Asimetrik Delil Klasörleri: 4 farklı delil klasörü oyuncular arasında gizlice paylaştırılır; her dedektif yalnızca kendi dosyasını okur ve gerçek çelişki ancak konuşarak parçalar birleşince ortaya çıkar.',
+      '📌 Ortak İpucu Panosu: Kritik bulduğun delilleri tek dokunuşla ortak panoya sabitle, çelişen kayıtları işaretle ve tıkanırsan ekipçe kademeli ipucu aç.',
+      '⚖️ %100 Uzlaşma Finali: Fail, Kesin Delil ve Motivasyon sorularında odadaki tüm aktif oyuncular aynı şıkta buluşmadan rapor teslim edilemez; hızlı ve hatasız ekip Sherlock (S) rütbesini kapar!',
+    ],
+},
+{
     version: '2.7.2',
     date: '17.12.2026',
     title: '🐵 Yeni Maymun Avatarı & Özel Maymun Tepkisi',

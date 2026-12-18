@@ -35,6 +35,9 @@ import {
   sanitizeFootballPatches,
 } from '../games/football-pair/footballDb';
 import type { FootballPatchDoc } from '../games/football-pair/types';
+import { invalidateVakaCaseCache, mergeVakaCases } from '../games/vaka-404/caseStore';
+import type { VakaCase, VakaDifficulty } from '../games/vaka-404/types';
+import { validateVakaCase } from '../games/vaka-404/validator';
 
 export type FeedbackSourceCollection = 'feedback_reports' | 'game_ideas';
 
@@ -858,4 +861,109 @@ export async function saveFootballPatches(
   });
   await setDoc(doc(db, 'config', 'football_patches'), payload);
   invalidateFootballDbCache();
+}
+
+// =========================================================================
+// VAKA 404 — VAKA KÜTÜPHANESİ (`vaka_cases/{caseId}`) & AI TASLAK ÜRETİCİ
+// =========================================================================
+
+export function subscribeVakaCases(
+  onUpdate: (cases: VakaCase[], remoteIds: Set<string>) => void,
+  onError?: (err: Error) => void
+): () => void {
+  const q = query(collection(db, 'vaka_cases'), limit(200));
+  return onSnapshot(
+    q,
+    (snap) => {
+      const remote: VakaCase[] = [];
+      const remoteIds = new Set<string>();
+      snap.forEach((docSnap) => {
+        const check = validateVakaCase({ id: docSnap.id, ...docSnap.data() });
+        if (check.valid && check.normalized) {
+          remote.push(check.normalized);
+          remoteIds.add(check.normalized.id);
+        }
+      });
+      onUpdate(mergeVakaCases(remote), remoteIds);
+    },
+    (err) => {
+      if (onError) onError(err);
+    }
+  );
+}
+
+export async function saveVakaCaseAsAdmin(
+  rawCase: unknown,
+  adminEmail: string
+): Promise<VakaCase> {
+  const check = validateVakaCase(rawCase);
+  if (!check.valid || !check.normalized) {
+    throw new Error(check.errors[0] || 'Vaka şeması geçersiz.');
+  }
+  const normalized = check.normalized;
+  const now = Date.now();
+  const payload = stripUndefinedDeep({
+    id: normalized.id,
+    title: normalized.title,
+    subtitle: normalized.subtitle,
+    difficulty: normalized.difficulty,
+    estimatedMinutes: normalized.estimatedMinutes,
+    themeTag: normalized.themeTag,
+    isBuiltIn: Boolean(normalized.isBuiltIn),
+    status: normalized.status || 'active',
+    summary: normalized.summary,
+    suspects: normalized.suspects,
+    folders: normalized.folders,
+    hints: normalized.hints,
+    questions: normalized.questions,
+    resolutionStory: normalized.resolutionStory,
+    createdAt: normalized.createdAt && normalized.createdAt > 0 ? normalized.createdAt : now,
+    updatedAt: now,
+    updatedBy: adminEmail.trim().toLowerCase().slice(0, 120) || 'admin',
+  });
+  await setDoc(doc(db, 'vaka_cases', normalized.id), payload);
+  invalidateVakaCaseCache();
+  return payload as VakaCase;
+}
+
+export async function deleteVakaCaseAsAdmin(caseId: string): Promise<void> {
+  if (!caseId) return;
+  await deleteDoc(doc(db, 'vaka_cases', caseId));
+  invalidateVakaCaseCache();
+}
+
+export async function generateVakaCaseDraftAsAdmin(params: {
+  theme: string;
+  difficulty: VakaDifficulty;
+  customNotes?: string;
+}): Promise<{ caseDraft: Record<string, unknown>; model?: string; basicStructureOk?: boolean }> {
+  const headers = await getApiAuthHeaders();
+  const res = await fetch('/api/generate-case', {
+    method: 'POST',
+    headers,
+    body: JSON.stringify({
+      theme: params.theme,
+      difficulty: params.difficulty,
+      customNotes: params.customNotes || '',
+    }),
+  });
+
+  const data = (await res.json().catch(() => null)) as
+    | {
+        caseDraft?: Record<string, unknown>;
+        model?: string;
+        basicStructureOk?: boolean;
+        error?: string;
+      }
+    | null;
+
+  if (!res.ok || !data?.caseDraft) {
+    throw new Error(data?.error || `Vaka taslağı üretilemedi (HTTP ${res.status}).`);
+  }
+
+  return {
+    caseDraft: data.caseDraft,
+    model: data.model,
+    basicStructureOk: data.basicStructureOk,
+  };
 }
