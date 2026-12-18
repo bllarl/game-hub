@@ -1,12 +1,12 @@
 rules_version = '2';
 
 // ===============================================================
-// Assumed Data Model / Varsayılan Veri Modeli (Game Hub v2.9+)
+// Assumed Data Model / Varsayılan Veri Modeli (Game Hub v2.9.5+)
 // ===============================================================
 //
 // Auth:
 //   - Misafir Oyuncular: Firebase Anonymous Auth (PII saklanmaz; yalnızca takma ad ve avatar).
-//   - Kayıtlı Oyuncular (`isRegisteredVerifiedUser`): Anonim olmayan ve e-postası doğrulanmış
+//   - Kayıtlı Oyuncular (`isVerifiedUser` / `isRegisteredVerifiedUser`): Anonim olmayan ve e-postası doğrulanmış
 //     Google veya E-posta/Şifre hesapları (`sign_in_provider != 'anonymous'` && `email_verified == true`).
 //     NOT: Normal kayıtlı kullanıcılar kesinlikle yönetici yetkisi (`isAdmin`) kazanmaz.
 //   - Yöneticiler: Doğrulanmış Google Auth (`email_verified == true`).
@@ -45,6 +45,9 @@ rules_version = '2';
 //    Fields:
 //      - roomCode: string (required, size == 4, immutable, == document ID)
 //      - hostId: string (required, 1..128 chars) - aktif oda kurucusu UID
+//      - hostUid: string (optional, 1..128 chars) - aktif oda kurucusu UID (sosyal faz 2 eşlemesi)
+//      - friendsOnly: bool (optional) - yalnızca oda sahibinin arkadaşları/davetlileri kilidi
+//      - invitedUids: list (optional, <= 100 items) - odaya davet edilen veya katılımı onaylanan UID listesi
 //      - status: string (required, enum: 'LOBBY' | 'PLAYING' | 'SCORING' | 'FINISHED')
 //      - gameId: string (optional, 0..64 chars)
 //      - createdAt: int (required, > 0, immutable, epoch ms)
@@ -94,9 +97,12 @@ rules_version = '2';
 //
 // 6. Collection: push_subscriptions/{subId}
 //    Document ID: push abonelik uç noktasının SHA-256 hex özeti (16..128 karakter)
-//    Access: Tekil okuma (`get`) yetkili yöneticilere (`isAdmin`) veya oturum açmış kullanıcıya
-//            (`resource == null`, çıkışta ayrılmış `resource.data.uid == null` veya `resource.data.uid == request.auth.uid`) açıktır;
-//            listeleme (`list`) yalnızca yetkili yöneticilere veya kendi `uid` filtresiyle oturum açmış sahibine açıktır;
+//    Access: Tekil okuma (`get`) yetkili yöneticilere (`isAdmin`), oturum açmış kullanıcıya
+//            (`resource == null`, çıkışta ayrılmış `resource.data.uid == null` veya `resource.data.uid == request.auth.uid`)
+//            veya sosyal bildirim teslimi için doğrulanmış kayıtlı kullanıcıya (`isVerifiedUser() && resource.data.isRegistered == true`) açıktır;
+//            listeleme (`list`) yetkili yöneticilere, kendi `uid` filtresiyle oturum açmış sahibine veya
+//            `isRegistered == true` kayıtlı cihaz sorgusuyla doğrulanmış kullanıcıya (`isVerifiedUser()`) açıktır;
+//            anonim kullanıcılar asla başkasının push aboneliğini okuyamaz;
 //            oluşturma (`create`) oturum açmış kullanıcının kendi `uid` değeri ve geçerli şemayla mümkündür;
 //            güncelleme (`update`):
 //              (a) doküman sahibinin kendi aboneliğini güncellemesi (`uid` ve `createdAt` değiştirilemez), VEYA
@@ -217,9 +223,9 @@ rules_version = '2';
 //     Document ID: kayıtlı kullanıcının Firebase Auth UID'si
 //     Access: Oturum açmış tüm kullanıcılar okuyabilir (`allow read: if isAuthenticated()` — PII içermez);
 //             oluşturma ve güncelleme yalnızca e-postası doğrulanmış kayıtlı hesap sahibine
-//             (`isRegisteredVerifiedUser() && request.auth.uid == uid`) açıktır (`uid` ve `createdAt` immutable);
+//             (`isVerifiedUser() && request.auth.uid == uid`) açıktır (`uid` ve `createdAt` immutable);
 //             silme yalnızca yetkili yöneticilere (`isAdmin`) açıktır.
-//     Fields (yalnızca bu 12 anahtar, tümü zorunlu):
+//     Fields (yalnızca bu 13 anahtar; ilk 12 zorunlu, `presence` opsiyonel):
 //       - uid: string (required, == document ID, 1..128 chars, immutable)
 //       - displayName: string (required, 1..40 chars) - oyuncunun görünen adı
 //       - username: string (required, `^[a-z0-9_]{3,16}$`) - benzersiz etiket kullanıcı adı
@@ -231,7 +237,8 @@ rules_version = '2';
 //       - emailVerified: bool (required, == true) - doğrulanmış hesap işareti
 //       - createdAt: int (required, > 0, immutable, epoch ms)
 //       - lastSeenAt: int (required, > 0, epoch ms)
-//       - privacy: map (required, yalnızca 3 bool anahtar: `allowFriendRequests`, `allowRoomInvites`, `showOnlineStatus`)
+//       - privacy: map (required; `allowFriendRequests`, `allowRoomInvites`, `showOnlineStatus` bool + opsiyonel `friendJoinPolicy`: 'direct' | 'ask')
+//       - presence: map | null (optional; `{ roomCode: string | null, gameId: string | null, phase: 'lobby' | 'playing' | null, friendsOnly?: bool }`)
 //
 // 12. Subcollection: users/{uid}/private/{docId} (`docId == 'sync'`)
 //     Document ID: `sync`
@@ -259,6 +266,60 @@ rules_version = '2';
 //       - fullTag: string (required, == `username + '#' + tag`)
 //       - createdAt: int (required, > 0, epoch ms)
 //
+// 14. Subcollection: rooms/{roomCode}/join_requests/{requesterUid}
+//     Document ID: katılım isteği gönderen doğrulanmış oyuncunun Firebase Auth UID'si
+//     Access: Okuma (`get` ve `list`) yalnızca istek sahibine (`requesterUid == request.auth.uid`),
+//             üst odanın kurucusuna (`isRoomHost(roomCode)`) veya yetkili yöneticiye (`isAdmin`) açıktır;
+//             oluşturma yalnızca doğrulanmış istek sahibine (`status == 'pending'`);
+//             güncelleme istek sahibine (yalnızca yeniden `status == 'pending'`) veya üst oda kurucusuna
+//             (yalnızca `status` -> `'approved' | 'declined'`); `uid` ve `roomCode` immutable;
+//             silme istek sahibine, üst oda kurucusuna veya yetkili yöneticiye açıktır.
+//     Fields (yalnızca bu 9 anahtar, tümü zorunlu):
+//       - uid: string (required, == requesterUid, 1..128 chars, immutable)
+//       - displayName: string (required, 1..40 chars)
+//       - fullTag: string (required, 1..32 chars)
+//       - avatarId: string (required, 1..16 chars)
+//       - hostUid: string (required, 1..128 chars)
+//       - roomCode: string (required, == parent roomCode, size == 4, immutable)
+//       - status: string (required, enum: 'pending' | 'approved' | 'declined')
+//       - createdAt: int (required, > 0, epoch ms)
+//       - expiresAt: int (required, > createdAt, epoch ms)
+//
+// 15. Collection: friendships/{pairId}
+//     Document ID: `[uidA, uidB].sort().join('_')`
+//     Access: `get` taraflara (`resource != null` ise `in resource.data.users`, `resource == null` ise
+//             `pairId` kendi UID'sini içeriyorsa) veya `isAdmin()`; `list` taraflara (`in resource.data.users`) veya `isAdmin()`;
+//             `create` doğrulanmış kullanıcı yalnızca `pending` (kendi `requesterUid`) veya `blocked` (kendi `blockedBy`) açabilir;
+//             `update` yalnızca taraflar (`users` immutable): `blocked` kaydı yalnızca `blockedBy` değiştirebilir,
+//             `pending -> accepted` geçişini yalnızca isteği alan taraf (`requesterUid != request.auth.uid`) yapabilir;
+//             `delete` taraflar (ancak `blocked` ise yalnızca `blockedBy`) veya `isAdmin()`.
+//     Fields (yalnızca bu 6 anahtar, tümü zorunlu):
+//       - users: list (required, 2 benzersiz sıralı UID, `pairId == users[0] + '_' + users[1]`, immutable)
+//       - status: string (required, enum: 'pending' | 'accepted' | 'blocked')
+//       - requesterUid: string (required, `in users`)
+//       - blockedBy: string | null (required; `status == 'blocked'` ise `in users`, değilse `null`)
+//       - createdAt: int (required, > 0, epoch ms)
+//       - updatedAt: int (required, > 0, epoch ms)
+//
+// 16. Collection: room_invites/{inviteId}
+//     Document ID: otomatik Firestore ID
+//     Access: `read` (`get` + `list`) yalnızca `fromUid` veya `toUid` olan doğrulanmış kullanıcılara veya `isAdmin()`;
+//             `create` doğrulanmış kullanıcı (`fromUid == request.auth.uid`, `toUid != request.auth.uid`, `status == 'pending'`);
+//             `update` yalnızca `fromUid` veya `toUid`, sadece `status` (`'accepted' | 'declined' | 'expired'`) değiştirilebilir
+//             (`fromUid`, `toUid`, `roomCode`, `createdAt` immutable);
+//             `delete` `fromUid`, `toUid` veya `isAdmin()`.
+//     Fields (yalnızca bu 10 anahtar, tümü zorunlu):
+//       - fromUid: string (required, 1..128 chars, immutable)
+//       - fromName: string (required, 1..40 chars)
+//       - fromFullTag: string (required, <= 32 chars)
+//       - fromAvatar: string (required, 1..16 chars)
+//       - toUid: string (required, 1..128 chars, != fromUid, immutable)
+//       - roomCode: string (required, size == 4, immutable)
+//       - gameId: string (required, <= 64 chars)
+//       - status: string (required, enum: 'pending' | 'accepted' | 'declined' | 'expired')
+//       - createdAt: int (required, > 0, immutable, epoch ms)
+//       - expiresAt: int (required, > createdAt, epoch ms)
+//
 // ===============================================================
 
 service cloud.firestore {
@@ -276,13 +337,17 @@ service cloud.firestore {
       return isAuthenticated() && request.auth.uid == userId;
     }
 
-    function isRegisteredVerifiedUser() {
+    function isVerifiedUser() {
       return isAuthenticated()
         && 'firebase' in request.auth.token
         && 'sign_in_provider' in request.auth.token.firebase
         && request.auth.token.firebase.sign_in_provider != 'anonymous'
         && 'email_verified' in request.auth.token
         && request.auth.token.email_verified == true;
+    }
+
+    function isRegisteredVerifiedUser() {
+      return isVerifiedUser();
     }
 
     function hasVerifiedEmail() {
@@ -346,7 +411,8 @@ service cloud.firestore {
     }
 
     function isHostOfRoomData(roomData) {
-      return 'hostId' in roomData && roomData.hostId == request.auth.uid;
+      return ('hostId' in roomData && roomData.hostId == request.auth.uid)
+        || ('hostUid' in roomData && roomData.hostUid == request.auth.uid);
     }
 
     // Üst oda belgesi mevcutsa ve çağıran kişi aktif oda kurucusuysa true döner
@@ -450,6 +516,9 @@ service cloud.firestore {
       return hasOnlyAllowedFields(data, [
           'roomCode',
           'hostId',
+          'hostUid',
+          'friendsOnly',
+          'invitedUids',
           'gameId',
           'status',
           'createdAt',
@@ -470,6 +539,9 @@ service cloud.firestore {
         && data.hostId is string
         && data.hostId.size() >= 1
         && data.hostId.size() <= 128
+        && (!('hostUid' in data) || (data.hostUid is string && data.hostUid.size() >= 1 && data.hostUid.size() <= 128))
+        && (!('friendsOnly' in data) || data.friendsOnly is bool)
+        && (!('invitedUids' in data) || (data.invitedUids is list && data.invitedUids.size() <= 100))
         && data.status in ['LOBBY', 'PLAYING', 'SCORING', 'FINISHED']
         && data.createdAt is int
         && data.createdAt > 0
@@ -876,6 +948,20 @@ service cloud.firestore {
         && (!('updatedBy' in data) || (data.updatedBy is string && data.updatedBy.size() <= 120));
     }
 
+    function isValidUserPresence(presence) {
+      return presence is map
+        && hasOnlyAllowedFields(presence, [
+          'roomCode',
+          'gameId',
+          'phase',
+          'friendsOnly'
+        ])
+        && (!('roomCode' in presence) || presence.roomCode == null || (presence.roomCode is string && presence.roomCode.size() >= 1 && presence.roomCode.size() <= 16))
+        && (!('gameId' in presence) || presence.gameId == null || (presence.gameId is string && presence.gameId.size() <= 64))
+        && (!('phase' in presence) || presence.phase == null || presence.phase in ['lobby', 'playing'])
+        && (!('friendsOnly' in presence) || presence.friendsOnly is bool);
+    }
+
     function isValidUserProfile(data, uid) {
       return data is map
         && hasOnlyAllowedFields(data, [
@@ -890,7 +976,8 @@ service cloud.firestore {
           'emailVerified',
           'createdAt',
           'lastSeenAt',
-          'privacy'
+          'privacy',
+          'presence'
         ])
         && data.keys().hasAll([
           'uid',
@@ -936,7 +1023,8 @@ service cloud.firestore {
         && hasOnlyAllowedFields(data.privacy, [
           'allowFriendRequests',
           'allowRoomInvites',
-          'showOnlineStatus'
+          'showOnlineStatus',
+          'friendJoinPolicy'
         ])
         && data.privacy.keys().hasAll([
           'allowFriendRequests',
@@ -945,7 +1033,9 @@ service cloud.firestore {
         ])
         && data.privacy.allowFriendRequests is bool
         && data.privacy.allowRoomInvites is bool
-        && data.privacy.showOnlineStatus is bool;
+        && data.privacy.showOnlineStatus is bool
+        && (!('friendJoinPolicy' in data.privacy) || data.privacy.friendJoinPolicy in ['direct', 'ask'])
+        && (!('presence' in data) || data.presence == null || isValidUserPresence(data.presence));
     }
 
     function isValidUserPrivateSync(data) {
@@ -992,6 +1082,150 @@ service cloud.firestore {
         && data.fullTag == data.username + '#' + data.tag
         && data.createdAt is int
         && data.createdAt > 0;
+    }
+
+    function isValidJoinRequest(data, roomCode, requesterUid) {
+      return data is map
+        && hasOnlyAllowedFields(data, [
+          'uid',
+          'displayName',
+          'fullTag',
+          'avatarId',
+          'hostUid',
+          'roomCode',
+          'status',
+          'createdAt',
+          'expiresAt'
+        ])
+        && data.keys().hasAll([
+          'uid',
+          'displayName',
+          'fullTag',
+          'avatarId',
+          'hostUid',
+          'roomCode',
+          'status',
+          'createdAt',
+          'expiresAt'
+        ])
+        && data.uid is string
+        && data.uid == requesterUid
+        && data.uid.size() >= 1
+        && data.uid.size() <= 128
+        && data.displayName is string
+        && data.displayName.size() >= 1
+        && data.displayName.size() <= 40
+        && data.fullTag is string
+        && data.fullTag.size() >= 1
+        && data.fullTag.size() <= 32
+        && data.avatarId is string
+        && data.avatarId.size() >= 1
+        && data.avatarId.size() <= 16
+        && data.hostUid is string
+        && data.hostUid.size() >= 1
+        && data.hostUid.size() <= 128
+        && data.roomCode is string
+        && data.roomCode == roomCode
+        && data.roomCode.size() == 4
+        && data.status is string
+        && data.status in ['pending', 'approved', 'declined']
+        && data.createdAt is int
+        && data.createdAt > 0
+        && data.expiresAt is int
+        && data.expiresAt > data.createdAt;
+    }
+
+    function isValidFriendshipDoc(data, pairId) {
+      return data is map
+        && hasOnlyAllowedFields(data, [
+          'users',
+          'status',
+          'requesterUid',
+          'blockedBy',
+          'createdAt',
+          'updatedAt'
+        ])
+        && data.keys().hasAll([
+          'users',
+          'status',
+          'requesterUid',
+          'blockedBy',
+          'createdAt',
+          'updatedAt'
+        ])
+        && data.users is list
+        && data.users.size() == 2
+        && data.users[0] is string
+        && data.users[0].size() >= 1
+        && data.users[0].size() <= 128
+        && data.users[1] is string
+        && data.users[1].size() >= 1
+        && data.users[1].size() <= 128
+        && data.users[0] < data.users[1]
+        && pairId == data.users[0] + '_' + data.users[1]
+        && data.status is string
+        && data.status in ['pending', 'accepted', 'blocked']
+        && data.requesterUid is string
+        && data.requesterUid in data.users
+        && (data.blockedBy == null || (data.blockedBy is string && data.blockedBy in data.users))
+        && ((data.status == 'blocked' && data.blockedBy != null) || (data.status != 'blocked' && data.blockedBy == null))
+        && data.createdAt is int
+        && data.createdAt > 0
+        && data.updatedAt is int
+        && data.updatedAt > 0;
+    }
+
+    function isValidRoomInvite(data) {
+      return data is map
+        && hasOnlyAllowedFields(data, [
+          'fromUid',
+          'fromName',
+          'fromFullTag',
+          'fromAvatar',
+          'toUid',
+          'roomCode',
+          'gameId',
+          'status',
+          'createdAt',
+          'expiresAt'
+        ])
+        && data.keys().hasAll([
+          'fromUid',
+          'fromName',
+          'fromFullTag',
+          'fromAvatar',
+          'toUid',
+          'roomCode',
+          'gameId',
+          'status',
+          'createdAt',
+          'expiresAt'
+        ])
+        && data.fromUid is string
+        && data.fromUid.size() >= 1
+        && data.fromUid.size() <= 128
+        && data.fromName is string
+        && data.fromName.size() >= 1
+        && data.fromName.size() <= 40
+        && data.fromFullTag is string
+        && data.fromFullTag.size() <= 32
+        && data.fromAvatar is string
+        && data.fromAvatar.size() >= 1
+        && data.fromAvatar.size() <= 16
+        && data.toUid is string
+        && data.toUid.size() >= 1
+        && data.toUid.size() <= 128
+        && data.fromUid != data.toUid
+        && data.roomCode is string
+        && data.roomCode.size() == 4
+        && data.gameId is string
+        && data.gameId.size() <= 64
+        && data.status is string
+        && data.status in ['pending', 'accepted', 'declined', 'expired']
+        && data.createdAt is int
+        && data.createdAt > 0
+        && data.expiresAt is int
+        && data.expiresAt > data.createdAt;
     }
 
     // ===============================================================
@@ -1083,6 +1317,39 @@ service cloud.firestore {
 
         allow delete: if isRoomHost(roomCode) || isAdmin();
       }
+
+      // ===============================================================
+      // Lobi Katılım İstekleri (`rooms/{roomCode}/join_requests/{requesterUid}`)
+      // ===============================================================
+      // "İzin İsteyerek Katıl" politikasına sahip oda kurucusuna gönderilen istekler.
+      // İstek sahibi yalnızca kendi dokümanını okuyabilir/oluşturabilir/yeniden pending yapabilir/silebilir;
+      // üst odanın kurucusu (`hostId` veya `hostUid`) bekleyen istekleri listeleyebilir ve onaylayıp/reddedebilir.
+      match /join_requests/{requesterUid} {
+        allow read: if isAdmin()
+          || (isVerifiedUser() && (requesterUid == request.auth.uid || isRoomHost(roomCode)));
+
+        allow create: if isVerifiedUser()
+          && requesterUid == request.auth.uid
+          && isValidJoinRequest(request.resource.data, roomCode, requesterUid)
+          && request.resource.data.status == 'pending';
+
+        allow update: if isVerifiedUser()
+          && isValidJoinRequest(request.resource.data, roomCode, requesterUid)
+          && areImmutableFieldsUnchanged(['uid', 'roomCode'])
+          && (
+            (
+              requesterUid == request.auth.uid
+              && request.resource.data.status == 'pending'
+            ) || (
+              isRoomHost(roomCode)
+              && request.resource.data.status in ['approved', 'declined']
+              && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['status'])
+            )
+          );
+
+        allow delete: if isAdmin()
+          || (isVerifiedUser() && (requesterUid == request.auth.uid || isRoomHost(roomCode)));
+      }
     }
 
     // ===============================================================
@@ -1118,10 +1385,12 @@ service cloud.firestore {
     // `isAdminDevice: true` yalnızca `isAdmin()`, `isRegistered: true` yalnızca `isRegisteredVerifiedUser()` için izinlidir.
     match /push_subscriptions/{subId} {
       allow get: if isAdmin()
-        || (isAuthenticated() && (resource == null || resource.data.uid == null || resource.data.uid == request.auth.uid));
+        || (isAuthenticated() && (resource == null || resource.data.uid == null || resource.data.uid == request.auth.uid))
+        || (isVerifiedUser() && resource != null && resource.data.isRegistered == true);
 
       allow list: if isAdmin()
-        || (isAuthenticated() && resource.data.uid == request.auth.uid);
+        || (isAuthenticated() && resource.data.uid == request.auth.uid)
+        || (isVerifiedUser() && resource.data.isRegistered == true);
 
       allow create: if isAuthenticated()
         && subId.size() >= 16
@@ -1223,11 +1492,11 @@ service cloud.firestore {
     match /users/{uid} {
       allow read: if isAuthenticated();
 
-      allow create: if isRegisteredVerifiedUser()
+      allow create: if isVerifiedUser()
         && request.auth.uid == uid
         && isValidUserProfile(request.resource.data, uid);
 
-      allow update: if isRegisteredVerifiedUser()
+      allow update: if isVerifiedUser()
         && request.auth.uid == uid
         && isValidUserProfile(request.resource.data, uid)
         && areImmutableFieldsUnchanged(['uid', 'createdAt']);
@@ -1236,14 +1505,14 @@ service cloud.firestore {
 
       // Kişisel bulut tercihleri ve oyun geçmişi (`users/{uid}/private/sync`)
       match /private/{docId} {
-        allow read: if isRegisteredVerifiedUser() && request.auth.uid == uid;
+        allow read: if isVerifiedUser() && request.auth.uid == uid;
 
-        allow create, update: if isRegisteredVerifiedUser()
+        allow create, update: if isVerifiedUser()
           && request.auth.uid == uid
           && docId == 'sync'
           && isValidUserPrivateSync(request.resource.data);
 
-        allow delete: if isAdmin() || (isRegisteredVerifiedUser() && request.auth.uid == uid);
+        allow delete: if isAdmin() || (isVerifiedUser() && request.auth.uid == uid);
       }
     }
 
@@ -1255,7 +1524,7 @@ service cloud.firestore {
     match /handles/{handleKey} {
       allow read: if isAuthenticated();
 
-      allow create: if isRegisteredVerifiedUser()
+      allow create: if isVerifiedUser()
         && !exists(/databases/$(database)/documents/handles/$(handleKey))
         && isValidHandleDoc(request.resource.data, handleKey)
         && request.resource.data.uid == request.auth.uid;
@@ -1264,6 +1533,97 @@ service cloud.firestore {
 
       allow delete: if isAdmin()
         || (isAuthenticated() && resource.data.uid == request.auth.uid);
+    }
+
+    // ===============================================================
+    // Arkadaşlık İlişkileri & Engelleme (`friendships/{pairId}`)
+    // ===============================================================
+    // Deterministik `uidA_uidB` anahtarıyla çift yönlü arkadaşlık, bekleyen istek ve engelleme kaydı.
+    // Engellenen taraf asla engeli kaldıramaz, değiştiremez veya silemez; yalnızca `blockedBy` işlem yapabilir.
+    match /friendships/{pairId} {
+      allow get: if isAdmin()
+        || (
+          isVerifiedUser()
+          && (
+            (resource != null && request.auth.uid in resource.data.users)
+            || (resource == null && pairId.split('_').size() == 2 && request.auth.uid in pairId.split('_'))
+          )
+        );
+
+      allow list: if isAdmin()
+        || (isVerifiedUser() && request.auth.uid in resource.data.users);
+
+      allow create: if isVerifiedUser()
+        && isValidFriendshipDoc(request.resource.data, pairId)
+        && request.auth.uid in request.resource.data.users
+        && (
+          (
+            request.resource.data.status == 'pending'
+            && request.resource.data.requesterUid == request.auth.uid
+            && request.resource.data.blockedBy == null
+          ) || (
+            request.resource.data.status == 'blocked'
+            && request.resource.data.blockedBy == request.auth.uid
+          )
+        );
+
+      allow update: if isVerifiedUser()
+        && isValidFriendshipDoc(request.resource.data, pairId)
+        && request.auth.uid in resource.data.users
+        && request.resource.data.users == resource.data.users
+        && (
+          (
+            // Engelli kayıtta yalnızca engelleyen kişi işlem yapabilir (ve tek taraflı accepted'a çeviremez)
+            resource.data.status == 'blocked'
+            && resource.data.blockedBy == request.auth.uid
+            && request.resource.data.status == 'blocked'
+            && request.resource.data.blockedBy == request.auth.uid
+          ) || (
+            // Bekleyen isteği yalnızca alıcı taraf kabul edebilir
+            resource.data.status == 'pending'
+            && request.resource.data.status == 'accepted'
+            && resource.data.requesterUid != request.auth.uid
+            && request.resource.data.blockedBy == null
+            && areImmutableFieldsUnchanged(['users', 'requesterUid', 'createdAt'])
+          ) || (
+            // Engelli olmayan her iki taraf da karşı tarafı engelleyebilir
+            resource.data.status != 'blocked'
+            && request.resource.data.status == 'blocked'
+            && request.resource.data.blockedBy == request.auth.uid
+          )
+        );
+
+      allow delete: if isAdmin()
+        || (
+          isVerifiedUser()
+          && request.auth.uid in resource.data.users
+          && (resource.data.status != 'blocked' || resource.data.blockedBy == request.auth.uid)
+        );
+    }
+
+    // ===============================================================
+    // Oda Davetleri (`room_invites/{inviteId}`)
+    // ===============================================================
+    // Yalnızca davet eden (`fromUid`) ve davet edilen (`toUid`) doğrulanmış kullanıcılar erişebilir.
+    match /room_invites/{inviteId} {
+      allow read: if isAdmin()
+        || (isVerifiedUser() && (resource.data.fromUid == request.auth.uid || resource.data.toUid == request.auth.uid));
+
+      allow create: if isVerifiedUser()
+        && isValidRoomInvite(request.resource.data)
+        && request.resource.data.fromUid == request.auth.uid
+        && request.resource.data.toUid != request.auth.uid
+        && request.resource.data.status == 'pending';
+
+      allow update: if isVerifiedUser()
+        && (resource.data.toUid == request.auth.uid || resource.data.fromUid == request.auth.uid)
+        && isValidRoomInvite(request.resource.data)
+        && areImmutableFieldsUnchanged(['fromUid', 'toUid', 'roomCode', 'createdAt'])
+        && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['status'])
+        && request.resource.data.status in ['accepted', 'declined', 'expired'];
+
+      allow delete: if isAdmin()
+        || (isVerifiedUser() && (resource.data.fromUid == request.auth.uid || resource.data.toUid == request.auth.uid));
     }
 
     // ===============================================================

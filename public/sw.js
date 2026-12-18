@@ -1,4 +1,4 @@
-const SW_VERSION = '2.9.0';
+const SW_VERSION = '2.9.5';
 
 self.addEventListener('install', () => {
   // Yeni sürüm algılandı, kullanıcı "Güncelle" diyene kadar bekle
@@ -97,11 +97,22 @@ self.addEventListener('notificationclick', (event) => {
           if ('focus' in client) {
             await client.focus();
           }
-          if ('navigate' in client && client.url !== targetUrl) {
-            try {
-              await client.navigate(targetUrl);
-            } catch {
-              // Yönlendirme desteklenmiyorsa mevcut pencerede kal
+          if (client.url !== targetUrl) {
+            let navigated = false;
+            if ('navigate' in client) {
+              try {
+                await client.navigate(targetUrl);
+                navigated = true;
+              } catch {
+                navigated = false;
+              }
+            }
+            if (!navigated && 'postMessage' in client) {
+              try {
+                client.postMessage({ type: 'PUSH_NAVIGATE', url: targetUrl });
+              } catch {
+                // Yönlendirme desteklenmiyorsa mevcut pencerede kal
+              }
             }
           }
           return client;

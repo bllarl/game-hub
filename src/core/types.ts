@@ -15,11 +15,23 @@ export interface GameOutcome {
 }
 
 export type AuthProviderKind = 'google' | 'password';
+export type FriendJoinPolicy = 'direct' | 'ask';
+export type FriendshipStatus = 'pending' | 'accepted' | 'blocked';
+export type RoomInviteStatus = 'pending' | 'accepted' | 'declined' | 'expired';
+export type JoinRequestStatus = 'pending' | 'approved' | 'declined';
 
 export interface UserPrivacySettings {
   allowFriendRequests: boolean;
   allowRoomInvites: boolean;
   showOnlineStatus: boolean;
+  friendJoinPolicy: FriendJoinPolicy;
+}
+
+export interface UserPresenceState {
+  roomCode: string | null;
+  gameId: string | null;
+  phase: 'lobby' | 'playing' | null;
+  friendsOnly?: boolean;
 }
 
 export interface UserProfile {
@@ -35,6 +47,43 @@ export interface UserProfile {
   createdAt: number;
   lastSeenAt: number;
   privacy: UserPrivacySettings;
+  presence?: UserPresenceState;
+}
+
+export interface FriendshipDoc {
+  id: string;
+  users: [string, string];
+  status: FriendshipStatus;
+  requesterUid: string;
+  blockedBy?: string | null;
+  createdAt: number;
+  updatedAt: number;
+}
+
+export interface RoomInviteDoc {
+  id: string;
+  fromUid: string;
+  fromName: string;
+  fromFullTag: string;
+  fromAvatar: string;
+  toUid: string;
+  roomCode: string;
+  gameId: string;
+  status: RoomInviteStatus;
+  createdAt: number;
+  expiresAt: number;
+}
+
+export interface JoinRequestDoc {
+  uid: string;
+  displayName: string;
+  fullTag: string;
+  avatarId: string;
+  hostUid: string;
+  roomCode: string;
+  status: JoinRequestStatus;
+  createdAt: number;
+  expiresAt: number;
 }
 
 export interface UserPrivateSync {
@@ -175,6 +224,9 @@ export interface MarathonState {
 export interface Room {
   roomCode: string;
   hostId: string;
+  hostUid?: string;
+  friendsOnly?: boolean;
+  invitedUids?: string[];
   gameId: string;
   status: RoomStatus;
   createdAt: number;

@@ -50,6 +50,7 @@ export function ProfileModal({
     allowFriendRequests: true,
     allowRoomInvites: true,
     showOnlineStatus: true,
+    friendJoinPolicy: 'ask',
   });
 
   const [checkingHandle, setCheckingHandle] = useState(false);
@@ -421,6 +422,56 @@ export function ProfileModal({
                 />
               </label>
             ))}
+
+            {/* Lobideyken Arkadaşlarımın Katılımı */}
+            <div className="pt-2.5 mt-1 border-t border-zinc-200/80 dark:border-zinc-800 space-y-2">
+              <div className="text-[11px] font-extrabold text-zinc-700 dark:text-zinc-300">
+                Lobideyken Arkadaşlarımın Katılımı
+              </div>
+              <div className="grid grid-cols-1 gap-1.5">
+                <button
+                  type="button"
+                  onClick={() => {
+                    sound.select();
+                    setPrivacy((prev) => ({ ...prev, friendJoinPolicy: 'ask' }));
+                  }}
+                  className={`text-left p-2.5 rounded-xl border transition cursor-pointer ${
+                    privacy.friendJoinPolicy === 'ask'
+                      ? 'bg-indigo-500/12 border-indigo-500 text-zinc-900 dark:text-white'
+                      : 'bg-white/70 dark:bg-zinc-950/60 border-zinc-200 dark:border-zinc-800 text-zinc-700 dark:text-zinc-300 hover:border-zinc-400'
+                  }`}
+                >
+                  <div className="text-xs font-extrabold">
+                    🙋 İzin İstesin (Önerilen)
+                  </div>
+                  <div className="text-[11px] text-zinc-500 dark:text-zinc-400 leading-snug mt-0.5">
+                    Arkadaşların lobiden girmek isterse sana onay bildirimi gelir.
+                  </div>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    sound.select();
+                    setPrivacy((prev) => ({ ...prev, friendJoinPolicy: 'direct' }));
+                  }}
+                  className={`text-left p-2.5 rounded-xl border transition cursor-pointer ${
+                    privacy.friendJoinPolicy === 'direct'
+                      ? 'bg-emerald-500/12 border-emerald-500 text-zinc-900 dark:text-white'
+                      : 'bg-white/70 dark:bg-zinc-950/60 border-zinc-200 dark:border-zinc-800 text-zinc-700 dark:text-zinc-300 hover:border-zinc-400'
+                  }`}
+                >
+                  <div className="text-xs font-extrabold">
+                    🚪 Doğrudan Girebilsin
+                  </div>
+                  <div className="text-[11px] text-zinc-500 dark:text-zinc-400 leading-snug mt-0.5">
+                    Arkadaşların açık lobine onay beklemeden katılabilir.
+                  </div>
+                </button>
+              </div>
+              <p className="text-[10px] text-zinc-500 dark:text-zinc-400 leading-snug">
+                Oda daveti veya davet linkiyle gelenler her zaman doğrudan katılır.
+              </p>
+            </div>
           </div>
 
           {/* Aktif Oda Çıkış Onayı */}

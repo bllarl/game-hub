@@ -322,6 +322,36 @@ export function GamePodium({
   const teamWinners = isTeamOutcome ? sorted.filter((p) => winnerSet.has(p.uid)) : [];
   const teamOthers = isTeamOutcome ? sorted.filter((p) => !winnerSet.has(p.uid)) : [];
 
+  const renderQuickAddButton = (targetUid: string, targetName: string) => {
+    const state = matchSummaryCtx.getFriendQuickAddState?.(targetUid) || 'none';
+    if (state === 'none') return null;
+    if (state === 'pending') {
+      return (
+        <span
+          title="Arkadaşlık isteği bekliyor"
+          className="inline-flex items-center justify-center px-1.5 py-0.5 rounded-full bg-amber-500/20 text-amber-800 dark:text-amber-300 text-[10px] font-black shrink-0"
+        >
+          ⏳
+        </span>
+      );
+    }
+    return (
+      <button
+        type="button"
+        onClick={(e) => {
+          e.stopPropagation();
+          sound.select();
+          matchSummaryCtx.onQuickAddFriend?.(targetUid);
+        }}
+        title={`${targetName} oyuncusunu arkadaş ekle`}
+        aria-label={`${targetName} oyuncusunu arkadaş ekle`}
+        className="w-5 h-5 rounded-full bg-indigo-500/20 hover:bg-indigo-500/35 text-indigo-700 dark:text-indigo-200 text-[11px] font-black inline-flex items-center justify-center transition cursor-pointer shrink-0"
+      >
+        ➕
+      </button>
+    );
+  };
+
   return (
     <div className="space-y-6 text-center animate-pop-in">
       <div className="space-y-1">
@@ -368,6 +398,7 @@ export function GamePodium({
                       ({scores[p.uid]})
                     </span>
                   )}
+                  {renderQuickAddButton(p.uid, p.name)}
                 </span>
               ))}
             </div>
@@ -379,9 +410,10 @@ export function GamePodium({
               {teamOthers.map((p) => (
                 <span
                   key={p.uid}
-                  className="px-2.5 py-0.5 rounded-full bg-white dark:bg-zinc-900 border border-zinc-200 dark:border-zinc-700 font-semibold text-zinc-800 dark:text-zinc-200"
+                  className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full bg-white dark:bg-zinc-900 border border-zinc-200 dark:border-zinc-700 font-semibold text-zinc-800 dark:text-zinc-200"
                 >
-                  {p.avatar || '🎮'} {p.name}
+                  <span>{p.avatar || '🎮'} {p.name}</span>
+                  {renderQuickAddButton(p.uid, p.name)}
                 </span>
               ))}
             </div>
@@ -417,9 +449,12 @@ export function GamePodium({
                       >
                         {avatarDisplay}
                       </div>
-                      <span className="mt-1.5 text-xs sm:text-sm font-extrabold text-zinc-900 dark:text-white truncate max-w-[96px] sm:max-w-[128px]">
-                        {slot.player.name}
-                      </span>
+                      <div className="mt-1.5 flex items-center justify-center gap-1 max-w-[116px] sm:max-w-[144px]">
+                        <span className="text-xs sm:text-sm font-extrabold text-zinc-900 dark:text-white truncate">
+                          {slot.player.name}
+                        </span>
+                        {renderQuickAddButton(slot.player.uid, slot.player.name)}
+                      </div>
                     </div>
 
                     <div
@@ -446,10 +481,11 @@ export function GamePodium({
                   key={p.uid}
                   className="flex justify-between items-center px-4 py-3 rounded-2xl bg-zinc-100 dark:bg-[#27272a] border border-zinc-200 dark:border-zinc-700/80 text-sm"
                 >
-                  <span className="font-bold text-zinc-900 dark:text-white flex items-center gap-2">
+                  <span className="font-bold text-zinc-900 dark:text-white flex items-center gap-2 min-w-0">
                     <span className="text-xs font-mono text-zinc-500 w-5">{i + 4}.</span>
                     <span>{p.avatar || '🎮'}</span>
-                    <span>{p.name}</span>
+                    <span className="truncate">{p.name}</span>
+                    {renderQuickAddButton(p.uid, p.name)}
                   </span>
                   <span className={`font-mono font-extrabold ${SCORE_TEXT_STYLES[accent]}`}>
                     {scores?.[p.uid] || 0} {unitLabel}

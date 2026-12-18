@@ -8,6 +8,18 @@ export interface ReleaseNote {
 
 export const RELEASES: ReleaseNote[] = [
 {
+    version: '2.9.5',
+    date: '18.12.2026',
+    title: '👥 Arkadaşlık Sistemi, Canlı Durum & Bildirimli Oda Daveti',
+    highlights: [
+      '👥 Arkadaş Ekleme: İster isim#XXXX etiketiyle ara, ister paylaşılabilir arkadaş linkini gönder, istersen de aynı odadaki ya da podyumdaki kayıtlı oyunculara tek tıkla (➕) istek at.',
+      '🟢 Canlı Çevrimiçi Durumu: Arkadaş listende kimin çevrimiçi, hangi oyunun lobisinde ya da maçta olduğunu anlık gör; istersen gizlilik ayarlarından durumunu gizle.',
+      '📨 Bildirimli Oda Daveti: Odandayken arkadaşlarını tek dokunuşla davet et — uygulama içi canlı kartla ve telefon/tarayıcı bildirimiyle doğrudan odana katılsınlar.',
+      '🚪 Ayarlanabilir Lobi Katılım İzni: Profil gizliliğinden arkadaşlarının açık lobine izin isteyerek mi (🙋 Önerilen) yoksa doğrudan mı (🚪) gireceğini seç.',
+      '🔒 Sadece Arkadaşlara Özel Oda: Oda kurarken veya lobide tek tıkla kilidi aç, odanı yalnızca arkadaşlarına ve davet ettiğin oyunculara özel tut.',
+    ],
+},
+{
     version: '2.9.0',
     date: '18.12.2026',
     title: '👤 Hesapla Giriş, #XXXX Oyuncu Etiketi & Bulut Senkronu',

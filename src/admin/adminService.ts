@@ -1026,6 +1026,8 @@ export function subscribeRegisteredUsers(
               allowFriendRequests: privacyRaw.allowFriendRequests !== false,
               allowRoomInvites: privacyRaw.allowRoomInvites !== false,
               showOnlineStatus: privacyRaw.showOnlineStatus !== false,
+              friendJoinPolicy:
+                privacyRaw.friendJoinPolicy === 'direct' ? ('direct' as const) : ('ask' as const),
             },
           };
         })

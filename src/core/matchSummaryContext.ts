@@ -16,6 +16,8 @@ export interface MatchSummaryContextValue {
   marathonGames?: string[];
   outcome?: GameOutcome | null;
   onOpenFeedback?: (options?: FeedbackOpenOptions) => void;
+  getFriendQuickAddState?: (targetUid: string) => 'add' | 'pending' | 'none';
+  onQuickAddFriend?: (targetUid: string) => void;
 }
 
 export const MatchSummaryContext = createContext<MatchSummaryContextValue>({

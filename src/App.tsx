@@ -19,6 +19,7 @@ import type {
   PlayerPresenceStatus,
   ReactionEvent,
   RoomStatus,
+  UserProfile,
 } from './core/types';
 import {
   buildMarathonMatchFacts,
@@ -30,9 +31,23 @@ import {
   MatchSummaryContext,
   type MatchSummaryContextValue,
 } from './core/matchSummaryContext';
-import { getRoomCodeFromUrl, useRoom } from './core/useRoom';
+import {
+  clearUrlQueryParams,
+  getAddFriendTagFromUrl,
+  getRoomCodeFromUrl,
+  getSocialTabFromUrl,
+  isInviteLinkFromUrl,
+  useRoom,
+} from './core/useRoom';
 import { useAdminAuth } from './core/useAdminAuth';
 import { useAuth } from './core/useAuth';
+import { usePresence } from './core/usePresence';
+import { useFriends } from './core/useFriends';
+import { parseAddFriendTag } from './core/socialRules';
+import {
+  FriendsModal,
+  type FriendsModalTab,
+} from './core/components/FriendsModal';
 import { useAppConfig, type ResolvedGamePlugin } from './core/useAppConfig';
 import {
   getReactionImageSrc,
@@ -1066,6 +1081,33 @@ export default function App({
   const userAuth = useAuth();
   const [entryTab, setEntryTab] = useState<'guest' | 'account'>('guest');
   const [profileModalOpen, setProfileModalOpen] = useState(false);
+  const [friendsModal, setFriendsModal] = useState<{
+    open: boolean;
+    tab: FriendsModalTab;
+  }>({ open: false, tab: 'friends' });
+  const [createFriendsOnly, setCreateFriendsOnly] = useState(false);
+  const [urlInviteFlag, setUrlInviteFlag] = useState<boolean>(() =>
+    isInviteLinkFromUrl()
+  );
+  const [pendingAddTag, setPendingAddTag] = useState<string | null>(() => {
+    const fromUrl = getAddFriendTagFromUrl();
+    if (fromUrl) {
+      try {
+        sessionStorage.setItem('gamehub_pending_add_tag', fromUrl);
+      } catch {
+        // ignore
+      }
+      return fromUrl;
+    }
+    try {
+      return sessionStorage.getItem('gamehub_pending_add_tag');
+    } catch {
+      return null;
+    }
+  });
+  const [pendingAddTarget, setPendingAddTarget] = useState<UserProfile | null>(null);
+  const [pendingAddError, setPendingAddError] = useState<string | null>(null);
+  const [pendingAddLoading, setPendingAddLoading] = useState(false);
   const [showDraftGames, setShowDraftGames] = useState(false);
   const [comingSoonToast, setComingSoonToast] = useState<string | null>(null);
   const comingSoonToastTimerRef = useRef<number | null>(null);
@@ -1139,6 +1181,7 @@ export default function App({
     skipMarathonGame,
     finishMarathonEarly,
     setMarathonMatchSummary,
+    setRoomFriendsOnly,
   } = useRoom({
     maxPlayersPerRoom: maxRoomPlayers,
     hostTimeoutSec: appConfig.room.hostTimeoutSec,
@@ -1174,6 +1217,7 @@ export default function App({
   } = useVoiceChat(room, uid);
 
   useWakeLock(room?.status === 'PLAYING');
+  usePresence(room);
 
   const [theme, setTheme] = useState<ThemeMode>(() => getInitialTheme());
   const [playerName, setPlayerName] = useState<string>(() => {
@@ -1331,6 +1375,142 @@ export default function App({
     isAdminDevice: adminAuth.isAdmin,
     isRegistered: userAuth.isRegistered,
   });
+
+  const getGameDisplayName = (gameId: string): string => {
+    if (!gameId) return 'Lobi';
+    const resolved = getResolvedGame(gameId);
+    return resolved ? getDisplayGameTitle(resolved.name) : 'Oyun';
+  };
+
+  async function handleDirectJoinRoom(targetCode: string): Promise<boolean> {
+    const cleanCode = targetCode.trim().toUpperCase();
+    if (cleanCode.length !== 4) return false;
+    if (room && room.roomCode === cleanCode) return true;
+
+    if (inVoice) {
+      await leaveVoice();
+    }
+    if (room) {
+      await leaveRoom();
+    }
+
+    const identity =
+      userAuth.isRegistered && userAuth.profile
+        ? { isRegistered: true, fullTag: userAuth.profile.fullTag }
+        : { isRegistered: false };
+
+    const nameToUse =
+      effectiveDisplayName.trim() || userAuth.profile?.displayName || 'Oyuncu';
+    setJoinCode(cleanCode);
+    return joinRoom(cleanCode, nameToUse, effectiveAvatar, identity);
+  }
+
+  const friends = useFriends({
+    room,
+    onAutoJoinRoom: handleDirectJoinRoom,
+  });
+
+  function clearPendingAddFlow() {
+    setPendingAddTag(null);
+    setPendingAddTarget(null);
+    setPendingAddError(null);
+    setPendingAddLoading(false);
+    clearUrlQueryParams(['add']);
+    try {
+      sessionStorage.removeItem('gamehub_pending_add_tag');
+    } catch {
+      // ignore
+    }
+  }
+
+  // `/?social=requests` linkinden veya bildirimden gelindiğinde Arkadaşlar modalını İstekler sekmesinde aç
+  useEffect(() => {
+    if (!userAuth.isRegistered || !userAuth.profile) return;
+    const socialParam = getSocialTabFromUrl();
+    if (socialParam === 'requests' || socialParam === 'friends' || socialParam === 'add') {
+      setFriendsModal({ open: true, tab: socialParam });
+      clearUrlQueryParams(['social']);
+    }
+  }, [userAuth.isRegistered, userAuth.profile?.uid]);
+
+  // `/?add=isim-5454` arkadaş linkini kayıtlı kullanıcıda tek okumada çöz
+  useEffect(() => {
+    if (!pendingAddTag || !userAuth.isRegistered || !userAuth.profile) return;
+    let cancelled = false;
+    setPendingAddLoading(true);
+    setPendingAddError(null);
+    setPendingAddTarget(null);
+
+    void friends.lookupUserByTag(pendingAddTag).then((res) => {
+      if (cancelled) return;
+      setPendingAddLoading(false);
+      if (res.user) {
+        setPendingAddTarget(res.user);
+      } else {
+        setPendingAddError(res.error || 'Oyuncu bulunamadı.');
+      }
+    });
+
+    return () => {
+      cancelled = true;
+    };
+  }, [pendingAddTag, userAuth.isRegistered, userAuth.profile?.uid, friends.lookupUserByTag]);
+
+  // Service Worker bildirim tıklamasında açık PWA penceresinde yönlendirme mesajını yakala
+  useEffect(() => {
+    if (typeof navigator === 'undefined' || !('serviceWorker' in navigator)) return;
+    const onSwMessage = (event: MessageEvent) => {
+      const data = event.data as { type?: string; url?: string } | undefined;
+      if (!data || data.type !== 'PUSH_NAVIGATE' || typeof data.url !== 'string') return;
+      try {
+        const parsed = new URL(data.url, window.location.origin);
+        const social = parsed.searchParams.get('social');
+        if (
+          userAuth.isRegistered &&
+          (social === 'requests' || social === 'friends' || social === 'add')
+        ) {
+          setFriendsModal({ open: true, tab: social });
+        }
+        const targetRoom = parsed.searchParams.get('room')?.trim().toUpperCase();
+        const isInv = parsed.searchParams.get('invite') === '1';
+        if (targetRoom && targetRoom.length === 4) {
+          setJoinCode(targetRoom);
+          setUrlInviteFlag(isInv);
+          if (isInv && userAuth.isRegistered && userAuth.profile) {
+            void handleDirectJoinRoom(targetRoom);
+          }
+        }
+      } catch {
+        // ignore invalid url
+      }
+    };
+    navigator.serviceWorker.addEventListener('message', onSwMessage);
+    return () => {
+      navigator.serviceWorker.removeEventListener('message', onSwMessage);
+    };
+  }, [userAuth.isRegistered, userAuth.profile?.uid, room?.roomCode]);
+
+  const getFriendQuickAddState = (targetUid: string): 'add' | 'pending' | 'none' => {
+    if (!userAuth.isRegistered || !userAuth.profile || !uid) return 'none';
+    if (!targetUid || targetUid === uid) return 'none';
+    const roomPlayer = room?.players?.[targetUid] || room?.spectators?.[targetUid];
+    if (!roomPlayer?.isRegistered) return 'none';
+    const rel = friends.relationByUid[targetUid];
+    if (rel?.status === 'accepted' || rel?.status === 'blocked') return 'none';
+    if (rel?.status === 'pending') return 'pending';
+    return 'add';
+  };
+
+  const handleQuickAddFriend = (targetUid: string) => {
+    void friends.sendFriendRequest(targetUid).then((res) => {
+      if (res.ok) {
+        sound.correct(1);
+      } else {
+        sound.wrong();
+        showFeedbackToast(`⚠️ ${res.message}`);
+      }
+    });
+  };
 
   useEffect(() => {
     try {
@@ -1849,7 +2029,7 @@ export default function App({
       : null;
 
   function getInviteUrl(code: string): string {
-    return `${window.location.origin}${window.location.pathname}?room=${code}`;
+    return `${window.location.origin}${window.location.pathname}?room=${code}&invite=1`;
   }
 
   function handleCopyInvite(code: string) {
@@ -2071,6 +2251,287 @@ export default function App({
           onConfirmLogout={handleAccountLogout}
         />
       )}
+
+      {userAuth.isRegistered && userAuth.profile && (
+        <FriendsModal
+          open={friendsModal.open}
+          initialTab={friendsModal.tab}
+          onClose={() => setFriendsModal((prev) => ({ ...prev, open: false }))}
+          myProfile={userAuth.profile}
+          currentRoom={room}
+          nowTick={friends.nowTick}
+          resolveAvatar={resolveDisplayAvatar}
+          getGameName={getGameDisplayName}
+          acceptedFriends={friends.acceptedFriends}
+          incomingFriendRequests={friends.incomingFriendRequests}
+          outgoingFriendRequests={friends.outgoingFriendRequests}
+          blockedUsers={friends.blockedUsers}
+          incomingRoomInvites={friends.incomingRoomInvites}
+          relationByUid={friends.relationByUid}
+          getInviteCooldownSeconds={friends.getInviteCooldownSeconds}
+          onLookupByTag={friends.lookupUserByTag}
+          onSendFriendRequest={friends.sendFriendRequest}
+          onAcceptFriendRequest={friends.acceptFriendRequest}
+          onDeclineOrCancelFriendRequest={friends.declineOrCancelFriendRequest}
+          onRemoveFriend={friends.removeFriend}
+          onBlockUser={friends.blockUser}
+          onUnblockUser={friends.unblockUser}
+          onSendRoomInvite={friends.sendRoomInvite}
+          onAcceptRoomInvite={friends.acceptRoomInvite}
+          onDeclineRoomInvite={friends.declineRoomInvite}
+          onDirectJoinRoom={async (code) => {
+            await handleDirectJoinRoom(code);
+          }}
+          onRequestJoinLobby={friends.requestJoinFriendLobby}
+        />
+      )}
+
+      {/* CANLI SOSYAL BİLDİRİM KARTLARI (ODA DAVETİ / HOST KATILIM İSTEĞİ / BEKLEME DURUMU / BİLDİRİM) */}
+      {(friends.visibleToastInvites.length > 0 ||
+        friends.incomingJoinRequests.length > 0 ||
+        friends.pendingJoinRequest ||
+        friends.notice) && (
+        <div className="fixed top-[calc(0.75rem+env(safe-area-inset-top))] inset-x-3 sm:inset-x-auto sm:right-4 z-[95] flex flex-col gap-2 w-auto sm:w-[360px] max-w-[calc(100vw-1.5rem)] pointer-events-none">
+          {/* Bekleyen Lobi Katılım İsteği (İsteyen Taraf) */}
+          {friends.pendingJoinRequest && (
+            <div className="pointer-events-auto p-3.5 rounded-2xl bg-zinc-900/95 text-white border border-indigo-400/50 shadow-2xl backdrop-blur-md flex items-center justify-between gap-2.5 animate-fade-in-up">
+              <div className="min-w-0">
+                <div className="text-xs font-extrabold truncate">
+                  ⏳ {friends.pendingJoinRequest.hostName} onayı bekleniyor...
+                </div>
+                <div className="text-[11px] text-zinc-300 font-mono">
+                  Oda: {friends.pendingJoinRequest.roomCode}
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => {
+                  sound.select();
+                  void friends.cancelPendingJoinRequest();
+                }}
+                className="px-2.5 py-1 rounded-xl bg-white/15 hover:bg-white/25 text-[11px] font-extrabold shrink-0 cursor-pointer"
+              >
+                İptal
+              </button>
+            </div>
+          )}
+
+          {/* Gelen Lobi Katılım İstekleri (Host'a) */}
+          {friends.incomingJoinRequests.slice(0, 2).map((req) => (
+            <div
+              key={req.uid}
+              className="pointer-events-auto p-3.5 rounded-2xl bg-white/95 dark:bg-zinc-900/95 text-zinc-900 dark:text-white border border-emerald-400/60 shadow-2xl backdrop-blur-md space-y-2.5 animate-fade-in-up"
+            >
+              <div className="flex items-center gap-2.5 min-w-0">
+                <span className="w-9 h-9 rounded-xl bg-emerald-500/15 border border-emerald-400/40 flex items-center justify-center text-lg shrink-0">
+                  {resolveDisplayAvatar(req.avatarId)}
+                </span>
+                <div className="min-w-0">
+                  <div className="text-xs font-black truncate">
+                    🚪 {req.displayName}{' '}
+                    {req.fullTag && (
+                      <span className="font-mono font-bold text-indigo-600 dark:text-indigo-400">
+                        ({req.fullTag})
+                      </span>
+                    )}
+                  </div>
+                  <div className="text-[11px] text-zinc-600 dark:text-zinc-300">
+                    odana katılmak istiyor
+                  </div>
+                </div>
+              </div>
+              <div className="flex items-center gap-2">
+                <button
+                  type="button"
+                  onClick={() => {
+                    sound.correct(1);
+                    void friends.approveJoinRequest(req);
+                  }}
+                  className="flex-1 py-1.5 px-3 rounded-xl bg-emerald-500 hover:bg-emerald-400 text-zinc-950 text-xs font-extrabold cursor-pointer"
+                >
+                  ✅ Kabul Et
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    sound.select();
+                    void friends.declineJoinRequest(req);
+                  }}
+                  className="py-1.5 px-3 rounded-xl bg-zinc-200 dark:bg-zinc-800 hover:bg-rose-500/20 hover:text-rose-600 text-xs font-extrabold cursor-pointer"
+                >
+                  ❌ Reddet
+                </button>
+              </div>
+            </div>
+          ))}
+
+          {/* Gelen Oda Davetleri */}
+          {friends.visibleToastInvites.slice(0, 2).map((inv) => (
+            <div
+              key={inv.id}
+              className="pointer-events-auto p-3.5 rounded-2xl bg-white/95 dark:bg-zinc-900/95 text-zinc-900 dark:text-white border border-indigo-400/60 shadow-2xl backdrop-blur-md space-y-2.5 animate-fade-in-up"
+            >
+              <div className="flex items-center justify-between gap-2 min-w-0">
+                <div className="flex items-center gap-2.5 min-w-0">
+                  <span className="w-9 h-9 rounded-xl bg-indigo-500/15 border border-indigo-400/40 flex items-center justify-center text-lg shrink-0">
+                    {resolveDisplayAvatar(inv.fromAvatar)}
+                  </span>
+                  <div className="min-w-0">
+                    <div className="text-xs font-black truncate">
+                      🎮 {inv.fromName} seni{' '}
+                      <span className="font-mono text-indigo-600 dark:text-indigo-300">
+                        {inv.roomCode}
+                      </span>{' '}
+                      odasına davet etti
+                    </div>
+                    {inv.gameId && (
+                      <div className="text-[11px] text-zinc-500 dark:text-zinc-400 truncate">
+                        Oyun: {getGameDisplayName(inv.gameId)}
+                      </div>
+                    )}
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => friends.dismissInviteToast(inv.id)}
+                  aria-label="Kapat"
+                  className="w-6 h-6 rounded-full hover:bg-zinc-200 dark:hover:bg-zinc-800 text-[10px] font-black shrink-0 cursor-pointer"
+                >
+                  ✕
+                </button>
+              </div>
+              <div className="flex items-center gap-2">
+                <button
+                  type="button"
+                  onClick={() => {
+                    sound.swoosh();
+                    void friends.acceptRoomInvite(inv);
+                  }}
+                  className="flex-1 py-1.5 px-3 rounded-xl bg-emerald-500 hover:bg-emerald-400 text-zinc-950 text-xs font-extrabold cursor-pointer"
+                >
+                  Katıl
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    sound.select();
+                    void friends.declineRoomInvite(inv.id);
+                  }}
+                  className="py-1.5 px-3 rounded-xl bg-zinc-200 dark:bg-zinc-800 hover:bg-zinc-300 dark:hover:bg-zinc-700 text-xs font-extrabold cursor-pointer"
+                >
+                  Reddet
+                </button>
+              </div>
+            </div>
+          ))}
+
+          {/* Sosyal Geri Bildirim Toast'ı */}
+          {friends.notice && (
+            <div
+              role="status"
+              aria-live="polite"
+              className={`pointer-events-auto px-3.5 py-2.5 rounded-2xl border shadow-xl backdrop-blur-md text-xs font-extrabold flex items-center justify-between gap-2 animate-fade-in-up ${
+                friends.notice.kind === 'error'
+                  ? 'bg-rose-600 text-white border-rose-400/50'
+                  : friends.notice.kind === 'success'
+                  ? 'bg-emerald-600 text-white border-emerald-400/50'
+                  : 'bg-zinc-900/95 text-white border-zinc-700'
+              }`}
+            >
+              <span className="min-w-0 leading-snug">{friends.notice.text}</span>
+              <button
+                type="button"
+                onClick={friends.clearNotice}
+                aria-label="Kapat"
+                className="text-[11px] font-black px-1.5 py-0.5 rounded-full bg-white/15 hover:bg-white/25 shrink-0 cursor-pointer"
+              >
+                ✕
+              </button>
+            </div>
+          )}
+        </div>
+      )}
+
+      {/* `/?add=isim-5454` PAYLAŞILABİLİR ARKADAŞ LİNKİ ONAY KARTI (Kayıtlı kullanıcı için) */}
+      {pendingAddTag && userAuth.isRegistered && userAuth.profile && (
+        <div className="fixed inset-0 z-[108] flex items-center justify-center p-4 bg-black/60 backdrop-blur-sm animate-fade-in-up">
+          <div className="w-full max-w-sm rounded-3xl bg-white dark:bg-[#141418] border border-indigo-400/50 p-5 shadow-2xl space-y-4 text-zinc-900 dark:text-zinc-100">
+            <div className="flex items-center justify-between gap-2">
+              <span className="text-xs font-extrabold uppercase tracking-wider text-indigo-600 dark:text-indigo-400">
+                👥 Arkadaşlık Daveti
+              </span>
+              <button
+                type="button"
+                onClick={clearPendingAddFlow}
+                aria-label="Kapat"
+                className="w-7 h-7 rounded-full bg-zinc-100 dark:bg-zinc-800 text-xs font-black cursor-pointer"
+              >
+                ✕
+              </button>
+            </div>
+
+            {pendingAddLoading ? (
+              <div className="py-6 text-center text-xs font-bold text-zinc-500">
+                ⏳ Oyuncu profili yükleniyor...
+              </div>
+            ) : pendingAddError || !pendingAddTarget ? (
+              <div className="space-y-3">
+                <div className="p-3 rounded-2xl bg-rose-500/12 border border-rose-400/40 text-xs font-bold text-rose-700 dark:text-rose-200">
+                  ⚠️ {pendingAddError || 'Oyuncu bulunamadı.'}
+                </div>
+                <button
+                  type="button"
+                  onClick={clearPendingAddFlow}
+                  className="w-full py-2.5 rounded-2xl bg-zinc-200 dark:bg-zinc-800 text-xs font-extrabold cursor-pointer"
+                >
+                  Kapat
+                </button>
+              </div>
+            ) : (
+              <div className="space-y-4">
+                <div className="p-3.5 rounded-2xl bg-indigo-500/8 border border-indigo-400/35 flex items-center gap-3">
+                  <span className="w-12 h-12 rounded-2xl bg-white dark:bg-zinc-900 border border-indigo-400/40 flex items-center justify-center text-2xl shrink-0">
+                    {resolveDisplayAvatar(pendingAddTarget.avatarId)}
+                  </span>
+                  <div className="min-w-0">
+                    <div className="text-sm font-black truncate">
+                      {pendingAddTarget.displayName}
+                    </div>
+                    <div className="text-xs font-mono font-bold text-indigo-600 dark:text-indigo-400 truncate">
+                      {pendingAddTarget.fullTag}
+                    </div>
+                  </div>
+                </div>
+                <div className="flex gap-2">
+                  <button
+                    type="button"
+                    onClick={async () => {
+                      const res = await friends.sendFriendRequest(pendingAddTarget.uid);
+                      if (res.ok) {
+                        sound.correct(1);
+                        clearPendingAddFlow();
+                      } else {
+                        sound.wrong();
+                        setPendingAddError(res.message);
+                      }
+                    }}
+                    className="flex-1 py-2.5 rounded-2xl bg-indigo-600 hover:bg-indigo-500 text-white text-xs font-extrabold cursor-pointer"
+                  >
+                    ➕ Arkadaşlık İsteği Gönder
+                  </button>
+                  <button
+                    type="button"
+                    onClick={clearPendingAddFlow}
+                    className="px-4 py-2.5 rounded-2xl bg-zinc-200 dark:bg-zinc-800 text-xs font-extrabold cursor-pointer"
+                  >
+                    Vazgeç
+                  </button>
+                </div>
+              </div>
+            )}
+          </div>
+        </div>
+      )}
     </>
   );
 
@@ -2103,6 +2564,25 @@ export default function App({
               ● Parti Platformu
             </span>
             <div className="flex items-center gap-1.5 shrink-0">
+              {userAuth.isRegistered && userAuth.profile && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    sound.select();
+                    setFriendsModal({ open: true, tab: friends.badgeCount > 0 ? 'requests' : 'friends' });
+                  }}
+                  title="Arkadaşlar ve Davetler"
+                  aria-label="Arkadaşlar ve Davetler"
+                  className="relative w-8 h-8 rounded-full bg-indigo-500/12 hover:bg-indigo-500/22 border border-indigo-400/35 text-sm flex items-center justify-center transition cursor-pointer shrink-0"
+                >
+                  <span>👥</span>
+                  {friends.badgeCount > 0 && (
+                    <span className="absolute -top-1 -right-1 min-w-[16px] h-4 px-1 rounded-full bg-rose-500 text-white text-[10px] font-black flex items-center justify-center leading-none shadow-sm">
+                      {friends.badgeCount > 9 ? '9+' : friends.badgeCount}
+                    </span>
+                  )}
+                </button>
+              )}
               <PushNotificationControl
                 status={push.status}
                 onOpen={() => {
@@ -2172,7 +2652,9 @@ export default function App({
                 </h1>
                 <p className="text-sm text-zinc-600 dark:text-zinc-400">
                   {hasPrefilledInvite
-                    ? `${joinCode} odasına davet edildin! Hemen katıl.`
+                    ? urlInviteFlag
+                      ? `${joinCode} odasına davet edildin! Doğrudan katılabilirsin.`
+                      : `${joinCode} odasına davet edildin! Hemen katıl.`
                     : 'Arkadaşlarınla anında odaya gir ve yarış'}
                 </p>
               </div>
@@ -2222,10 +2704,30 @@ export default function App({
                 </div>
               </div>
 
+              {/* Sadece Arkadaşlar Oda Kilidi Tercihi */}
+              <label className="flex items-center justify-between gap-3 px-3.5 py-2.5 rounded-2xl bg-zinc-100/80 dark:bg-zinc-900/70 border border-zinc-200 dark:border-zinc-800 cursor-pointer text-xs font-bold text-zinc-800 dark:text-zinc-200">
+                <span className="flex items-center gap-2 min-w-0">
+                  <span>🔒</span>
+                  <span className="truncate">Sadece Arkadaşlar Katılabilsin</span>
+                </span>
+                <input
+                  type="checkbox"
+                  checked={createFriendsOnly}
+                  onChange={(e) => {
+                    sound.select();
+                    setCreateFriendsOnly(e.target.checked);
+                  }}
+                  className="w-4 h-4 accent-indigo-600 cursor-pointer shrink-0"
+                />
+              </label>
+
               <button
                 onClick={() => {
                   sound.select();
-                  void createRoom(effectiveDisplayName, effectiveAvatar, roomIdentityPayload);
+                  void createRoom(effectiveDisplayName, effectiveAvatar, {
+                    ...roomIdentityPayload,
+                    friendsOnly: createFriendsOnly,
+                  });
                 }}
                 disabled={loading || !effectiveDisplayName.trim()}
                 className="w-full py-3.5 rounded-full bg-indigo-600 hover:bg-indigo-500 dark:bg-indigo-500 dark:hover:bg-indigo-400 disabled:opacity-40 disabled:cursor-not-allowed font-display font-extrabold text-white tracking-wide shadow-[0_4px_0_#312e81] bento-press transition cursor-pointer"
@@ -2282,6 +2784,39 @@ export default function App({
                     : 'Arkadaşlarınla anında odaya gir ve yarış'}
                 </p>
               </div>
+
+              {/* Misafirde `/?add=isim-5454` arkadaş linki bilgilendirmesi */}
+              {pendingAddTag && (
+                <div className="p-3 rounded-2xl bg-indigo-500/12 border border-indigo-400/40 flex flex-wrap items-center justify-between gap-2 text-xs">
+                  <div className="min-w-0 font-bold text-indigo-900 dark:text-indigo-200">
+                    👥{' '}
+                    <span className="font-mono">
+                      {parseAddFriendTag(pendingAddTag)?.fullTag || pendingAddTag}
+                    </span>{' '}
+                    arkadaş linkine tıkladın! Eklemek için hesabınla giriş yap.
+                  </div>
+                  <div className="flex items-center gap-1.5 shrink-0">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        sound.select();
+                        setEntryTab('account');
+                      }}
+                      className="px-2.5 py-1 rounded-xl bg-indigo-600 hover:bg-indigo-500 text-white text-[11px] font-extrabold cursor-pointer"
+                    >
+                      Hesapla Giriş
+                    </button>
+                    <button
+                      type="button"
+                      onClick={clearPendingAddFlow}
+                      aria-label="Kapat"
+                      className="w-6 h-6 rounded-full bg-zinc-200 dark:bg-zinc-800 text-[10px] font-black cursor-pointer"
+                    >
+                      ✕
+                    </button>
+                  </div>
+                </div>
+              )}
 
               {/* Ana 2'li Sekme */}
               <div className="grid grid-cols-2 gap-1.5 p-1 rounded-2xl bg-zinc-100 dark:bg-zinc-900 border border-zinc-200 dark:border-zinc-800">
@@ -2533,6 +3068,8 @@ export default function App({
     onOpenFeedback: appConfig.features.gameIdeasEnabled
       ? openFeedbackModal
       : undefined,
+    getFriendQuickAddState,
+    onQuickAddFriend: handleQuickAddFriend,
   };
 
   return (
@@ -2594,6 +3131,21 @@ export default function App({
             >
               📤
             </button>
+
+            {userAuth.isRegistered && userAuth.profile && (
+              <button
+                type="button"
+                onClick={() => {
+                  sound.select();
+                  setFriendsModal({ open: true, tab: 'friends' });
+                }}
+                title="Arkadaşlarını bu odaya davet et"
+                className="inline-flex items-center gap-1 px-2 sm:px-2.5 py-1.5 rounded-full bg-violet-500/15 hover:bg-violet-500/25 border border-violet-400/35 text-violet-700 dark:text-violet-200 text-[11px] font-extrabold whitespace-nowrap transition cursor-pointer shrink-0"
+              >
+                <span>📨</span>
+                <span className="hidden md:inline">Arkadaş Davet Et</span>
+              </button>
+            )}
 
             {room.status === 'PLAYING' && activeGame && (
               <span className="hidden md:inline-block text-xs font-extrabold text-zinc-600 dark:text-zinc-300 truncate max-w-[160px] pl-1">
@@ -2683,6 +3235,30 @@ export default function App({
                   </button>
                 </div>
               ))}
+
+            {/* Kayıtlı kullanıcı sosyal kısayolu (👥 + rozet) */}
+            {userAuth.isRegistered && userAuth.profile && (
+              <button
+                type="button"
+                onClick={() => {
+                  sound.select();
+                  setFriendsModal({
+                    open: true,
+                    tab: friends.badgeCount > 0 ? 'requests' : 'friends',
+                  });
+                }}
+                title="Arkadaşlar ve Davetler"
+                aria-label="Arkadaşlar ve Davetler"
+                className="relative w-8 h-8 rounded-full bg-indigo-500/12 hover:bg-indigo-500/22 border border-indigo-400/35 text-sm flex items-center justify-center transition cursor-pointer shrink-0"
+              >
+                <span>👥</span>
+                {friends.badgeCount > 0 && (
+                  <span className="absolute -top-1 -right-1 min-w-[16px] h-4 px-1 rounded-full bg-rose-500 text-white text-[10px] font-black flex items-center justify-center leading-none shadow-sm">
+                    {friends.badgeCount > 9 ? '9+' : friends.badgeCount}
+                  </span>
+                )}
+              </button>
+            )}
 
             {/* Kayıtlı kullanıcı profil kısayolu (sm+ üst barda, mobilde ☰ menüsünde) */}
             {profileMenuSummary && (
@@ -2986,7 +3562,38 @@ export default function App({
                         <span>
                           {isReady ? '✓ Hazır' : '⏳ Bekleniyor'} • {p.name}
                         </span>
-                        {isHost && p.uid !== uid && (
+                        {(() => {
+                        const addState = getFriendQuickAddState(p.uid);
+                        if (addState === 'add') {
+                          return (
+                            <button
+                              type="button"
+                              onClick={() => {
+                                sound.select();
+                                handleQuickAddFriend(p.uid);
+                              }}
+                              title={`${p.name} oyuncusunu arkadaş ekle`}
+                              aria-label={`${p.name} oyuncusunu arkadaş ekle`}
+                              className="w-5 h-5 rounded-full bg-indigo-500/20 hover:bg-indigo-500/35 text-indigo-700 dark:text-indigo-200 text-[10px] font-black flex items-center justify-center transition cursor-pointer"
+                            >
+                              ➕
+                            </button>
+                          );
+                        }
+                        if (addState === 'pending') {
+                          return (
+                            <span
+                              title="Arkadaşlık isteği bekliyor"
+                              className="text-[10px] font-extrabold px-1.5 py-0.5 rounded-full bg-amber-500/15 text-amber-700 dark:text-amber-300"
+                            >
+                              ⏳
+                            </span>
+                          );
+                        }
+                        return null;
+                      })()}
+
+                      {isHost && p.uid !== uid && (
                           <button
                             type="button"
                             onClick={() => kickPlayer(p.uid)}
@@ -3095,8 +3702,8 @@ export default function App({
           /* --- 3. EKRAN: LOBİ & OYUN VİTRİNİ --- */
           <main className="space-y-5 animate-fade-in-up">
             <section className="game-surface border border-zinc-200/90 dark:border-zinc-800/90 rounded-3xl p-5 sm:p-6 space-y-3.5">
-              <div className="flex items-center justify-between gap-2">
-                <div className="flex items-center gap-2">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="flex flex-wrap items-center gap-2 min-w-0">
                   <h2 className="text-xs font-bold text-zinc-600 dark:text-zinc-400 uppercase tracking-wider">
                     Odadaki Oyuncular ({players.length}/{maxRoomPlayers})
                   </h2>
@@ -3105,11 +3712,47 @@ export default function App({
                       Oda dolu ({maxRoomPlayers}/{maxRoomPlayers})
                     </span>
                   )}
+                  {room.friendsOnly && (
+                    <span className="text-[10px] font-extrabold px-2.5 py-0.5 rounded-full bg-amber-500/15 text-amber-800 dark:text-amber-300 border border-amber-400/45">
+                      🔒 Sadece Arkadaşlar
+                    </span>
+                  )}
                 </div>
-                <span className="inline-flex items-center gap-1.5 text-xs text-emerald-600 dark:text-emerald-400 font-semibold shrink-0">
-                  <span className="w-2 h-2 rounded-full bg-emerald-500 animate-pulse" />
-                  Canlı Bağlı
-                </span>
+                <div className="flex flex-wrap items-center gap-2 shrink-0">
+                  {userAuth.isRegistered && userAuth.profile && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        sound.select();
+                        setFriendsModal({ open: true, tab: 'friends' });
+                      }}
+                      className="px-2.5 py-1 rounded-full bg-violet-500/15 hover:bg-violet-500/25 border border-violet-400/35 text-violet-700 dark:text-violet-200 text-[11px] font-extrabold transition cursor-pointer whitespace-nowrap"
+                    >
+                      📨 Arkadaş Davet Et
+                    </button>
+                  )}
+                  {isHost && userAuth.isRegistered && userAuth.profile && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        sound.select();
+                        void setRoomFriendsOnly(!room.friendsOnly);
+                      }}
+                      title="Odaya sadece arkadaşların ve davetlilerin katılmasını sınırla"
+                      className={`px-2.5 py-1 rounded-full border text-[11px] font-extrabold transition cursor-pointer whitespace-nowrap ${
+                        room.friendsOnly
+                          ? 'bg-amber-500 text-zinc-950 border-amber-500 shadow-xs'
+                          : 'bg-zinc-100 dark:bg-zinc-800/90 hover:bg-zinc-200 dark:hover:bg-zinc-700 text-zinc-700 dark:text-zinc-200 border-zinc-300 dark:border-zinc-700'
+                      }`}
+                    >
+                      {room.friendsOnly ? '🔒 Sadece Arkadaşlar: Açık' : '🔓 Sadece Arkadaşlar'}
+                    </button>
+                  )}
+                  <span className="inline-flex items-center gap-1.5 text-xs text-emerald-600 dark:text-emerald-400 font-semibold shrink-0">
+                    <span className="w-2 h-2 rounded-full bg-emerald-500 animate-pulse" />
+                    Canlı Bağlı
+                  </span>
+                </div>
               </div>
 
               <div className="flex flex-wrap gap-2.5">
@@ -3250,6 +3893,37 @@ export default function App({
                           })}
                         </div>
                       )}
+
+                      {(() => {
+                        const addState = getFriendQuickAddState(p.uid);
+                        if (addState === 'add') {
+                          return (
+                            <button
+                              type="button"
+                              onClick={() => {
+                                sound.select();
+                                handleQuickAddFriend(p.uid);
+                              }}
+                              title={`${p.name} oyuncusunu arkadaş ekle`}
+                              aria-label={`${p.name} oyuncusunu arkadaş ekle`}
+                              className="w-5 h-5 rounded-full bg-indigo-500/20 hover:bg-indigo-500/35 text-indigo-700 dark:text-indigo-200 text-[10px] font-black flex items-center justify-center transition cursor-pointer"
+                            >
+                              ➕
+                            </button>
+                          );
+                        }
+                        if (addState === 'pending') {
+                          return (
+                            <span
+                              title="Arkadaşlık isteği bekliyor"
+                              className="text-[10px] font-extrabold px-1.5 py-0.5 rounded-full bg-amber-500/15 text-amber-700 dark:text-amber-300"
+                            >
+                              ⏳
+                            </span>
+                          );
+                        }
+                        return null;
+                      })()}
 
                       {isHost && p.uid !== uid && (
                         <button

@@ -15,7 +15,6 @@ import {
   onSnapshot,
   runTransaction,
   setDoc,
-  updateDoc,
 } from 'firebase/firestore';
 import {
   auth,
@@ -60,6 +59,7 @@ export const DEFAULT_USER_PRIVACY: UserPrivacySettings = {
   allowFriendRequests: true,
   allowRoomInvites: true,
   showOnlineStatus: true,
+  friendJoinPolicy: 'ask',
 };
 
 export interface AuthContextValue {
@@ -135,6 +135,32 @@ function parseUserProfile(uid: string, raw: Record<string, unknown>): UserProfil
       )
     : [];
 
+  const presenceRaw =
+    raw.presence && typeof raw.presence === 'object'
+      ? (raw.presence as Record<string, unknown>)
+      : null;
+  const parsedPresence = presenceRaw
+    ? {
+        roomCode:
+          typeof presenceRaw.roomCode === 'string' && presenceRaw.roomCode.trim()
+            ? presenceRaw.roomCode.trim().toUpperCase()
+            : null,
+        gameId:
+          typeof presenceRaw.gameId === 'string' && presenceRaw.gameId.trim()
+            ? presenceRaw.gameId.trim()
+            : null,
+        phase:
+          presenceRaw.phase === 'lobby'
+            ? ('lobby' as const)
+            : presenceRaw.phase === 'playing'
+            ? ('playing' as const)
+            : null,
+        ...(typeof presenceRaw.friendsOnly === 'boolean'
+          ? { friendsOnly: presenceRaw.friendsOnly }
+          : {}),
+      }
+    : undefined;
+
   return {
     uid,
     displayName:
@@ -170,7 +196,10 @@ function parseUserProfile(uid: string, raw: Record<string, unknown>): UserProfil
         typeof privacyRaw.showOnlineStatus === 'boolean'
           ? privacyRaw.showOnlineStatus
           : DEFAULT_USER_PRIVACY.showOnlineStatus,
+      friendJoinPolicy:
+        privacyRaw.friendJoinPolicy === 'direct' ? 'direct' : 'ask',
     },
+    ...(parsedPresence ? { presence: parsedPresence } : {}),
   };
 }
 
@@ -348,18 +377,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     return () => unsub();
   }, [isRegistered, verifiedUid]);
 
-  // 4. Kayıtlı kullanıcı için son görülme (`lastSeenAt`) güncellemesi (girişte + 5 dk aralıkla)
-  useEffect(() => {
-    if (!isRegistered || !verifiedUid) return;
-    const touchLastSeen = () => {
-      void updateDoc(doc(db, 'users', verifiedUid), {
-        lastSeenAt: Date.now(),
-      }).catch(() => {});
-    };
-    touchLastSeen();
-    const interval = window.setInterval(touchLastSeen, 5 * 60 * 1000);
-    return () => window.clearInterval(interval);
-  }, [isRegistered, verifiedUid]);
+  // 4. Canlı durum (`lastSeenAt` + `presence`) kota dostu `usePresence` kancası tarafından yönetilir.
 
   const syncPreferencesToCloud = useCallback(
     async (
@@ -678,6 +696,8 @@ export function AuthProvider({ children }: { children: ReactNode }) {
             allowFriendRequests: Boolean(input.privacy.allowFriendRequests),
             allowRoomInvites: Boolean(input.privacy.allowRoomInvites),
             showOnlineStatus: Boolean(input.privacy.showOnlineStatus),
+            friendJoinPolicy:
+              input.privacy.friendJoinPolicy === 'direct' ? 'direct' : 'ask',
           },
         });
       });

@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
 import { onAuthStateChanged } from 'firebase/auth';
 import {
+  arrayUnion,
   collection,
   deleteDoc,
   deleteField,
@@ -34,7 +35,12 @@ import {
   mergeMarathonTotals,
   pickRandomMarathonQueue,
 } from './marathon';
+import {
+  buildPairId,
+  canEnterFriendsOnlyRoom,
+} from './socialRules';
 import type {
+  FriendshipStatus,
   GameOutcome,
   GamePlugin,
   MarathonLegResult,
@@ -232,13 +238,46 @@ export function getRoomCodeFromUrl(): string | null {
   return code && code.length === 4 ? code : null;
 }
 
+export function isInviteLinkFromUrl(): boolean {
+  const params = new URLSearchParams(window.location.search);
+  return params.get('invite') === '1';
+}
+
+export function getAddFriendTagFromUrl(): string | null {
+  const params = new URLSearchParams(window.location.search);
+  const raw = params.get('add')?.trim();
+  return raw ? raw : null;
+}
+
+export function getSocialTabFromUrl(): string | null {
+  const params = new URLSearchParams(window.location.search);
+  const raw = params.get('social')?.trim();
+  return raw ? raw : null;
+}
+
+export function clearUrlQueryParams(keys: string[]) {
+  const url = new URL(window.location.href);
+  let changed = false;
+  keys.forEach((k) => {
+    if (url.searchParams.has(k)) {
+      url.searchParams.delete(k);
+      changed = true;
+    }
+  });
+  if (changed) {
+    window.history.replaceState({}, '', url.pathname + url.search);
+  }
+}
+
 function setRoomCodeInUrl(code: string | null) {
   const url = new URL(window.location.href);
   if (code) {
     url.searchParams.set('room', code);
+    url.searchParams.delete('invite');
     sessionStorage.setItem(STORAGE_ROOM_KEY, code);
   } else {
     url.searchParams.delete('room');
+    url.searchParams.delete('invite');
     sessionStorage.removeItem(STORAGE_ROOM_KEY);
   }
   window.history.replaceState({}, '', url.pathname + url.search);
@@ -575,11 +614,17 @@ export function useRoom(options?: UseRoomOptions) {
           );
           const targetHostId = chosenHost ? chosenHost.uid : uid;
 
-          tx.update(roomDocRef, {
+          const targetHostPlayer = latest.players?.[targetHostId];
+          const migrationUpdates: Record<string, unknown> = {
             hostId: targetHostId,
+            hostUid: targetHostId,
             [`players.${uid}.lastSeen`]: txNow,
             expiresAt: nextRoomExpiryDate(),
-          });
+          };
+          if (latest.friendsOnly && !targetHostPlayer?.isRegistered) {
+            migrationUpdates.friendsOnly = false;
+          }
+          tx.update(roomDocRef, migrationUpdates);
         });
       } catch (err) {
         console.warn('Auto host migration skipped:', err);
@@ -606,7 +651,7 @@ export function useRoom(options?: UseRoomOptions) {
   async function createRoom(
     playerName: string,
     avatar = '🦊',
-    identity?: { isRegistered?: boolean; fullTag?: string }
+    identity?: { isRegistered?: boolean; fullTag?: string; friendsOnly?: boolean }
   ) {
     const trimmed = playerName.trim().replace(/\s+/g, ' ');
     if (!uid || !trimmed) return;
@@ -655,6 +700,9 @@ export function useRoom(options?: UseRoomOptions) {
       const newRoom: Room = {
         roomCode: code,
         hostId: uid,
+        hostUid: uid,
+        friendsOnly: isReg ? Boolean(identity?.friendsOnly) : false,
+        invitedUids: [],
         status: 'LOBBY',
         gameId: '',
         refereePersona: 'standard',
@@ -679,16 +727,16 @@ export function useRoom(options?: UseRoomOptions) {
     }
   }
 
-  // 5. Mevcut odaya katıl (Aynı isim kontrolü + oyun oynanıyorsa otomatik Seyirci Modu)
+  // 5. Mevcut odaya katıl (Aynı isim kontrolü + Sadece Arkadaşlar kilidi + oyun oynanıyorsa otomatik Seyirci Modu)
   async function joinRoom(
     codeInput: string,
     playerName: string,
     avatar = '🦊',
     identity?: { isRegistered?: boolean; fullTag?: string }
-  ) {
+  ): Promise<boolean> {
     const trimmedName = playerName.trim().replace(/\s+/g, ' ');
     const normalizedCode = codeInput.trim().toUpperCase();
-    if (!uid || !trimmedName || normalizedCode.length !== 4) return;
+    if (!uid || !trimmedName || normalizedCode.length !== 4) return false;
 
     leavingRef.current = false;
     setLoading(true);
@@ -708,6 +756,43 @@ export function useRoom(options?: UseRoomOptions) {
         }
 
         const data = snap.data() as Room;
+        const isReg = Boolean(identity?.isRegistered);
+        const alreadyOccupant = Boolean(data.players?.[uid] || data.spectators?.[uid]);
+
+        // 🔒 Sadece Arkadaşlar oda kilidi denetimi
+        if (data.friendsOnly && !alreadyOccupant) {
+          const roomHostUid = data.hostUid || data.hostId || null;
+          let friendshipStatus: FriendshipStatus | null = null;
+          if (
+            isReg &&
+            roomHostUid &&
+            roomHostUid !== uid &&
+            !(Array.isArray(data.invitedUids) && data.invitedUids.includes(uid))
+          ) {
+            const pairSnap = await tx.get(
+              doc(db, 'friendships', buildPairId(uid, roomHostUid))
+            );
+            if (pairSnap.exists()) {
+              const st = pairSnap.data()?.status;
+              if (st === 'accepted' || st === 'pending' || st === 'blocked') {
+                friendshipStatus = st;
+              }
+            }
+          }
+
+          const access = canEnterFriendsOnlyRoom({
+            friendsOnly: true,
+            isRegistered: isReg,
+            uid,
+            hostUid: roomHostUid,
+            friendshipStatus,
+            invitedUids: data.invitedUids,
+          });
+          if (!access.allowed) {
+            throw new Error(`FRIENDS_ONLY:${access.reason || 'Bu oda yalnızca arkadaşlara açık.'}`);
+          }
+        }
+
         const allOccupants = [
           ...Object.values(data.players || {}),
           ...Object.values(data.spectators || {}),
@@ -730,7 +815,6 @@ export function useRoom(options?: UseRoomOptions) {
         const isRoomFull = activePlayerCount >= maxPlayers && !existingPlayer;
         const joinAsSpectator = (data.status === 'PLAYING' || isRoomFull) && !existingPlayer;
         const targetBucket = joinAsSpectator ? 'spectators' : 'players';
-        const isReg = Boolean(identity?.isRegistered);
         const cleanFullTag =
           isReg && typeof identity?.fullTag === 'string' && identity.fullTag.trim()
             ? identity.fullTag.trim().slice(0, 24)
@@ -769,6 +853,10 @@ export function useRoom(options?: UseRoomOptions) {
               now - currentHost.lastSeen > hostTimeoutMs))
         ) {
           updates.hostId = uid;
+          updates.hostUid = uid;
+          if (data.friendsOnly && !isReg) {
+            updates.friendsOnly = false;
+          }
         }
 
         tx.update(roomDocRef, updates);
@@ -776,18 +864,24 @@ export function useRoom(options?: UseRoomOptions) {
 
       setRoomCodeInUrl(normalizedCode);
       setRoomCode(normalizedCode);
+      return true;
     } catch (err) {
-      const msg = (err as Error).message;
+      const msg = (err as Error).message || '';
       if (msg === 'ROOM_NOT_FOUND') {
         setError('Bu kodla bir oda bulunamadı.');
-        return;
+        return false;
       }
       if (msg === 'NAME_TAKEN') {
         setError(`"${trimmedName}" ismi bu odada zaten kullanılıyor. Lütfen farklı bir isim yaz.`);
-        return;
+        return false;
+      }
+      if (msg.startsWith('FRIENDS_ONLY:')) {
+        setError(msg.slice('FRIENDS_ONLY:'.length));
+        return false;
       }
       console.error('joinRoom error:', err);
       setError('Odaya katılınamadı. Kodu kontrol et.');
+      return false;
     } finally {
       setLoading(false);
     }
@@ -849,7 +943,12 @@ export function useRoom(options?: UseRoomOptions) {
         const now = syncedNow();
         if (remainingPlayerIds.length > 0) {
           const nextHost = pickNextHostCandidate(room.players || {}, uid, now);
-          updates.hostId = nextHost ? nextHost.uid : remainingPlayerIds[0];
+          const nextHostId = nextHost ? nextHost.uid : remainingPlayerIds[0];
+          updates.hostId = nextHostId;
+          updates.hostUid = nextHostId;
+          if (room.friendsOnly && !room.players?.[nextHostId]?.isRegistered) {
+            updates.friendsOnly = false;
+          }
           if (room.status === 'LOBBY' && remainingSpectatorIds.length > 0) {
             Object.assign(
               updates,
@@ -871,6 +970,10 @@ export function useRoom(options?: UseRoomOptions) {
           };
           updates[`spectators.${promotedId}`] = deleteField();
           updates.hostId = promotedId;
+          updates.hostUid = promotedId;
+          if (room.friendsOnly && !room.spectators?.[promotedId]?.isRegistered) {
+            updates.friendsOnly = false;
+          }
           updates.status = 'LOBBY';
           updates.gameState = {};
           updates.marathon = deleteField();
@@ -1784,6 +1887,28 @@ export function useRoom(options?: UseRoomOptions) {
     });
   }
 
+  // 25. Host (kayıtlı): Sadece Arkadaşlar oda kilidini aç/kapat
+  async function setRoomFriendsOnly(enabled: boolean) {
+    if (!room || !uid || room.hostId !== uid) return;
+    if (!room.players?.[uid]?.isRegistered) return;
+    const roomDocRef = doc(db, 'rooms', room.roomCode);
+    await updateDoc(roomDocRef, {
+      friendsOnly: Boolean(enabled),
+      hostUid: uid,
+      expiresAt: nextRoomExpiryDate(),
+    });
+  }
+
+  // 26. Oda davet listesine kullanıcı ekle (`invitedUids`)
+  async function addInvitedUid(targetUid: string) {
+    if (!room || !uid || !targetUid) return;
+    const roomDocRef = doc(db, 'rooms', room.roomCode);
+    await updateDoc(roomDocRef, {
+      invitedUids: arrayUnion(targetUid),
+      expiresAt: nextRoomExpiryDate(),
+    });
+  }
+
   return {
     room,
     roomSyncMeta,
@@ -1821,5 +1946,7 @@ export function useRoom(options?: UseRoomOptions) {
     finishMarathonEarly,
     setRefereePersona,
     setMarathonMatchSummary,
+    setRoomFriendsOnly,
+    addInvitedUid,
   };
 }
