@@ -948,6 +948,25 @@ export function useRoom(options?: UseRoomOptions) {
     });
   }
 
+  // 8B-1. Odadaki oyuncunun avatarını güvenli fallback ile senkronize et (ör. avatar silindiğinde)
+  async function syncPlayerAvatar(nextAvatar: string) {
+    if (!room || !uid || !nextAvatar.trim()) return;
+    const bucket = room.players?.[uid]
+      ? 'players'
+      : room.spectators?.[uid]
+      ? 'spectators'
+      : null;
+    if (!bucket) return;
+    const currentAvatar =
+      bucket === 'players' ? room.players?.[uid]?.avatar : room.spectators?.[uid]?.avatar;
+    if (currentAvatar === nextAvatar) return;
+
+    const roomDocRef = doc(db, 'rooms', room.roomCode);
+    await updateDoc(roomDocRef, {
+      [`${bucket}.${uid}.avatar`]: nextAvatar.trim().slice(0, 12),
+    });
+  }
+
   // 8B-2. Seyirci sonradan katılım (Drop-in) talebi aç/kapat
   async function setWantsToJoin(wants: boolean) {
     if (!room || !uid) return;
@@ -1719,6 +1738,7 @@ export function useRoom(options?: UseRoomOptions) {
     kickPlayer,
     sendReaction,
     setPresenceStatus,
+    syncPlayerAvatar,
     setWantsToJoin,
     promoteWaitingSpectators,
     writePlayerSecrets,

@@ -77,6 +77,47 @@ const DEFAULT_STATE: FootballPairState = {
   teamMoveCount: { X: 0, O: 0 },
 };
 
+const GRID_SHORT_CLUB_LABELS: Record<string, string> = {
+  '1. Fußballclub Heidenheim 1846': 'Heidenheim',
+  'Thonon Évian Grand Genève FC': 'Évian TG',
+  'Deportivo de La Coruña': 'Deportivo',
+  'Eintracht Braunschweig': 'E. Braunschweig',
+  'FC Sochaux-Montbéliard': 'Sochaux',
+  'Gaziantepspor (- 2020)': 'Gaziantepspor',
+  'RCD Espanyol Barcelona': 'Espanyol',
+  'Delfino Pescara 1936': 'Pescara',
+  'Kardemir Karabükspor': 'Karabükspor',
+  'Mersin Talimyurdu SK': 'Mersin İY',
+  'SpVgg Greuther Fürth': 'Greuther Fürth',
+  'Paris Saint-Germain': 'Paris SG',
+  'Eintracht Frankfurt': 'E. Frankfurt',
+  'Kayseri Erciyesspor': 'K. Erciyesspor',
+  'Queens Park Rangers': 'QPR',
+  'Fortuna Düsseldorf': 'F. Düsseldorf',
+  'Pisa Sporting Club': 'Pisa SC',
+  'Borussia Dortmund': 'B. Dortmund',
+  'Borussia Mönchengladbach': 'B. M\'gladbach',
+  'Manchester United': 'Man. United',
+  'Manchester City': 'Man. City',
+  'Nottingham Forest': 'Nottm Forest',
+  'Wolverhampton Wanderers': 'Wolves',
+  'Tottenham Hotspur': 'Tottenham',
+  'Brighton & Hove Albion': 'Brighton',
+  'Olympique de Marseille': 'Marseille',
+  'Olympique Lyonnais': 'Lyon',
+  'İstanbul Başakşehir': 'Başakşehir',
+};
+
+function formatGridAxisLabel(label: string): string {
+  const trimmed = label.trim();
+  if (!trimmed) return '';
+  return GRID_SHORT_CLUB_LABELS[trimmed] || trimmed;
+}
+
+function getCriteriaLabelSizeClass(label: string): string {
+  return label.trim().length > 16 ? 'text-xs sm:text-sm' : 'text-sm sm:text-base';
+}
+
 function getNextConnectedTeamPlayer(
   teamUids: string[],
   cursor: number,
@@ -1700,23 +1741,33 @@ export function FootballPair({
               : '🤝 İki Kulüpte de Oynamış Futbolcu Bul'}
           </div>
 
-          <div className="grid grid-cols-[1fr_auto_1fr] items-center gap-2 sm:gap-3">
-            <div className="p-3 rounded-2xl bg-white dark:bg-zinc-900 border border-zinc-200 dark:border-zinc-700 min-w-0">
+          <div className="grid grid-cols-[minmax(0,1fr)_auto_minmax(0,1fr)] items-stretch gap-2 sm:gap-3">
+            <div
+              title={q.leftLabel}
+              className="h-auto min-h-[76px] w-full min-w-0 p-2.5 sm:p-3 rounded-2xl bg-white dark:bg-zinc-900 border border-zinc-200 dark:border-zinc-700 flex flex-col items-center justify-center text-center"
+            >
               <div className="text-[10px] font-bold uppercase text-zinc-400">
                 {q.leftSub || 'Kriter 1'}
               </div>
-              <div className="text-sm sm:text-base font-black text-zinc-900 dark:text-white truncate">
+              <div
+                className={`${getCriteriaLabelSizeClass(q.leftLabel)} font-black text-zinc-900 dark:text-white break-words [overflow-wrap:anywhere] leading-tight text-center w-full mt-0.5`}
+              >
                 {q.leftLabel}
               </div>
             </div>
-            <span className="w-8 h-8 rounded-full bg-emerald-600 text-white font-black text-sm flex items-center justify-center shadow-sm">
+            <span className="self-center shrink-0 w-7 h-7 sm:w-8 sm:h-8 rounded-full bg-emerald-600 text-white font-black text-sm flex items-center justify-center shadow-sm">
               ×
             </span>
-            <div className="p-3 rounded-2xl bg-white dark:bg-zinc-900 border border-zinc-200 dark:border-zinc-700 min-w-0">
+            <div
+              title={q.rightLabel}
+              className="h-auto min-h-[76px] w-full min-w-0 p-2.5 sm:p-3 rounded-2xl bg-white dark:bg-zinc-900 border border-zinc-200 dark:border-zinc-700 flex flex-col items-center justify-center text-center"
+            >
               <div className="text-[10px] font-bold uppercase text-zinc-400">
                 {q.rightSub || 'Kriter 2'}
               </div>
-              <div className="text-sm sm:text-base font-black text-zinc-900 dark:text-white truncate">
+              <div
+                className={`${getCriteriaLabelSizeClass(q.rightLabel)} font-black text-zinc-900 dark:text-white break-words [overflow-wrap:anywhere] leading-tight text-center w-full mt-0.5`}
+              >
                 {q.rightLabel}
               </div>
             </div>
@@ -1803,14 +1854,14 @@ export function FootballPair({
                         : 'bg-zinc-100/90 dark:bg-zinc-900/70 border-zinc-200 dark:border-zinc-800'
                     }`}
                   >
-                    <div className="flex flex-wrap items-center justify-between gap-2">
-                      <div className="flex items-center gap-2 min-w-0">
-                        <span className="font-extrabold text-sm text-zinc-900 dark:text-white truncate">
+                    <div className="flex flex-wrap items-center justify-between gap-2 min-w-0">
+                      <div className="flex flex-wrap items-center gap-1.5 min-w-0 flex-1">
+                        <span className="font-extrabold text-sm text-zinc-900 dark:text-white break-words min-w-0">
                           {p.avatar || '🎮'} {p.name}
                           {p.uid === uid ? ' (Sen)' : ''}
                         </span>
                         <span
-                          className={`text-xs font-black px-2 py-0.5 rounded-full ${
+                          className={`text-xs font-black px-2 py-0.5 rounded-xl break-words max-w-full leading-snug ${
                             isValid
                               ? 'bg-emerald-500 text-zinc-950'
                               : 'bg-rose-500/15 text-rose-700 dark:text-rose-300'
@@ -1845,7 +1896,7 @@ export function FootballPair({
                     </div>
 
                     {entry?.proof && (
-                      <div className="text-[11px] font-semibold text-zinc-600 dark:text-zinc-400">
+                      <div className="text-[11px] font-semibold text-zinc-600 dark:text-zinc-400 min-w-0 break-words leading-snug">
                         📋 {entry.proof}
                       </div>
                     )}
@@ -1864,10 +1915,12 @@ export function FootballPair({
                   {state.popularExamples.map((ex) => (
                     <div
                       key={ex.id}
-                      className="px-3 py-2 rounded-xl bg-white dark:bg-zinc-900 border border-zinc-200/80 dark:border-zinc-800 text-xs"
+                      className="px-3 py-2 rounded-xl bg-white dark:bg-zinc-900 border border-zinc-200/80 dark:border-zinc-800 text-xs min-w-0"
                     >
-                      <div className="font-extrabold text-zinc-900 dark:text-white">{ex.name}</div>
-                      <div className="text-[10px] font-medium text-zinc-500 dark:text-zinc-400 truncate">
+                      <div className="font-extrabold text-zinc-900 dark:text-white break-words leading-snug">
+                        {ex.name}
+                      </div>
+                      <div className="text-[10px] font-medium text-zinc-500 dark:text-zinc-400 break-words leading-snug mt-0.5">
                         {ex.proof}
                       </div>
                     </div>
@@ -2010,7 +2063,7 @@ export function FootballPair({
               <div className="text-xs font-black uppercase tracking-wider text-amber-700 dark:text-amber-300">
                 ⚡ Ani Ölüm Uzatması — İlk Doğru ve Hızlı Cevap Kazanır!
               </div>
-              <div className="text-base sm:text-lg font-black text-zinc-900 dark:text-white">
+              <div className="text-sm sm:text-lg font-black text-zinc-900 dark:text-white break-words leading-tight">
                 {state.overtime.question.leftLabel} × {state.overtime.question.rightLabel}
               </div>
             </div>
@@ -2054,11 +2107,11 @@ export function FootballPair({
           </div>
         ) : (
           /* 3x3 FUTBOL IZGARASI TAHTASI */
-          <div className="space-y-3">
-            <div className="grid grid-cols-4 gap-1.5 sm:gap-2">
+          <div className="space-y-3 min-w-0">
+            <div className="grid grid-cols-4 gap-1 sm:gap-2 w-full min-w-0">
               {/* Sol üst köşe */}
-              <div className="rounded-2xl bg-zinc-100/80 dark:bg-zinc-900/60 border border-zinc-200 dark:border-zinc-800 flex flex-col items-center justify-center p-2 text-center">
-                <span className="text-lg">⚽</span>
+              <div className="rounded-xl sm:rounded-2xl bg-zinc-100/80 dark:bg-zinc-900/60 border border-zinc-200 dark:border-zinc-800 flex flex-col items-center justify-center px-1 py-1.5 sm:p-2 text-center min-w-0 overflow-hidden">
+                <span className="text-base sm:text-lg">⚽</span>
                 <span className="text-[9px] font-black uppercase text-zinc-500">3×3</span>
               </div>
 
@@ -2066,11 +2119,12 @@ export function FootballPair({
               {state.colCriteria.map((col, cIdx) => (
                 <div
                   key={`col_${cIdx}_${col.id}`}
-                  className="rounded-2xl bg-zinc-900 dark:bg-zinc-800 text-white p-2 flex flex-col items-center justify-center text-center min-w-0"
+                  title={col.label}
+                  className="rounded-xl sm:rounded-2xl bg-zinc-900 dark:bg-zinc-800 text-white min-w-0 overflow-hidden px-1 py-1.5 sm:p-2 flex flex-col items-center justify-center text-center"
                 >
-                  <span className="text-sm sm:text-base leading-none">{col.badge}</span>
-                  <span className="text-[10px] sm:text-xs font-extrabold leading-tight mt-1 line-clamp-2 break-words">
-                    {col.label}
+                  <span className="text-sm sm:text-base leading-none shrink-0">{col.badge}</span>
+                  <span className="text-[10px] sm:text-xs font-semibold leading-tight break-words [overflow-wrap:anywhere] text-center w-full mt-1">
+                    {formatGridAxisLabel(col.label)}
                   </span>
                 </div>
               ))}
@@ -2080,12 +2134,15 @@ export function FootballPair({
                 const rowCrit = state.rowCriteria[rIdx];
                 return (
                   <div key={`row_group_${rIdx}`} className="contents">
-                    <div className="rounded-2xl bg-zinc-900 dark:bg-zinc-800 text-white p-2 flex flex-col items-center justify-center text-center min-w-0">
-                      <span className="text-sm sm:text-base leading-none">
+                    <div
+                      title={rowCrit?.label || ''}
+                      className="rounded-xl sm:rounded-2xl bg-zinc-900 dark:bg-zinc-800 text-white min-w-0 overflow-hidden px-1 py-1.5 sm:p-2 flex flex-col items-center justify-center text-center"
+                    >
+                      <span className="text-sm sm:text-base leading-none shrink-0">
                         {rowCrit?.badge || '🏟️'}
                       </span>
-                      <span className="text-[10px] sm:text-xs font-extrabold leading-tight mt-1 line-clamp-2 break-words">
-                        {rowCrit?.label || ''}
+                      <span className="text-[10px] sm:text-xs font-semibold leading-tight break-words [overflow-wrap:anywhere] text-center w-full mt-1">
+                        {formatGridAxisLabel(rowCrit?.label || '')}
                       </span>
                     </div>
 
@@ -2101,13 +2158,18 @@ export function FootballPair({
                           key={`cell_${cellIdx}`}
                           type="button"
                           disabled={!canClick}
+                          title={
+                            cell?.playerName
+                              ? `${cell.playerName}${cell.proof ? ` — ${cell.proof}` : ''}`
+                              : undefined
+                          }
                           onClick={() => {
                             if (!canClick) return;
                             sound.select();
                             setActionError('');
                             setSelectedCellIdx(isPicked ? null : cellIdx);
                           }}
-                          className={`min-h-[76px] sm:min-h-[92px] p-2 rounded-2xl border-2 flex flex-col items-center justify-center text-center transition min-w-0 ${
+                          className={`min-h-[76px] sm:min-h-[92px] p-1 sm:p-2 rounded-xl sm:rounded-2xl border-2 flex flex-col items-center justify-center text-center transition min-w-0 overflow-hidden ${
                             cell?.owner === 'X'
                               ? 'bg-rose-500/18 border-rose-500 text-rose-950 dark:text-rose-100 cursor-default'
                               : cell?.owner === 'O'
@@ -2122,7 +2184,7 @@ export function FootballPair({
                           {cell?.owner ? (
                             <>
                               <span
-                                className={`text-xs font-black px-1.5 py-0.5 rounded-md ${
+                                className={`text-[10px] sm:text-xs font-black px-1.5 py-0.5 rounded-md shrink-0 ${
                                   cell.owner === 'X'
                                     ? 'bg-rose-500 text-white'
                                     : 'bg-sky-500 text-white'
@@ -2130,7 +2192,7 @@ export function FootballPair({
                               >
                                 {cell.owner}
                               </span>
-                              <span className="text-[11px] font-extrabold leading-tight mt-1 line-clamp-2 break-words">
+                              <span className="text-[10px] sm:text-xs font-extrabold leading-tight break-words [overflow-wrap:anywhere] line-clamp-2 text-center w-full mt-1">
                                 {cell.playerName}
                               </span>
                             </>
@@ -2149,15 +2211,15 @@ export function FootballPair({
 
             {/* SEÇİLİ HÜCRE İÇİN AUTOCOMPLETE PANELİ */}
             {isMyTurn && selectedCell && selectedRowCrit && selectedColCrit && (
-              <div className="p-4 rounded-2xl bg-emerald-500/10 border-2 border-emerald-500/50 space-y-2.5 animate-fade-in-up">
-                <div className="flex items-center justify-between gap-2">
-                  <div className="text-xs font-black text-emerald-950 dark:text-emerald-200">
+              <div className="p-3.5 sm:p-4 rounded-2xl bg-emerald-500/10 border-2 border-emerald-500/50 space-y-2.5 animate-fade-in-up min-w-0">
+                <div className="flex items-start sm:items-center justify-between gap-2 min-w-0">
+                  <div className="text-xs font-black text-emerald-950 dark:text-emerald-200 min-w-0 flex-1 break-words leading-snug">
                     🎯 Hücre: {selectedRowCrit.label} × {selectedColCrit.label}
                   </div>
                   <button
                     type="button"
                     onClick={() => setSelectedCellIdx(null)}
-                    className="text-xs font-bold text-zinc-500 hover:text-zinc-900 dark:hover:text-white cursor-pointer"
+                    className="text-xs font-bold text-zinc-500 hover:text-zinc-900 dark:hover:text-white cursor-pointer shrink-0 whitespace-nowrap"
                   >
                     Kapat ✕
                   </button>
@@ -2205,13 +2267,14 @@ export function FootballPair({
 
       {/* 3x3 FİNAL TAHTA ÖZETİ */}
       {mode === 'grid-duel' && state.gridCells.length === 9 && (
-        <div className="grid grid-cols-3 gap-1.5 p-3 rounded-2xl bg-zinc-100/90 dark:bg-zinc-900/70 border border-zinc-200 dark:border-zinc-800">
+        <div className="grid grid-cols-3 gap-1.5 p-2.5 sm:p-3 rounded-2xl bg-zinc-100/90 dark:bg-zinc-900/70 border border-zinc-200 dark:border-zinc-800 min-w-0">
           {state.gridCells.map((c) => {
             const isWinCell = (state.winningLine || []).includes(c.index);
             return (
               <div
                 key={c.index}
-                className={`p-2 rounded-xl border text-center text-[11px] ${
+                title={c.owner ? `${c.owner}: ${c.playerName}${c.proof ? ` — ${c.proof}` : ''}` : undefined}
+                className={`p-2 rounded-xl border text-center text-[10px] sm:text-[11px] min-w-0 overflow-hidden ${
                   isWinCell
                     ? 'bg-amber-400/25 border-amber-500 ring-2 ring-amber-400/40'
                     : c.owner === 'X'
@@ -2221,11 +2284,11 @@ export function FootballPair({
                     : 'bg-white/60 dark:bg-zinc-950/60 border-zinc-200 dark:border-zinc-800'
                 }`}
               >
-                <div className="font-black text-zinc-900 dark:text-white truncate">
+                <div className="font-black text-zinc-900 dark:text-white leading-tight break-words [overflow-wrap:anywhere] line-clamp-2">
                   {c.owner ? `${c.owner}: ${c.playerName}` : '—'}
                 </div>
                 {c.proof && (
-                  <div className="text-[9px] text-zinc-500 dark:text-zinc-400 truncate mt-0.5">
+                  <div className="text-[9px] text-zinc-500 dark:text-zinc-400 leading-tight break-words line-clamp-2 mt-0.5">
                     {c.proof}
                   </div>
                 )}

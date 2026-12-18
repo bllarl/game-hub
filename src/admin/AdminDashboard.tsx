@@ -689,7 +689,22 @@ export default function AdminDashboard({ onNavigateLobby }: AdminDashboardProps)
                           )}
                       </div>
                       <div className="text-[11px] text-zinc-500 dark:text-zinc-400 truncate">
-                        {draft.announcement.text.trim() || 'Henüz duyuru metni girilmedi.'}
+                        {draft.announcement.text.trim()
+                          ? draft.announcement.text.trim()
+                          : draft.announcement.musicEnabled &&
+                            extractYoutubeVideoId(draft.announcement.musicYoutubeUrl)
+                          ? `🎵 ${
+                              (
+                                draft.announcement.musicHeading ||
+                                draft.announcement.musicTitle ||
+                                ''
+                              ).trim() || 'Müzik'
+                            } — ${
+                              (draft.announcement.musicTrackTitle || '').trim() ||
+                              (draft.announcement.musicAutoTitle || '').trim() ||
+                              'İsimsiz Parça'
+                            }`
+                          : 'Henüz duyuru metni girilmedi.'}
                       </div>
                     </div>
                     <button

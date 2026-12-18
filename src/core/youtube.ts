@@ -79,3 +79,87 @@ export function buildYoutubeEmbedUrl(
   const autoplay = options?.autoplay ? '1' : '0';
   return `https://www.youtube-nocookie.com/embed/${videoId}?autoplay=${autoplay}&rel=0&modestbranding=1&playsinline=1`;
 }
+
+const youtubeTitleMemoryCache = new Map<string, string>();
+
+function cleanFetchedTitle(raw: unknown): string {
+  if (typeof raw !== 'string') return '';
+  return raw.trim().replace(/\s+/g, ' ').slice(0, 120);
+}
+
+/**
+ * Videonun gerçek YouTube başlığını hem canlıda hem yerel geliştirmede (`npm run dev`) çeker:
+ * 1. Önce `/api/youtube-meta?id=<videoId>` çağırır (`res.ok` ve JSON content-type doğrular;
+ *    Vite dev server'ın HTML döndürdüğü durumları ayıklar).
+ * 2. Başarısız olursa CORS destekli `https://noembed.com/embed?url=...` uç noktasına düşer.
+ * Başarılı sonuçları oturum boyunca önbellekte tutar; hata/iptal durumunda `null` döner.
+ */
+export async function fetchYoutubeVideoTitle(
+  videoId: string | null | undefined,
+  signalOrOptions?: AbortSignal | { signal?: AbortSignal; forceRefresh?: boolean }
+): Promise<string | null> {
+  if (!videoId || !YOUTUBE_ID_REGEX.test(videoId)) return null;
+
+  const signal =
+    signalOrOptions instanceof AbortSignal
+      ? signalOrOptions
+      : signalOrOptions?.signal;
+  const forceRefresh =
+    signalOrOptions instanceof AbortSignal
+      ? false
+      : Boolean(signalOrOptions?.forceRefresh);
+
+  if (!forceRefresh) {
+    const cached = youtubeTitleMemoryCache.get(videoId);
+    if (cached) return cached;
+  }
+
+  // 1. Öncelik: Cloudflare Pages Function (`/api/youtube-meta`)
+  try {
+    const res = await fetch(`/api/youtube-meta?id=${encodeURIComponent(videoId)}`, {
+      method: 'GET',
+      headers: { Accept: 'application/json' },
+      signal,
+    });
+    const contentType = (res.headers.get('content-type') || '').toLowerCase();
+    if (res.ok && contentType.includes('application/json')) {
+      const data = (await res.json()) as { title?: unknown };
+      const title = cleanFetchedTitle(data?.title);
+      if (title) {
+        youtubeTitleMemoryCache.set(videoId, title);
+        return title;
+      }
+    }
+  } catch {
+    if (signal?.aborted) return null;
+  }
+
+  if (signal?.aborted) return null;
+
+  // 2. Yedek (yerel `npm run dev` veya API 404/HTML durumunda): CORS destekli noembed
+  try {
+    const watchUrl = `https://www.youtube.com/watch?v=${videoId}`;
+    const res = await fetch(
+      `https://noembed.com/embed?url=${encodeURIComponent(watchUrl)}`,
+      {
+        method: 'GET',
+        headers: { Accept: 'application/json' },
+        signal,
+      }
+    );
+    if (res.ok) {
+      const data = (await res.json()) as { title?: unknown; error?: unknown };
+      if (!data?.error) {
+        const title = cleanFetchedTitle(data?.title);
+        if (title) {
+          youtubeTitleMemoryCache.set(videoId, title);
+          return title;
+        }
+      }
+    }
+  } catch {
+    // Ağ hatası veya iptal — null dön
+  }
+
+  return null;
+}

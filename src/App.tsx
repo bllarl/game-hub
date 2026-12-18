@@ -1,4 +1,12 @@
-import { Suspense, useEffect, useMemo, useRef, useState } from 'react';
+import {
+  Suspense,
+  useEffect,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+  type CSSProperties,
+} from 'react';
 import { syncedNow } from './core/clock';
 import { playReactionSound, sound } from './core/sound';
 import { applyTheme, getInitialTheme, type ThemeMode } from './core/theme';
@@ -26,6 +34,7 @@ import { getRoomCodeFromUrl, useRoom } from './core/useRoom';
 import { useAdminAuth } from './core/useAdminAuth';
 import { useAppConfig, type ResolvedGamePlugin } from './core/useAppConfig';
 import {
+  getReactionImageSrc,
   resolveActiveAvatar,
   type AnnouncementConfig,
   type ReactionConfig,
@@ -43,7 +52,11 @@ import { HeaderToolsMenu } from './core/components/HeaderToolsMenu';
 import { WhatsNewModal } from './core/components/WhatsNewModal';
 import { useVoiceChat } from './core/useVoiceChat';
 import { useWakeLock } from './core/useWakeLock';
-import { buildYoutubeEmbedUrl, extractYoutubeVideoId } from './core/youtube';
+import {
+  buildYoutubeEmbedUrl,
+  extractYoutubeVideoId,
+  fetchYoutubeVideoTitle,
+} from './core/youtube';
 import { GameErrorBoundary } from './core/components/GameErrorBoundary';
 import {
   FeedbackModal,
@@ -213,25 +226,39 @@ function getPlayerPrestige(player: Player): {
 function ReactionGlyph({
   emoji,
   reactionsByCode,
-  size = 'sm',
+  size = 'bar',
 }: {
   emoji: string;
   reactionsByCode: Map<string, ReactionConfig>;
-  size?: 'sm' | 'lg';
+  size?: 'bar' | 'overlay';
 }) {
   const meta = reactionsByCode.get(emoji);
-  if (meta?.assetPath) {
-    const dim = size === 'lg' ? 'w-9 h-9' : 'w-6 h-6';
+  const imageSrc = getReactionImageSrc(meta);
+  if (imageSrc) {
     return (
       <img
-        src={meta.assetPath}
-        alt={meta.label}
-        className={`${dim} object-contain inline-block shrink-0 select-none`}
+        src={imageSrc}
+        alt={meta?.label || 'Tepki'}
+        className={
+          size === 'overlay'
+            ? 'w-10 h-10 sm:w-11 sm:h-11 object-contain block drop-shadow-md select-none shrink-0'
+            : 'w-7 h-7 object-contain block select-none shrink-0'
+        }
       />
     );
   }
 
-  return <span className="leading-none">{meta?.icon || emoji}</span>;
+  return (
+    <span
+      className={
+        size === 'overlay'
+          ? 'w-10 h-10 sm:w-11 sm:h-11 flex items-center justify-center text-[32px] sm:text-[36px] leading-none drop-shadow-md select-none shrink-0'
+          : 'w-7 h-7 flex items-center justify-center text-[24px] leading-none select-none shrink-0'
+      }
+    >
+      {meta?.icon || emoji}
+    </span>
+  );
 }
 
 interface GameVisualMeta {
@@ -476,42 +503,148 @@ function getGameMeta(
   });
 }
 
+function MarqueeText({
+  text,
+  className = '',
+}: {
+  text: string;
+  className?: string;
+}) {
+  const containerRef = useRef<HTMLDivElement | null>(null);
+  const measureRef = useRef<HTMLSpanElement | null>(null);
+  const [overflowing, setOverflowing] = useState(false);
+  const [durationSec, setDurationSec] = useState(14);
+
+  useLayoutEffect(() => {
+    const checkOverflow = () => {
+      const container = containerRef.current;
+      const measure = measureRef.current;
+      if (!container || !measure) return;
+      const cw = container.clientWidth;
+      const sw = measure.scrollWidth;
+      const isOver = cw > 0 && sw > cw + 2;
+      setOverflowing(isOver);
+      if (isOver) {
+        setDurationSec(Math.max(9, Math.min(34, Math.round((sw + 44) / 36))));
+      }
+    };
+
+    checkOverflow();
+
+    let ro: ResizeObserver | null = null;
+    if (typeof ResizeObserver !== 'undefined' && containerRef.current) {
+      ro = new ResizeObserver(checkOverflow);
+      ro.observe(containerRef.current);
+    }
+    window.addEventListener('resize', checkOverflow);
+    return () => {
+      ro?.disconnect();
+      window.removeEventListener('resize', checkOverflow);
+    };
+  }, [text]);
+
+  return (
+    <div
+      ref={containerRef}
+      title={text}
+      className={`relative min-w-0 flex-1 overflow-hidden ${
+        overflowing ? 'marquee-container marquee-mask' : ''
+      } ${className}`}
+    >
+      {/* Gerçek metin genişliğini ölçmek için gizli tek satır referansı */}
+      <span
+        ref={measureRef}
+        aria-hidden="true"
+        className="pointer-events-none invisible absolute left-0 top-0 whitespace-nowrap"
+      >
+        {text}
+      </span>
+
+      {overflowing ? (
+        <div
+          className="marquee-track whitespace-nowrap"
+          style={{ '--marquee-duration': `${durationSec}s` } as CSSProperties}
+        >
+          <span className="pr-10">{text}</span>
+          <span aria-hidden="true" className="pr-10">
+            {text}
+          </span>
+        </div>
+      ) : (
+        <span className="block whitespace-nowrap">{text}</span>
+      )}
+    </div>
+  );
+}
+
 function AnnouncementBanner({
   announcement,
-  dismissedKey,
-  onDismiss,
+  dismissedAnnouncementKey,
+  onDismissAnnouncement,
+  dismissedMusicKey,
+  onDismissMusic,
   voiceActive = false,
 }: {
   announcement: AnnouncementConfig;
-  dismissedKey: string;
-  onDismiss: (key: string) => void;
+  dismissedAnnouncementKey: string;
+  onDismissAnnouncement: (key: string) => void;
+  dismissedMusicKey: string;
+  onDismissMusic: (key: string) => void;
   voiceActive?: boolean;
 }) {
   const [musicOpen, setMusicOpen] = useState(false);
+  const [fetchedTrackTitle, setFetchedTrackTitle] = useState<string | null>(null);
   const prevVoiceActiveRef = useRef<boolean>(voiceActive);
 
   const cleanText = announcement.text.trim();
-  const key = `${announcement.type}:${cleanText}`;
-  const isVisible = Boolean(announcement.enabled && cleanText && dismissedKey !== key);
+  const annKey = `${announcement.type}:${cleanText}`;
+  const showAnnouncement = Boolean(
+    announcement.enabled && cleanText && dismissedAnnouncementKey !== annKey
+  );
 
-  const videoId =
-    isVisible && announcement.musicEnabled
-      ? extractYoutubeVideoId(announcement.musicYoutubeUrl)
-      : null;
+  const videoId = announcement.musicEnabled
+    ? extractYoutubeVideoId(announcement.musicYoutubeUrl)
+    : null;
   const embedUrl = buildYoutubeEmbedUrl(videoId, { autoplay: true });
-  const canPlayMusic = Boolean(videoId && embedUrl);
-  const cleanMusicTitle = announcement.musicTitle.trim();
-  const musicButtonLabel = cleanMusicTitle || 'Müziği Dinle';
-  const musicNowPlayingLabel = cleanMusicTitle || 'Duyuru Müziği';
 
-  // Duyuru kapanırsa, müzik pasifleşirse veya link geçersizleşirse oynatıcıyı anında kapat
+  // 1. Üst satır başlığı (geriye uyumluluk için musicHeading yoksa eski musicTitle'a bakar; yoksa "Müzik")
+  const resolvedMusicHeading =
+    (announcement.musicHeading || announcement.musicTitle || '').trim() || 'Müzik';
+
+  // 2. Alt oynatıcı yanındaki gerçek şarkı/video ismi (asla üst başlık veya duyuru başlığına düşmez!)
+  const manualTrackTitle = (announcement.musicTrackTitle || '').trim();
+  const savedAutoTitle = (announcement.musicAutoTitle || '').trim();
+
+  const musicKey = videoId ? `${videoId}:${resolvedMusicHeading}:${manualTrackTitle}` : '';
+  const showMusicBar = Boolean(videoId && embedUrl && dismissedMusicKey !== musicKey);
+
+  // Şarkı ismi elle yazılmadıysa ve kayıtlı YouTube başlığı yoksa anlık çek (API + noembed yedeği)
   useEffect(() => {
-    if (!canPlayMusic) {
+    setFetchedTrackTitle(null);
+    if (!showMusicBar || !videoId || manualTrackTitle || savedAutoTitle) {
+      return;
+    }
+
+    const controller = new AbortController();
+    void fetchYoutubeVideoTitle(videoId, { signal: controller.signal }).then((title) => {
+      if (!controller.signal.aborted && title) {
+        setFetchedTrackTitle(title);
+      }
+    });
+    return () => controller.abort();
+  }, [showMusicBar, videoId, manualTrackTitle, savedAutoTitle]);
+
+  const resolvedTrackTitle =
+    manualTrackTitle || savedAutoTitle || fetchedTrackTitle || 'İsimsiz Parça';
+
+  // Müzik barı kapanırsa, pasifleşirse veya link değişirse YouTube iframe'ini anında kapat
+  useEffect(() => {
+    if (!showMusicBar) {
       setMusicOpen(false);
     }
-  }, [canPlayMusic, videoId]);
+  }, [showMusicBar, videoId]);
 
-  // Sesli sohbete (WebRTC) bağlanınca açık olan duyuru müziğini otomatik kapat
+  // Sesli sohbete (WebRTC) bağlanınca açık olan müziği otomatik kapat
   useEffect(() => {
     if (voiceActive && !prevVoiceActiveRef.current) {
       setMusicOpen(false);
@@ -519,113 +652,131 @@ function AnnouncementBanner({
     prevVoiceActiveRef.current = voiceActive;
   }, [voiceActive]);
 
-  if (!isVisible) return null;
+  if (!showAnnouncement && !showMusicBar) return null;
 
   const styleMap = {
     info: {
       icon: '📢',
       cls: 'bg-indigo-100/95 dark:bg-indigo-500/15 border-indigo-300 dark:border-indigo-400/45 text-indigo-950 dark:text-indigo-100',
-      musicBtn:
-        'bg-indigo-600/15 hover:bg-indigo-600/25 dark:bg-indigo-400/20 dark:hover:bg-indigo-400/30 border-indigo-500/35 text-indigo-950 dark:text-indigo-100',
     },
     warning: {
       icon: '⚠️',
       cls: 'bg-amber-100/95 dark:bg-amber-500/15 border-amber-400/70 dark:border-amber-400/45 text-amber-950 dark:text-amber-100',
-      musicBtn:
-        'bg-amber-600/15 hover:bg-amber-600/25 dark:bg-amber-400/20 dark:hover:bg-amber-400/30 border-amber-500/40 text-amber-950 dark:text-amber-100',
     },
     event: {
       icon: '🎉',
       cls: 'bg-gradient-to-r from-fuchsia-500/15 via-indigo-500/15 to-emerald-500/15 border-fuchsia-400/60 dark:border-fuchsia-400/45 text-zinc-900 dark:text-white',
-      musicBtn:
-        'bg-fuchsia-600/15 hover:bg-fuchsia-600/25 dark:bg-fuchsia-400/20 dark:hover:bg-fuchsia-400/30 border-fuchsia-500/35 text-zinc-900 dark:text-white',
     },
   };
   const meta = styleMap[announcement.type] || styleMap.info;
 
   return (
-    <div
-      className={`p-3 sm:px-4 rounded-2xl border backdrop-blur-md text-xs sm:text-sm font-bold space-y-2.5 animate-pop-in ${meta.cls}`}
-    >
-      <div className="flex items-start justify-between gap-2 min-w-0">
-        <div className="flex flex-wrap items-center gap-x-2.5 gap-y-2 min-w-0 flex-1">
-          <span className="flex items-start sm:items-center gap-2 min-w-0 flex-1 basis-[180px]">
-            <span className="shrink-0 mt-0.5 sm:mt-0">{meta.icon}</span>
-            <span className="min-w-0 leading-snug break-words">{cleanText}</span>
-          </span>
+    <div className="space-y-2">
+      {/* 1. BAĞIMSIZ DUYURU ŞERİDİ */}
+      {showAnnouncement && (
+        <div
+          className={`p-3 sm:px-4 rounded-2xl border backdrop-blur-md text-xs sm:text-sm font-bold animate-pop-in ${meta.cls}`}
+        >
+          <div className="flex items-start justify-between gap-2 min-w-0">
+            <span className="flex items-start sm:items-center gap-2 min-w-0 flex-1">
+              <span className="shrink-0 mt-0.5 sm:mt-0">{meta.icon}</span>
+              <span className="min-w-0 leading-snug break-words">{cleanText}</span>
+            </span>
 
-          {canPlayMusic && (
-            <button
-              type="button"
-              onClick={() => {
-                sound.select();
-                setMusicOpen((prev) => !prev);
-              }}
-              aria-expanded={musicOpen}
-              className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full border text-[11px] sm:text-xs font-extrabold transition cursor-pointer max-w-full min-w-0 ${
-                musicOpen
-                  ? 'bg-zinc-900 text-white dark:bg-white dark:text-zinc-950 border-transparent shadow-xs'
-                  : meta.musicBtn
-              }`}
-            >
-              <span className="shrink-0">{musicOpen ? '⏹' : '🎵'}</span>
-              <span className="truncate max-w-[180px] sm:max-w-[220px]">
-                {musicOpen ? 'Müziği Kapat' : musicButtonLabel}
-              </span>
-            </button>
-          )}
-        </div>
-
-        {announcement.dismissible && (
-          <button
-            type="button"
-            onClick={() => {
-              sound.select();
-              setMusicOpen(false);
-              onDismiss(key);
-            }}
-            aria-label="Duyuruyu kapat"
-            className="px-2 py-0.5 rounded-full bg-black/10 dark:bg-white/10 hover:bg-black/15 dark:hover:bg-white/20 text-xs font-black cursor-pointer shrink-0"
-          >
-            ✕
-          </button>
-        )}
-      </div>
-
-      {canPlayMusic && musicOpen && embedUrl && (
-        <div className="pt-2.5 border-t border-black/10 dark:border-white/15 flex flex-col sm:flex-row items-stretch sm:items-center gap-2.5">
-          <div className="w-full sm:w-[180px] h-[102px] sm:h-[96px] rounded-xl overflow-hidden bg-black border border-black/15 dark:border-white/15 shrink-0 shadow-sm">
-            <iframe
-              src={embedUrl}
-              title={musicNowPlayingLabel}
-              allow="autoplay; encrypted-media; picture-in-picture"
-              allowFullScreen={false}
-              referrerPolicy="strict-origin-when-cross-origin"
-              className="w-full h-full border-0"
-            />
+            {announcement.dismissible && (
+              <button
+                type="button"
+                onClick={() => {
+                  sound.select();
+                  onDismissAnnouncement(annKey);
+                }}
+                aria-label="Duyuruyu kapat"
+                title="Duyuruyu kapat"
+                className="px-2 py-0.5 rounded-full bg-black/10 dark:bg-white/10 hover:bg-black/15 dark:hover:bg-white/20 text-xs font-black cursor-pointer shrink-0"
+              >
+                ✕
+              </button>
+            )}
           </div>
+        </div>
+      )}
 
-          <div className="flex sm:flex-col items-center sm:items-start justify-between gap-2 min-w-0 flex-1">
-            <div className="min-w-0">
-              <div className="text-[10px] font-black uppercase tracking-wider opacity-75">
-                🎵 Şimdi Çalıyor
-              </div>
-              <div className="text-xs sm:text-sm font-extrabold truncate">
-                {musicNowPlayingLabel}
-              </div>
+      {/* 2. BAĞIMSIZ MÜZİK BARI */}
+      {showMusicBar && embedUrl && (
+        <div className="p-3 sm:px-4 rounded-2xl border backdrop-blur-md text-xs sm:text-sm font-bold space-y-2.5 animate-pop-in bg-gradient-to-r from-fuchsia-500/12 via-indigo-500/12 to-cyan-500/12 border-fuchsia-400/50 dark:border-fuchsia-400/40 text-zinc-900 dark:text-white">
+          {/* ÜST SATIR: Yalnızca Üst Başlık + [▶ Dinle / ⏹ Durdur] + [✕] */}
+          <div className="flex items-center justify-between gap-2 min-w-0">
+            <div className="flex items-center gap-2 min-w-0 flex-1">
+              <span className="shrink-0 text-sm">🎵</span>
+              <MarqueeText
+                text={resolvedMusicHeading}
+                className="font-extrabold text-xs sm:text-sm"
+              />
             </div>
 
-            <button
-              type="button"
-              onClick={() => {
-                sound.select();
-                setMusicOpen(false);
-              }}
-              className="px-3 py-1.5 rounded-xl bg-black/12 dark:bg-white/15 hover:bg-black/20 dark:hover:bg-white/25 text-xs font-black cursor-pointer shrink-0 transition"
-            >
-              ⏹ Kapat
-            </button>
+            <div className="flex items-center gap-1.5 shrink-0">
+              <button
+                type="button"
+                onClick={() => {
+                  sound.select();
+                  setMusicOpen((prev) => !prev);
+                }}
+                aria-expanded={musicOpen}
+                className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full border text-[11px] sm:text-xs font-extrabold transition cursor-pointer whitespace-nowrap ${
+                  musicOpen
+                    ? 'bg-zinc-900 text-white dark:bg-white dark:text-zinc-950 border-transparent shadow-xs'
+                    : 'bg-fuchsia-600/15 hover:bg-fuchsia-600/25 dark:bg-fuchsia-400/20 dark:hover:bg-fuchsia-400/30 border-fuchsia-500/35 text-zinc-900 dark:text-white'
+                }`}
+              >
+                <span>{musicOpen ? '⏹' : '▶️'}</span>
+                <span>{musicOpen ? 'Durdur' : 'Dinle'}</span>
+              </button>
+
+              <button
+                type="button"
+                onClick={() => {
+                  sound.select();
+                  setMusicOpen(false);
+                  onDismissMusic(musicKey);
+                }}
+                aria-label="Müzik barını kapat"
+                title="Müzik barını kapat"
+                className="px-2 py-0.5 rounded-full bg-black/10 dark:bg-white/10 hover:bg-black/15 dark:hover:bg-white/20 text-xs font-black cursor-pointer shrink-0"
+              >
+                ✕
+              </button>
+            </div>
           </div>
+
+          {/* ALT SATIR (OYNATICI AÇIKKEN): Solda kompakt YouTube oynatıcı, sağda Şimdi Çalıyor + Şarkı / Video İsmi */}
+          {musicOpen && (
+            <div className="pt-2.5 border-t border-black/10 dark:border-white/15 flex flex-col sm:flex-row items-stretch sm:items-center gap-3 min-w-0">
+              <div className="w-full sm:w-[180px] h-[102px] sm:h-[96px] rounded-xl overflow-hidden bg-black border border-black/15 dark:border-white/15 shrink-0 shadow-sm">
+                <iframe
+                  src={embedUrl}
+                  title={resolvedTrackTitle}
+                  allow="autoplay; encrypted-media; picture-in-picture"
+                  allowFullScreen={false}
+                  referrerPolicy="strict-origin-when-cross-origin"
+                  className="w-full h-full border-0"
+                />
+              </div>
+
+              <div className="flex flex-col justify-center gap-1 min-w-0 flex-1 py-0.5">
+                <div className="inline-flex items-center gap-1.5 text-[11px] font-semibold uppercase tracking-wider text-fuchsia-700 dark:text-fuchsia-300">
+                  <span
+                    aria-hidden="true"
+                    className="w-2 h-2 rounded-full bg-fuchsia-500 dark:bg-fuchsia-400 animate-pulse shrink-0"
+                  />
+                  <span>Şimdi Çalıyor</span>
+                </div>
+                <MarqueeText
+                  text={resolvedTrackTitle}
+                  className="text-xs sm:text-sm font-extrabold text-zinc-900 dark:text-white"
+                />
+              </div>
+            </div>
+          )}
         </div>
       )}
     </div>
@@ -830,12 +981,12 @@ function ReactionDock({
             onClick={() => onReact(r.code)}
             title={`${r.label} tepkisi gönder`}
             aria-label={`${r.label} tepkisi gönder`}
-            className="w-8 h-8 rounded-full flex items-center justify-center text-base hover:bg-zinc-100 dark:hover:bg-zinc-800 hover:scale-125 active:scale-95 disabled:opacity-50 transition cursor-pointer select-none shrink-0"
+            className="w-10 h-10 p-1.5 rounded-full flex items-center justify-center hover:bg-zinc-100 dark:hover:bg-zinc-800 hover:scale-110 active:scale-95 disabled:opacity-50 transition cursor-pointer select-none shrink-0"
           >
             <ReactionGlyph
               emoji={r.code}
               reactionsByCode={reactionsByCode}
-              size="sm"
+              size="bar"
             />
           </button>
         ))}
@@ -853,12 +1004,12 @@ function ReactionDock({
                 onClick={() => handleMobilePick(r.code)}
                 title={`${r.label} tepkisi gönder`}
                 aria-label={`${r.label} tepkisi gönder`}
-                className="w-8 h-8 rounded-full flex items-center justify-center text-lg active:scale-90 disabled:opacity-50 transition select-none shrink-0"
+                className="w-10 h-10 p-1.5 rounded-full flex items-center justify-center active:scale-95 disabled:opacity-50 transition select-none shrink-0"
               >
                 <ReactionGlyph
                   emoji={r.code}
                   reactionsByCode={reactionsByCode}
-                  size="sm"
+                  size="bar"
                 />
               </button>
             ))}
@@ -892,6 +1043,7 @@ export default function App({
 }) {
   const {
     config: appConfig,
+    loaded: configLoaded,
     resolvedGames,
     visibleCategories,
     activeAvatars,
@@ -955,6 +1107,7 @@ export default function App({
     kickPlayer,
     sendReaction,
     setPresenceStatus,
+    syncPlayerAvatar,
     setWantsToJoin,
     promoteWaitingSpectators,
     writePlayerSecrets,
@@ -1021,22 +1174,39 @@ export default function App({
   });
   const [avatar, setAvatar] = useState<string>(() => {
     try {
-      return resolveActiveAvatar(
-        appConfig.avatars,
-        localStorage.getItem(STORAGE_AVATAR_KEY)
-      );
+      const saved = localStorage.getItem(STORAGE_AVATAR_KEY);
+      if (saved && saved.trim()) return saved.trim();
+      return defaultAvatarEmoji;
     } catch {
       return defaultAvatarEmoji;
     }
   });
 
-  // Canlı yapılandırmada mevcut seçili avatar gizlenirse güvenli şekilde aktif avatara geç
+  // Canlı yapılandırma yüklendiğinde silinen/gizlenen avatarlar otomatik ilk aktif avatara geçer
   useEffect(() => {
+    if (!configLoaded) return;
     const resolved = resolveActiveAvatar(appConfig.avatars, avatar);
     if (resolved !== avatar) {
       setAvatar(resolved);
     }
-  }, [appConfig.avatars, avatar]);
+  }, [configLoaded, appConfig.avatars, avatar]);
+
+  // Odadaki mevcut oyuncunun avatarı canlı listeden silindiyse güvenli fallback ile Firestore'da güncelle
+  const myRoomAvatar = uid
+    ? room?.players?.[uid]?.avatar || room?.spectators?.[uid]?.avatar || null
+    : null;
+  useEffect(() => {
+    if (!configLoaded || !room || !uid || !myRoomAvatar) return;
+    const resolved = resolveActiveAvatar(appConfig.avatars, myRoomAvatar);
+    if (resolved !== myRoomAvatar) {
+      void syncPlayerAvatar(resolved);
+    }
+  }, [configLoaded, room?.roomCode, uid, myRoomAvatar, appConfig.avatars]);
+
+  const resolveDisplayAvatar = (raw?: string | null): string => {
+    if (!configLoaded) return raw || defaultAvatarEmoji;
+    return resolveActiveAvatar(appConfig.avatars, raw || null);
+  };
   const [joinCode, setJoinCode] = useState<string>(() => getRoomCodeFromUrl() || '');
   const [copied, setCopied] = useState(false);
   const [feedbackModal, setFeedbackModal] = useState<{
@@ -1065,6 +1235,7 @@ export default function App({
     }
   });
   const [dismissedAnnouncementKey, setDismissedAnnouncementKey] = useState('');
+  const [dismissedMusicKey, setDismissedMusicKey] = useState('');
 
   const seenReactionIdsRef = useRef<Set<string>>(new Set());
   const reactionInitializedRef = useRef<boolean>(false);
@@ -1118,12 +1289,13 @@ export default function App({
   }, [push.isSubscribed, playerName, room?.roomCode, uid, adminAuth.isAdmin]);
 
   useEffect(() => {
+    if (!configLoaded) return;
     try {
       localStorage.setItem(STORAGE_AVATAR_KEY, avatar);
     } catch {
       // ignore
     }
-  }, [avatar]);
+  }, [avatar, configLoaded]);
 
   useEffect(() => {
     try {
@@ -1794,8 +1966,10 @@ export default function App({
         <div className="relative z-10 w-full max-w-md space-y-3 animate-fade-in-up">
           <AnnouncementBanner
             announcement={appConfig.announcement}
-            dismissedKey={dismissedAnnouncementKey}
-            onDismiss={setDismissedAnnouncementKey}
+            dismissedAnnouncementKey={dismissedAnnouncementKey}
+            onDismissAnnouncement={setDismissedAnnouncementKey}
+            dismissedMusicKey={dismissedMusicKey}
+            onDismissMusic={setDismissedMusicKey}
           />
         <div className="w-full game-surface border border-zinc-200/90 dark:border-zinc-800/90 rounded-3xl p-7 space-y-5">
           <div className="flex items-center justify-between gap-2 min-w-0">
@@ -2059,22 +2233,22 @@ export default function App({
 
       {/* YUKARI SÜZÜLEN ANLIK TEPKİ BALONLARI */}
       {appConfig.features.reactionsEnabled && (
-        <div className="fixed inset-x-0 bottom-16 pointer-events-none z-50 h-52 overflow-hidden">
+        <div className="fixed inset-x-0 bottom-16 pointer-events-none z-50 h-60 overflow-hidden">
           {bubbles.map((b) => (
             <div
               key={b.id}
               style={{ left: `${b.leftPct}%` }}
               className="absolute bottom-0 -translate-x-1/2 animate-reaction-float flex items-center gap-1.5 px-3 py-1.5 rounded-full bg-white/95 dark:bg-zinc-900/95 border border-zinc-200 dark:border-zinc-700 shadow-lg max-w-[85vw]"
             >
-              <span className="text-2xl leading-none flex items-center justify-center shrink-0">
+              <span className="flex items-center justify-center shrink-0">
                 <ReactionGlyph
                   emoji={b.emoji}
                   reactionsByCode={allReactionsByCode}
-                  size="lg"
+                  size="overlay"
                 />
               </span>
               <span className="text-[11px] font-extrabold text-zinc-800 dark:text-zinc-200 truncate max-w-[140px]">
-                {b.senderAvatar} {b.senderName}
+                {resolveDisplayAvatar(b.senderAvatar)} {b.senderName}
               </span>
             </div>
           ))}
@@ -2241,11 +2415,13 @@ export default function App({
           </div>
         </header>
 
-        {/* CANLI DUYURU BANDI */}
+        {/* CANLI DUYURU & MÜZİK BANDI */}
         <AnnouncementBanner
           announcement={appConfig.announcement}
-          dismissedKey={dismissedAnnouncementKey}
-          onDismiss={setDismissedAnnouncementKey}
+          dismissedAnnouncementKey={dismissedAnnouncementKey}
+          onDismissAnnouncement={setDismissedAnnouncementKey}
+          dismissedMusicKey={dismissedMusicKey}
+          onDismissMusic={setDismissedMusicKey}
           voiceActive={inVoice || joiningVoice}
         />
 
@@ -2469,7 +2645,7 @@ export default function App({
                         }`}
                       >
                         {prestige.crownIcon && <span>{prestige.crownIcon}</span>}
-                        <span>{p.avatar || '🎮'}</span>
+                        <span>{resolveDisplayAvatar(p.avatar)}</span>
                         <span>
                           {isReady ? '✓ Hazır' : '⏳ Bekleniyor'} • {p.name}
                         </span>
@@ -2649,7 +2825,7 @@ export default function App({
                             {prestige.crownIcon}
                           </span>
                         )}
-                        {p.avatar || (p.name?.trim()?.[0] || '?').toUpperCase()}
+                        {resolveDisplayAvatar(p.avatar)}
                         {peerVoice && (
                           <span className="absolute -bottom-1 -right-1 text-[9px] leading-none bg-zinc-900 text-white rounded-full px-0.5">
                             {peerVoice.muted ? '🔇' : '🎙️'}
@@ -2753,7 +2929,7 @@ export default function App({
                       key={s.uid}
                       className="px-2.5 py-0.5 rounded-full bg-zinc-100 dark:bg-zinc-800 border border-zinc-200 dark:border-zinc-700 font-semibold"
                     >
-                      {s.avatar || '🍿'} {s.name}
+                      {resolveDisplayAvatar(s.avatar)} {s.name}
                     </span>
                   ))}
                 </div>
@@ -2821,7 +2997,7 @@ export default function App({
                 </div>
               )}
 
-              <div className="flex flex-wrap justify-between items-center gap-2">
+              <div className="flex flex-wrap items-center justify-between gap-2 w-full min-w-0">
                 <div className="min-w-0">
                   <h2 className="text-2xl font-black text-zinc-900 dark:text-white">
                     Oyun Vitrini
@@ -2830,7 +3006,7 @@ export default function App({
                     Modu seç, kuralları gör ve herkes hazır olunca başla
                   </p>
                 </div>
-                <div className="flex flex-wrap items-center gap-2 shrink-0">
+                <div className="flex flex-wrap items-center gap-1.5 sm:gap-2 min-w-0 max-w-full">
                   {!isHost && (
                     <span className="hidden sm:inline-flex text-xs font-semibold px-3 py-1.5 rounded-full bg-zinc-100 dark:bg-zinc-800 border border-zinc-200 dark:border-zinc-700 text-zinc-700 dark:text-zinc-300 animate-pulse">
                       Host'un oyun seçmesi bekleniyor...
@@ -2844,14 +3020,15 @@ export default function App({
                         setShowDraftGames((prev) => !prev);
                       }}
                       aria-pressed={showDraftGames}
-                      className={`shrink-0 inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full text-xs font-extrabold border transition cursor-pointer whitespace-nowrap bento-press ${
+                      className={`shrink-0 inline-flex items-center gap-1 sm:gap-1.5 px-2.5 sm:px-3 py-1.5 rounded-full text-xs font-extrabold border transition cursor-pointer whitespace-nowrap bento-press ${
                         showDraftGames
                           ? 'bg-indigo-600 text-white border-indigo-600 shadow-sm'
                           : 'bg-white/90 dark:bg-[#222227]/90 text-indigo-700 dark:text-indigo-300 border-indigo-400/50 hover:border-indigo-500'
                       }`}
                     >
                       <span>👁️</span>
-                      <span>Taslakları Göster</span>
+                      <span className="sm:hidden">Taslaklar</span>
+                      <span className="hidden sm:inline">Taslakları Göster</span>
                     </button>
                   )}
                   <button
@@ -2862,7 +3039,7 @@ export default function App({
                     }}
                     title={`${players.length} kişilik gruba uygun oyunları filtrele`}
                     aria-pressed={groupFitOnly}
-                    className={`shrink-0 inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full text-xs font-extrabold border transition cursor-pointer whitespace-nowrap bento-press ${
+                    className={`shrink-0 inline-flex items-center gap-1 sm:gap-1.5 px-2.5 sm:px-3 py-1.5 rounded-full text-xs font-extrabold border transition cursor-pointer whitespace-nowrap bento-press ${
                       groupFitOnly
                         ? 'bg-emerald-500 text-zinc-950 border-emerald-500 shadow-sm'
                         : 'bg-white/90 dark:bg-[#222227]/90 text-zinc-700 dark:text-zinc-200 border-zinc-300 dark:border-zinc-700 hover:border-emerald-400'

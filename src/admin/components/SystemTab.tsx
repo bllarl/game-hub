@@ -1,3 +1,4 @@
+import { useEffect, useState } from 'react';
 import type {
   AnnouncementType,
   CategoryConfig,
@@ -6,7 +7,11 @@ import type {
 } from '../../core/configSchema';
 import { MATCH_SUMMARY_TONE_OPTIONS } from '../../core/referee';
 import type { GameCategory } from '../../core/types';
-import { buildYoutubeEmbedUrl, extractYoutubeVideoId } from '../../core/youtube';
+import {
+  buildYoutubeEmbedUrl,
+  extractYoutubeVideoId,
+  fetchYoutubeVideoTitle,
+} from '../../core/youtube';
 
 interface SystemTabProps {
   draft: GlobalAppConfig;
@@ -131,7 +136,73 @@ export function SystemTab({ draft, onChangeDraft }: SystemTabProps) {
   const musicVideoId = extractYoutubeVideoId(musicUrlTrimmed);
   const musicPreviewEmbedUrl = buildYoutubeEmbedUrl(musicVideoId, { autoplay: false });
   const hasMusicInput = musicUrlTrimmed.length > 0;
-  const isMusicReadyForPlayers = Boolean(ann.enabled && ann.musicEnabled && musicVideoId);
+  const isMusicReadyForPlayers = Boolean(ann.musicEnabled && musicVideoId);
+  const [fetchingMusicTitle, setFetchingMusicTitle] = useState(false);
+  const [musicTitleFetchError, setMusicTitleFetchError] = useState(false);
+
+  async function runFetchYoutubeTitle(
+    videoId: string,
+    options?: { signal?: AbortSignal; forceRefresh?: boolean }
+  ) {
+    setFetchingMusicTitle(true);
+    setMusicTitleFetchError(false);
+    try {
+      const fetchedTitle = await fetchYoutubeVideoTitle(videoId, options);
+      if (options?.signal?.aborted) return;
+      if (fetchedTitle) {
+        setMusicTitleFetchError(false);
+        onChangeDraft((prev) => {
+          if (prev.announcement.musicAutoTitle === fetchedTitle) return prev;
+          return {
+            ...prev,
+            announcement: {
+              ...prev.announcement,
+              musicAutoTitle: fetchedTitle,
+            },
+          };
+        });
+      } else {
+        setMusicTitleFetchError(true);
+      }
+    } finally {
+      if (!options?.signal?.aborted) {
+        setFetchingMusicTitle(false);
+      }
+    }
+  }
+
+  // Geçerli YouTube linki girildiğinde resmi video başlığını otomatik çek ve musicAutoTitle'a kaydet
+  useEffect(() => {
+    if (!musicVideoId) {
+      setFetchingMusicTitle(false);
+      setMusicTitleFetchError(false);
+      if (ann.musicAutoTitle) {
+        onChangeDraft((prev) =>
+          prev.announcement.musicAutoTitle
+            ? {
+                ...prev,
+                announcement: {
+                  ...prev.announcement,
+                  musicAutoTitle: '',
+                },
+              }
+            : prev
+        );
+      }
+      return;
+    }
+
+    const controller = new AbortController();
+    void runFetchYoutubeTitle(musicVideoId, { signal: controller.signal });
+    return () => controller.abort();
+  }, [musicVideoId]);
+
+  const currentHeadingInput = ann.musicHeading ?? ann.musicTitle ?? '';
+  const resolvedPreviewHeading = currentHeadingInput.trim() || 'Müzik';
+  const resolvedPreviewTrackTitle =
+    (ann.musicTrackTitle || '').trim() ||
+    (ann.musicAutoTitle || '').trim() ||
+    'İsimsiz Parça';
 
   return (
     <div className="space-y-5">
@@ -235,47 +306,63 @@ export function SystemTab({ draft, onChangeDraft }: SystemTabProps) {
         </div>
 
         {/* Canlı Önizleme Kutusu */}
-        <div className="space-y-1.5 pt-1">
+        <div className="space-y-2 pt-1">
           <div className="text-[10px] font-extrabold uppercase tracking-wider text-zinc-400">
-            Canlı Önizleme
+            Canlı Önizleme (Bağımsız Şeritler)
           </div>
           <div
-            className={`px-4 py-3 rounded-2xl border text-xs sm:text-sm font-bold flex flex-wrap items-center justify-between gap-2.5 ${annMeta.box} ${
-              !ann.enabled ? 'opacity-55' : ''
+            className={`px-4 py-3 rounded-2xl border text-xs sm:text-sm font-bold flex items-center justify-between gap-2.5 ${annMeta.box} ${
+              !ann.enabled ? 'opacity-50' : ''
             }`}
           >
-            <span className="flex items-center gap-2 min-w-0 flex-1 basis-[180px]">
-              <span>{annMeta.icon}</span>
+            <span className="flex items-center gap-2 min-w-0 flex-1">
+              <span className="shrink-0">{annMeta.icon}</span>
               <span className="truncate">
                 {ann.text.trim() || 'Duyuru metni buraya canlı olarak yansır...'}
               </span>
             </span>
-            <div className="flex items-center gap-1.5 shrink-0">
-              {ann.musicEnabled && musicVideoId && (
-                <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full bg-black/10 dark:bg-white/15 text-[11px] font-extrabold max-w-[180px] truncate">
-                  <span>🎵</span>
-                  <span className="truncate">{ann.musicTitle.trim() || 'Müziği Dinle'}</span>
-                </span>
-              )}
-              {ann.dismissible && (
-                <span className="px-2 py-0.5 rounded-full bg-black/10 dark:bg-white/10 text-[11px] font-black shrink-0">
-                  ✕
-                </span>
-              )}
-            </div>
+            {ann.dismissible && (
+              <span className="px-2 py-0.5 rounded-full bg-black/10 dark:bg-white/10 text-[11px] font-black shrink-0">
+                ✕
+              </span>
+            )}
           </div>
+
+          {ann.musicEnabled && musicVideoId && (
+            <div className="px-4 py-2.5 rounded-2xl border text-xs sm:text-sm font-bold space-y-1.5 bg-gradient-to-r from-fuchsia-500/12 via-indigo-500/12 to-cyan-500/12 border-fuchsia-400/50 dark:border-fuchsia-400/40 text-zinc-900 dark:text-white">
+              <div className="flex items-center justify-between gap-2.5 min-w-0">
+                <span className="flex items-center gap-2 min-w-0 flex-1">
+                  <span className="shrink-0">🎵</span>
+                  <span className="truncate font-extrabold">
+                    {resolvedPreviewHeading}
+                  </span>
+                </span>
+                <div className="flex items-center gap-1.5 shrink-0">
+                  <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full bg-fuchsia-600/15 dark:bg-fuchsia-400/20 border border-fuchsia-500/35 text-[11px] font-extrabold">
+                    ▶️ Dinle
+                  </span>
+                  <span className="px-2 py-0.5 rounded-full bg-black/10 dark:bg-white/10 text-[11px] font-black shrink-0">
+                    ✕
+                  </span>
+                </div>
+              </div>
+              <div className="text-[11px] font-semibold text-zinc-600 dark:text-zinc-300 truncate">
+                Açıldığında oynatıcı yanında: <b>{resolvedPreviewTrackTitle}</b>
+              </div>
+            </div>
+          )}
         </div>
 
-        {/* 1B. 🎵 DUYURU MÜZİĞİ (YOUTUBE) */}
+        {/* 1B. 🎵 MÜZİK (YOUTUBE) */}
         <div className="pt-4 mt-2 border-t border-zinc-200/80 dark:border-zinc-800 space-y-3.5">
           <div className="flex flex-wrap items-center justify-between gap-3">
             <div>
               <h4 className="text-sm font-black text-zinc-900 dark:text-white flex items-center gap-1.5">
                 <span>🎵</span>
-                <span>Duyuru Müziği (YouTube)</span>
+                <span>Müzik (YouTube)</span>
               </h4>
               <p className="text-[11px] text-zinc-500 dark:text-zinc-400">
-                Duyuru şeridine isteğe bağlı kompakt YouTube oynatıcı butonu ekler. Sayfa açılınca kendiliğinden çalmaz; oyuncu tıklayınca açılır.
+                Oyunculara ayrı kapatılabilir kompakt YouTube müzik barı sunar. Sayfa açılınca kendiliğinden çalmaz; oyuncu tıklayınca açılır.
               </p>
             </div>
             <button
@@ -301,98 +388,170 @@ export function SystemTab({ draft, onChangeDraft }: SystemTabProps) {
             </button>
           </div>
 
-          {!ann.enabled && (
-            <div className="px-3.5 py-2.5 rounded-xl bg-amber-500/12 border border-amber-400/45 text-xs font-bold text-amber-800 dark:text-amber-300 flex items-center gap-2">
-              <span>ℹ️</span>
-              <span>Müzik yalnızca duyuru aktifken oyuncularda görünür.</span>
-            </div>
-          )}
+          <div className="px-3.5 py-2.5 rounded-xl bg-indigo-500/10 border border-indigo-400/35 text-xs font-bold text-indigo-800 dark:text-indigo-200 flex items-center gap-2">
+            <span>ℹ️</span>
+            <span>Duyuru ve müzik birbirinden bağımsız çalışır; ikisi de açıksa ikisi birden gösterilir.</span>
+          </div>
 
-          <div className="grid grid-cols-1 lg:grid-cols-12 gap-3">
-            <div className="lg:col-span-7 space-y-1.5">
-              <div className="flex flex-wrap items-center justify-between gap-2">
-                <label className="text-[11px] font-bold text-zinc-500 dark:text-zinc-400">
-                  YouTube Linki
-                </label>
-                {hasMusicInput && (
-                  <span
-                    className={`px-2 py-0.5 rounded-full text-[10px] font-extrabold border ${
-                      musicVideoId
-                        ? 'bg-emerald-500/15 text-emerald-700 dark:text-emerald-300 border-emerald-500/35'
-                        : 'bg-rose-500/15 text-rose-700 dark:text-rose-300 border-rose-500/35'
-                    }`}
-                  >
-                    {musicVideoId
-                      ? `✅ Geçerli YouTube videosu (${musicVideoId})`
-                      : '⚠️ Geçerli bir YouTube linki girin'}
-                  </span>
-                )}
-              </div>
-              <div className="flex items-center gap-2">
-                <input
-                  type="url"
-                  maxLength={300}
-                  value={ann.musicYoutubeUrl}
-                  onChange={(e) =>
-                    onChangeDraft((prev) => ({
-                      ...prev,
-                      announcement: {
-                        ...prev.announcement,
-                        musicYoutubeUrl: e.target.value,
-                      },
-                    }))
-                  }
-                  placeholder="https://www.youtube.com/watch?v=... veya https://youtu.be/..."
-                  className="flex-1 min-w-0 px-3.5 py-2 rounded-xl bg-zinc-50 dark:bg-zinc-900 border border-zinc-200 dark:border-zinc-800 text-xs sm:text-sm text-zinc-900 dark:text-white focus:outline-none focus:border-indigo-500"
-                />
-                {hasMusicInput && (
-                  <button
-                    type="button"
-                    onClick={() =>
-                      onChangeDraft((prev) => ({
-                        ...prev,
-                        announcement: {
-                          ...prev.announcement,
-                          musicYoutubeUrl: '',
-                        },
-                      }))
-                    }
-                    className="px-3 py-2 rounded-xl bg-zinc-100 dark:bg-zinc-900 hover:bg-zinc-200 dark:hover:bg-zinc-800 border border-zinc-200 dark:border-zinc-700 text-xs font-bold text-zinc-600 dark:text-zinc-300 cursor-pointer shrink-0"
-                  >
-                    ✕ Temizle
-                  </button>
-                )}
-              </div>
-              <div className="text-[10px] text-zinc-400">
-                watch?v=, youtu.be/, music.youtube.com, embed/, shorts/ ve live/ bağlantıları desteklenir.
-              </div>
-            </div>
-
-            <div className="lg:col-span-5 space-y-1.5">
-              <div className="flex items-center justify-between">
-                <label className="text-[11px] font-bold text-zinc-500 dark:text-zinc-400">
-                  Parça Başlığı (Opsiyonel)
-                </label>
-                <span className="text-[10px] font-mono text-zinc-400">
-                  {ann.musicTitle.length}/80
+          {/* YOUTUBE LİNKİ + BAŞLIĞI ÇEK */}
+          <div className="space-y-1.5">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <label className="text-[11px] font-bold text-zinc-500 dark:text-zinc-400">
+                YouTube Linki
+              </label>
+              {hasMusicInput && (
+                <span
+                  className={`px-2 py-0.5 rounded-full text-[10px] font-extrabold border ${
+                    musicVideoId
+                      ? 'bg-emerald-500/15 text-emerald-700 dark:text-emerald-300 border-emerald-500/35'
+                      : 'bg-rose-500/15 text-rose-700 dark:text-rose-300 border-rose-500/35'
+                  }`}
+                >
+                  {musicVideoId
+                    ? `✅ Geçerli YouTube videosu (${musicVideoId})`
+                    : '⚠️ Geçerli bir YouTube linki girin'}
                 </span>
-              </div>
+              )}
+            </div>
+            <div className="flex flex-wrap sm:flex-nowrap items-center gap-2">
               <input
-                type="text"
-                maxLength={80}
-                value={ann.musicTitle}
+                type="url"
+                maxLength={300}
+                value={ann.musicYoutubeUrl}
                 onChange={(e) =>
                   onChangeDraft((prev) => ({
                     ...prev,
                     announcement: {
                       ...prev.announcement,
-                      musicTitle: e.target.value,
+                      musicYoutubeUrl: e.target.value,
                     },
                   }))
                 }
-                placeholder="Örn: Gecenin Parçası"
+                placeholder="https://www.youtube.com/watch?v=... veya https://youtu.be/..."
+                className="flex-1 min-w-0 px-3.5 py-2 rounded-xl bg-zinc-50 dark:bg-zinc-900 border border-zinc-200 dark:border-zinc-800 text-xs sm:text-sm text-zinc-900 dark:text-white focus:outline-none focus:border-indigo-500"
+              />
+              {musicVideoId && (
+                <button
+                  type="button"
+                  disabled={fetchingMusicTitle}
+                  onClick={() =>
+                    void runFetchYoutubeTitle(musicVideoId, { forceRefresh: true })
+                  }
+                  className="px-3 py-2 rounded-xl bg-indigo-600/12 hover:bg-indigo-600/20 disabled:opacity-50 border border-indigo-400/40 text-xs font-extrabold text-indigo-700 dark:text-indigo-300 cursor-pointer shrink-0 whitespace-nowrap transition"
+                >
+                  {fetchingMusicTitle ? '⏳ Çekiliyor...' : '🔄 Başlığı Çek'}
+                </button>
+              )}
+              {hasMusicInput && (
+                <button
+                  type="button"
+                  onClick={() =>
+                    onChangeDraft((prev) => ({
+                      ...prev,
+                      announcement: {
+                        ...prev.announcement,
+                        musicYoutubeUrl: '',
+                        musicAutoTitle: '',
+                      },
+                    }))
+                  }
+                  className="px-3 py-2 rounded-xl bg-zinc-100 dark:bg-zinc-900 hover:bg-zinc-200 dark:hover:bg-zinc-800 border border-zinc-200 dark:border-zinc-700 text-xs font-bold text-zinc-600 dark:text-zinc-300 cursor-pointer shrink-0 whitespace-nowrap"
+                >
+                  ✕ Temizle
+                </button>
+              )}
+            </div>
+            <div className="text-[10px] text-zinc-400">
+              watch?v=, youtu.be/, music.youtube.com, embed/, shorts/ ve live/ bağlantıları desteklenir.
+            </div>
+          </div>
+
+          {/* İKİ AYRI GİRİŞ ALANI: 1) ÜST BAŞLIK, 2) ŞARKI / VİDEO İSMİ */}
+          <div className="grid grid-cols-1 lg:grid-cols-2 gap-3">
+            {/* 1. ÜST BAŞLIK */}
+            <div className="space-y-1.5">
+              <div className="flex items-center justify-between">
+                <label className="text-[11px] font-bold text-zinc-500 dark:text-zinc-400">
+                  Üst Başlık
+                </label>
+                <span className="text-[10px] font-mono text-zinc-400">
+                  {currentHeadingInput.length}/80
+                </span>
+              </div>
+              <input
+                type="text"
+                maxLength={80}
+                value={currentHeadingInput}
+                onChange={(e) => {
+                  const val = e.target.value;
+                  onChangeDraft((prev) => ({
+                    ...prev,
+                    announcement: {
+                      ...prev.announcement,
+                      musicHeading: val,
+                      musicTitle: val,
+                    },
+                  }));
+                }}
+                placeholder="Kartın üst satırında görünecek başlık (örn. Gecenin Parçası)"
                 className="w-full px-3.5 py-2 rounded-xl bg-zinc-50 dark:bg-zinc-900 border border-zinc-200 dark:border-zinc-800 text-xs sm:text-sm text-zinc-900 dark:text-white focus:outline-none focus:border-indigo-500"
               />
+              <div className="text-[11px] text-zinc-500 dark:text-zinc-400 leading-snug">
+                Kartın üst satırında görünecek başlık (örn. Gecenin Parçası). Boş bırakırsan sade "Müzik" yazar.
+              </div>
+            </div>
+
+            {/* 2. ŞARKI / VİDEO İSMİ (OPSİYONEL) */}
+            <div className="space-y-1.5">
+              <div className="flex items-center justify-between">
+                <label className="text-[11px] font-bold text-zinc-500 dark:text-zinc-400">
+                  Şarkı / Video İsmi (Opsiyonel)
+                </label>
+                <span className="text-[10px] font-mono text-zinc-400">
+                  {(ann.musicTrackTitle || '').length}/120
+                </span>
+              </div>
+              <input
+                type="text"
+                maxLength={120}
+                value={ann.musicTrackTitle || ''}
+                onChange={(e) =>
+                  onChangeDraft((prev) => ({
+                    ...prev,
+                    announcement: {
+                      ...prev.announcement,
+                      musicTrackTitle: e.target.value,
+                    },
+                  }))
+                }
+                placeholder="Boş bırakırsan YouTube video başlığı otomatik gösterilir"
+                className="w-full px-3.5 py-2 rounded-xl bg-zinc-50 dark:bg-zinc-900 border border-zinc-200 dark:border-zinc-800 text-xs sm:text-sm text-zinc-900 dark:text-white focus:outline-none focus:border-indigo-500"
+              />
+              <div className="text-[11px] text-zinc-500 dark:text-zinc-400 leading-snug space-y-1">
+                <div>
+                  Boş bırakırsan YouTube video başlığı otomatik gösterilir; çekilemezse veya değiştirmek istersen buraya yaz.
+                </div>
+                {musicVideoId && (
+                  <div className="font-bold">
+                    {fetchingMusicTitle ? (
+                      <span className="text-indigo-600 dark:text-indigo-400">
+                        ⏳ YouTube başlığı çekiliyor...
+                      </span>
+                    ) : ann.musicAutoTitle?.trim() ? (
+                      <span className="text-emerald-700 dark:text-emerald-400">
+                        ✅ YouTube başlığı:{' '}
+                        <span className="text-zinc-900 dark:text-white">
+                          {ann.musicAutoTitle.trim()}
+                        </span>
+                      </span>
+                    ) : musicTitleFetchError ? (
+                      <span className="text-amber-700 dark:text-amber-300">
+                        ⚠️ YouTube başlığı çekilemedi — yukarıya elle yazabilir veya "🔄 Başlığı Çek" ile tekrar deneyebilirsin.
+                      </span>
+                    ) : null}
+                  </div>
+                )}
+              </div>
             </div>
           </div>
 
@@ -412,7 +571,7 @@ export function SystemTab({ draft, onChangeDraft }: SystemTabProps) {
               <div className="w-full max-w-[320px] aspect-video rounded-xl overflow-hidden bg-black border border-zinc-300 dark:border-zinc-700 shadow-xs">
                 <iframe
                   src={musicPreviewEmbedUrl}
-                  title={ann.musicTitle.trim() || 'Duyuru Müziği Önizleme'}
+                  title={resolvedPreviewTrackTitle}
                   allow="autoplay; encrypted-media; picture-in-picture"
                   allowFullScreen={false}
                   referrerPolicy="strict-origin-when-cross-origin"

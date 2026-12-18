@@ -159,8 +159,8 @@ export function EntityPicker({
       </div>
 
       {selectedEntity && (
-        <div className="mt-2 px-3 py-1.5 rounded-xl bg-emerald-500/12 border border-emerald-500/35 text-emerald-900 dark:text-emerald-200 text-xs font-extrabold flex items-center justify-between gap-2">
-          <span className="truncate">
+        <div className="mt-2 px-3 py-1.5 rounded-xl bg-emerald-500/12 border border-emerald-500/35 text-emerald-900 dark:text-emerald-200 text-xs font-extrabold flex flex-wrap sm:flex-nowrap items-center justify-between gap-1.5 sm:gap-2 min-w-0">
+          <span className="min-w-0 flex-1 break-words leading-snug">
             ✓ Seçimin: <b>{selectedEntity.name}</b>
           </span>
           <span className="text-[10px] font-bold opacity-80 shrink-0">
@@ -196,7 +196,7 @@ export function EntityPicker({
                     e.preventDefault();
                     commitSelection(item);
                   }}
-                  className={`w-full px-4 py-2.5 text-left text-sm font-bold flex items-center justify-between gap-2 border-b last:border-b-0 border-zinc-100 dark:border-zinc-800/80 transition ${
+                  className={`w-full min-w-0 px-4 py-2.5 text-left text-sm font-bold flex items-center justify-between gap-2 border-b last:border-b-0 border-zinc-100 dark:border-zinc-800/80 transition ${
                     item.used
                       ? 'opacity-45 cursor-not-allowed bg-zinc-50 dark:bg-zinc-900/50 text-zinc-500'
                       : isHighlighted
@@ -204,7 +204,7 @@ export function EntityPicker({
                       : 'text-zinc-900 dark:text-zinc-100 hover:bg-zinc-100 dark:hover:bg-zinc-800/70 cursor-pointer'
                   }`}
                 >
-                  <span className="truncate">{item.displayLabel}</span>
+                  <span className="min-w-0 flex-1 break-words leading-snug">{item.displayLabel}</span>
                   {item.used ? (
                     <span className="text-[10px] font-black px-2 py-0.5 rounded-full bg-rose-500/15 text-rose-700 dark:text-rose-300 shrink-0">
                       Kullanıldı

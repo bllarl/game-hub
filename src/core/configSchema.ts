@@ -154,11 +154,13 @@ export interface AvatarConfig {
 
 export interface ReactionConfig {
   id: string;
-  /** Oda reaksiyon yükünde taşınan kod (örn. '😂', ':hat:', ':monkey:') */
+  /** Oda reaksiyon yükünde taşınan kod (örn. '😂', ':hat:', ':monkey:', ':custom_1:') */
   code: string;
   label: string;
   icon: string;
   assetPath?: string;
+  /** Admin panelinden tarayıcıda sıkıştırılarak eklenen özel görsel (<= 45 KB data URL) */
+  imageDataUrl?: string;
   status: ToggleStatus;
   sound?: ReactionSoundEffect;
   sortOrder: number;
@@ -258,7 +260,10 @@ export const DEFAULT_ANNOUNCEMENT: AnnouncementConfig = {
   dismissible: true,
   musicEnabled: false,
   musicYoutubeUrl: '',
+  musicHeading: '',
   musicTitle: '',
+  musicTrackTitle: '',
+  musicAutoTitle: '',
 };
 
 export const DEFAULT_FEATURES: FeatureFlagsConfig = {
@@ -380,6 +385,26 @@ const VALID_REACTION_SOUNDS = new Set<ReactionSoundEffect>([
   'none',
 ]);
 
+export const MAX_AVATARS_COUNT = 60;
+export const MAX_REACTIONS_COUNT = 40;
+export const MAX_REACTION_IMAGE_DATA_URL_CHARS = 45 * 1024;
+
+export function getReactionImageSrc(
+  reaction?: Pick<ReactionConfig, 'assetPath' | 'imageDataUrl'> | null
+): string | undefined {
+  if (!reaction) return undefined;
+  if (
+    typeof reaction.imageDataUrl === 'string' &&
+    reaction.imageDataUrl.startsWith('data:image/')
+  ) {
+    return reaction.imageDataUrl;
+  }
+  if (typeof reaction.assetPath === 'string' && reaction.assetPath.trim()) {
+    return reaction.assetPath.trim();
+  }
+  return undefined;
+}
+
 export function getDefaultAvatars(): AvatarConfig[] {
   return DEFAULT_AVATARS.map((a) => ({ ...a }));
 }
@@ -390,48 +415,60 @@ export function getDefaultReactions(): ReactionConfig[] {
 
 export function sanitizeAvatars(raw: unknown): AvatarConfig[] {
   const defaults = getDefaultAvatars();
-  if (!Array.isArray(raw) || raw.length === 0) {
+  // Yalnızca Firestore dokümanında avatars alanı hiç yoksa varsayılan listeyi kullan
+  if (!Array.isArray(raw)) {
     return defaults;
   }
 
-  const byId = new Map<string, Record<string, unknown>>();
-  raw.forEach((item) => {
-    const rec = asRecord(item);
-    const id = typeof rec.id === 'string' ? rec.id.trim() : '';
-    if (id) byId.set(id, rec);
-  });
+  const defaultById = new Map(defaults.map((d) => [d.id, d]));
+  const seenIds = new Set<string>();
+  const parsed: AvatarConfig[] = [];
 
-  const merged: AvatarConfig[] = defaults.map((def) => {
-    const ov = byId.get(def.id);
-    if (!ov) return { ...def };
+  for (let i = 0; i < raw.length && parsed.length < MAX_AVATARS_COUNT; i++) {
+    const rec = asRecord(raw[i]);
+    const rawId = typeof rec.id === 'string' ? rec.id.trim().slice(0, 48) : '';
+    if (!rawId || seenIds.has(rawId)) continue;
+
+    const def = defaultById.get(rawId);
+    const emoji =
+      typeof rec.emoji === 'string' && rec.emoji.trim()
+        ? rec.emoji.trim().slice(0, 12)
+        : def?.emoji || '';
+    if (!emoji) continue;
+
+    seenIds.add(rawId);
+    const label =
+      typeof rec.label === 'string' && rec.label.trim()
+        ? rec.label.trim().slice(0, 32)
+        : def?.label || emoji;
     const status: ToggleStatus =
-      ov.status === 'active' || ov.status === 'hidden' ? ov.status : def.status;
+      rec.status === 'active' || rec.status === 'hidden'
+        ? rec.status
+        : def?.status || 'active';
+
     const entry: AvatarConfig = {
-      id: def.id,
-      emoji:
-        typeof ov.emoji === 'string' && ov.emoji.trim()
-          ? ov.emoji.trim().slice(0, 12)
-          : def.emoji,
-      label:
-        typeof ov.label === 'string' && ov.label.trim()
-          ? ov.label.trim().slice(0, 32)
-          : def.label,
+      id: rawId,
+      emoji,
+      label,
       status,
-      sortOrder: clampInt(ov.sortOrder, def.sortOrder, 1, 99),
+      sortOrder: clampInt(rec.sortOrder, parsed.length + 1, 1, 999),
     };
-    if (ov.isDefault === true) entry.isDefault = true;
-    return entry;
-  });
+    if (rec.isDefault === true) entry.isDefault = true;
+    parsed.push(entry);
+  }
+
+  if (parsed.length === 0) {
+    return defaults;
+  }
 
   // En az 1 aktif avatar güvencesi
-  const activeList = merged.filter((a) => a.status === 'active');
-  if (activeList.length === 0) {
-    merged[0].status = 'active';
+  if (!parsed.some((a) => a.status === 'active')) {
+    parsed[0].status = 'active';
   }
 
   // Tekil ve aktif varsayılan avatar güvencesi
   let defaultFound = false;
-  merged.forEach((a) => {
+  parsed.forEach((a) => {
     if (a.isDefault) {
       if (a.status !== 'active' || defaultFound) {
         delete a.isDefault;
@@ -441,56 +478,108 @@ export function sanitizeAvatars(raw: unknown): AvatarConfig[] {
     }
   });
   if (!defaultFound) {
-    const firstActive = merged.find((a) => a.status === 'active') || merged[0];
+    const firstActive = parsed.find((a) => a.status === 'active') || parsed[0];
     firstActive.isDefault = true;
   }
 
-  return merged.sort((a, b) => a.sortOrder - b.sortOrder);
+  return parsed.sort((a, b) => a.sortOrder - b.sortOrder);
 }
 
 export function sanitizeReactions(raw: unknown): ReactionConfig[] {
   const defaults = getDefaultReactions();
-  if (!Array.isArray(raw) || raw.length === 0) {
+  // Yalnızca Firestore dokümanında reactions alanı hiç yoksa varsayılan listeyi kullan
+  if (!Array.isArray(raw)) {
     return defaults;
   }
 
-  const byId = new Map<string, Record<string, unknown>>();
-  raw.forEach((item) => {
-    const rec = asRecord(item);
-    const id = typeof rec.id === 'string' ? rec.id.trim() : '';
-    if (id) byId.set(id, rec);
-  });
+  const defaultById = new Map(defaults.map((d) => [d.id, d]));
+  const seenIds = new Set<string>();
+  const parsed: ReactionConfig[] = [];
 
-  const merged: ReactionConfig[] = defaults.map((def) => {
-    const ov = byId.get(def.id);
-    if (!ov) return { ...def };
+  for (let i = 0; i < raw.length && parsed.length < MAX_REACTIONS_COUNT; i++) {
+    const rec = asRecord(raw[i]);
+    const rawId = typeof rec.id === 'string' ? rec.id.trim().slice(0, 48) : '';
+    if (!rawId || seenIds.has(rawId)) continue;
+
+    const def = defaultById.get(rawId);
+    const rawImageDataUrl =
+      typeof rec.imageDataUrl === 'string' &&
+      rec.imageDataUrl.startsWith('data:image/') &&
+      rec.imageDataUrl.length <= MAX_REACTION_IMAGE_DATA_URL_CHARS
+        ? rec.imageDataUrl
+        : undefined;
+
+    const rawAssetPath =
+      typeof rec.assetPath === 'string' &&
+      rec.assetPath.trim().startsWith('/') &&
+      rec.assetPath.trim().length <= 200
+        ? rec.assetPath.trim()
+        : undefined;
+
+    const rawIcon =
+      typeof rec.icon === 'string' && rec.icon.trim()
+        ? rec.icon.trim().slice(0, 12)
+        : def?.icon || '';
+
+    const rawCode =
+      typeof rec.code === 'string' && rec.code.trim()
+        ? rec.code.trim().slice(0, 64)
+        : def?.code || rawIcon || `:${rawId}:`;
+
+    const fallbackAssetPath =
+      !rawImageDataUrl && !rawAssetPath && def?.assetPath && rawCode === def.code
+        ? def.assetPath
+        : undefined;
+
+    const effectiveAssetPath = rawAssetPath || fallbackAssetPath;
+    const effectiveIcon =
+      rawIcon || (effectiveAssetPath || rawImageDataUrl ? '🖼️' : rawCode.slice(0, 12));
+
+    if (!rawCode && !effectiveIcon && !rawImageDataUrl && !effectiveAssetPath) {
+      continue;
+    }
+
+    seenIds.add(rawId);
     const status: ToggleStatus =
-      ov.status === 'active' || ov.status === 'hidden' ? ov.status : def.status;
-    const rawSound = typeof ov.sound === 'string' ? (ov.sound as ReactionSoundEffect) : undefined;
+      rec.status === 'active' || rec.status === 'hidden'
+        ? rec.status
+        : def?.status || 'active';
+    const rawSound = typeof rec.sound === 'string' ? (rec.sound as ReactionSoundEffect) : undefined;
     const sound: ReactionSoundEffect =
-      rawSound && VALID_REACTION_SOUNDS.has(rawSound) ? rawSound : def.sound || 'default';
+      rawSound && VALID_REACTION_SOUNDS.has(rawSound) ? rawSound : def?.sound || 'default';
+
     const entry: ReactionConfig = {
-      id: def.id,
-      code: def.code,
+      id: rawId,
+      code: rawCode,
       label:
-        typeof ov.label === 'string' && ov.label.trim()
-          ? ov.label.trim().slice(0, 32)
-          : def.label,
-      icon:
-        typeof ov.icon === 'string' && ov.icon.trim()
-          ? ov.icon.trim().slice(0, 12)
-          : def.icon,
+        typeof rec.label === 'string' && rec.label.trim()
+          ? rec.label.trim().slice(0, 32)
+          : def?.label || effectiveIcon,
+      icon: effectiveIcon,
       status,
       sound,
-      sortOrder: clampInt(ov.sortOrder, def.sortOrder, 1, 99),
+      sortOrder: clampInt(rec.sortOrder, parsed.length + 1, 1, 999),
     };
-    if (def.assetPath) {
-      entry.assetPath = def.assetPath;
-    }
-    return entry;
-  });
 
-  return merged.sort((a, b) => a.sortOrder - b.sortOrder);
+    if (rawImageDataUrl) {
+      entry.imageDataUrl = rawImageDataUrl;
+    } else if (effectiveAssetPath) {
+      entry.assetPath = effectiveAssetPath;
+    }
+
+    parsed.push(entry);
+  }
+
+  if (parsed.length === 0) {
+    return defaults;
+  }
+
+  // En az 1 aktif reaksiyon güvencesi
+  if (!parsed.some((r) => r.status === 'active')) {
+    parsed[0].status = 'active';
+  }
+
+  return parsed.sort((a, b) => a.sortOrder - b.sortOrder);
 }
 
 export function resolveActiveAvatar(avatars: AvatarConfig[], rawSaved: string | null): string {
@@ -2905,6 +2994,13 @@ export function mergeGlobalConfig(raw: unknown): GlobalAppConfig {
     rawAnn.type === 'info' || rawAnn.type === 'warning' || rawAnn.type === 'event'
       ? rawAnn.type
       : defaults.announcement.type;
+  const resolvedHeading =
+    'musicHeading' in rawAnn && typeof rawAnn.musicHeading === 'string'
+      ? rawAnn.musicHeading.trim().slice(0, 80)
+      : typeof rawAnn.musicTitle === 'string'
+      ? rawAnn.musicTitle.trim().slice(0, 80)
+      : defaults.announcement.musicHeading;
+
   const announcement: AnnouncementConfig = {
     enabled:
       typeof rawAnn.enabled === 'boolean' ? rawAnn.enabled : defaults.announcement.enabled,
@@ -2922,10 +3018,16 @@ export function mergeGlobalConfig(raw: unknown): GlobalAppConfig {
       typeof rawAnn.musicYoutubeUrl === 'string'
         ? rawAnn.musicYoutubeUrl.trim().slice(0, 300)
         : defaults.announcement.musicYoutubeUrl,
-    musicTitle:
-      typeof rawAnn.musicTitle === 'string'
-        ? rawAnn.musicTitle.trim().slice(0, 80)
-        : defaults.announcement.musicTitle,
+    musicHeading: resolvedHeading,
+    musicTitle: resolvedHeading,
+    musicTrackTitle:
+      typeof rawAnn.musicTrackTitle === 'string'
+        ? rawAnn.musicTrackTitle.trim().slice(0, 120)
+        : defaults.announcement.musicTrackTitle,
+    musicAutoTitle:
+      typeof rawAnn.musicAutoTitle === 'string'
+        ? rawAnn.musicAutoTitle.trim().slice(0, 120)
+        : defaults.announcement.musicAutoTitle || '',
   };
 
   // Features

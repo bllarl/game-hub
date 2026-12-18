@@ -8,6 +8,19 @@ export interface ReleaseNote {
 
 export const RELEASES: ReleaseNote[] = [
 {
+    version: '2.8.2',
+    date: '18.12.2026',
+    title: '✨ Ufak Dokunuşlar & Görünüm İyileştirmeleri',
+    highlights: [
+      '🎵 Müzik barı artık duyurulardan bağımsız olarak çalışıyor; dilediğinde tek tıkla kapatabilir, uzun parça adlarını kayan yazı eşliğinde rahatça görebilirsin.',
+      '⚡ Tepki çubuğundaki ve ekranda süzülen tüm emoji ile özel tepkilerin boyutları dengelendi; hepsi aynı hizada ve daha derli toplu görünüyor.',
+    ],
+    fixes: [
+      '⚽ Futbolcu Çifti oyununda uzun kulüp ve futbolcu isimlerinin kartlara ve 3×3 ızgara hücrelerine taşmadan temizce sığması sağlandı.',
+      '📱 Küçük mobil ekranlarda oyun vitrini üst kontrollerinin daha düzenli yerleşmesi için ufak hizalama iyileştirmeleri yapıldı.',
+    ],
+},
+{
     version: '2.8.1',
     date: '18.12.2026',
     title: '🎵 Duyuru Müziği & 🚀 Yakında Vitrin Kartları',

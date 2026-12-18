@@ -65,7 +65,14 @@ export interface AnnouncementConfig {
   dismissible: boolean;
   musicEnabled: boolean;
   musicYoutubeUrl: string;
+  /** Müzik kartının üst satırındaki başlık (örn. "Gecenin Parçası") */
+  musicHeading: string;
+  /** Geriye uyumluluk alanı; musicHeading yoksa üst başlık fallback olarak okunur */
   musicTitle: string;
+  /** Oynatıcının yanında gösterilecek şarkı / video ismi (opsiyonel elle geçersiz kılma) */
+  musicTrackTitle: string;
+  /** YouTube'dan otomatik çekilen video başlığı */
+  musicAutoTitle?: string;
 }
 
 export interface PlayerMiniTitle {
