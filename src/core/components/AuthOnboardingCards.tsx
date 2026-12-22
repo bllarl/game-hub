@@ -1,5 +1,11 @@
-import { useEffect, useState, type FormEvent } from 'react';
+import { useEffect, useMemo, useState, type FormEvent } from 'react';
 import type { AvatarConfig } from '../configSchema';
+import {
+  AppAuthError,
+  formatFirebaseAuthError,
+  isInAppBrowser,
+  type AuthErrorInfo,
+} from '../firebase';
 import { sound } from '../sound';
 import { useAuth } from '../useAuth';
 import {
@@ -465,15 +471,25 @@ export function HandleSetupCard({
  * Giriş Ekranı "👤 Hesapla Giriş" Sekmesi (Giriş Yap | Kayıt Ol | Şifremi Unuttum + Google)
  */
 export function AccountLoginTab() {
-  const { loginWithGoogle, loginWithEmail, registerWithEmail, resetPassword } = useAuth();
+  const {
+    loginWithGoogle,
+    loginWithEmail,
+    registerWithEmail,
+    resetPassword,
+    redirectError,
+    clearRedirectError,
+  } = useAuth();
   const [subMode, setSubMode] = useState<'login' | 'register' | 'reset'>('login');
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
   const [displayName, setDisplayName] = useState('');
   const [busy, setBusy] = useState(false);
   const [googleBusy, setGoogleBusy] = useState(false);
-  const [error, setError] = useState<string | null>(null);
+  const [error, setError] = useState<AuthErrorInfo | null>(null);
   const [info, setInfo] = useState<string | null>(null);
+
+  const inAppBrowser = useMemo(() => isInAppBrowser(), []);
+  const activeError = error || redirectError;
 
   async function handleGoogleClick() {
     if (googleBusy || busy) return;
@@ -481,10 +497,16 @@ export function AccountLoginTab() {
     setGoogleBusy(true);
     setError(null);
     setInfo(null);
+    clearRedirectError();
     try {
+      // İlk await doğrudan signInWithPopup/signInWithRedirect çağrısındadır (kullanıcı jesti korunur)
       await loginWithGoogle();
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Google ile giriş yapılamadı.');
+      if (err instanceof AppAuthError) {
+        setError({ message: err.message, code: err.code });
+      } else {
+        setError(formatFirebaseAuthError(err));
+      }
     } finally {
       setGoogleBusy(false);
     }
@@ -495,10 +517,11 @@ export function AccountLoginTab() {
     if (busy || googleBusy) return;
     setError(null);
     setInfo(null);
+    clearRedirectError();
 
     const cleanEmail = email.trim();
     if (!cleanEmail || !cleanEmail.includes('@')) {
-      setError('Lütfen geçerli bir e-posta adresi gir.');
+      setError({ message: 'Lütfen geçerli bir e-posta adresi gir.', code: null });
       return;
     }
 
@@ -509,7 +532,10 @@ export function AccountLoginTab() {
         sound.correct(1);
         setInfo('Şifre sıfırlama bağlantısı e-posta adresine gönderildi. Spam klasörünü de kontrol et.');
       } catch (err) {
-        setError(err instanceof Error ? err.message : 'Şifre sıfırlama maili gönderilemedi.');
+        setError({
+          message: err instanceof Error ? err.message : 'Şifre sıfırlama maili gönderilemedi.',
+          code: null,
+        });
       } finally {
         setBusy(false);
       }
@@ -517,7 +543,7 @@ export function AccountLoginTab() {
     }
 
     if (password.length < 6) {
-      setError('Şifren en az 6 karakter uzunluğunda olmalıdır.');
+      setError({ message: 'Şifren en az 6 karakter uzunluğunda olmalıdır.', code: null });
       return;
     }
 
@@ -531,7 +557,10 @@ export function AccountLoginTab() {
       }
     } catch (err) {
       sound.wrong();
-      setError(err instanceof Error ? err.message : 'İşlem tamamlanamadı.');
+      setError({
+        message: err instanceof Error ? err.message : 'İşlem tamamlanamadı.',
+        code: null,
+      });
     } finally {
       setBusy(false);
     }
@@ -549,6 +578,7 @@ export function AccountLoginTab() {
               setSubMode('login');
               setError(null);
               setInfo(null);
+              clearRedirectError();
             }}
             className={`py-2 rounded-xl text-xs font-extrabold transition cursor-pointer ${
               subMode === 'login'
@@ -565,6 +595,7 @@ export function AccountLoginTab() {
               setSubMode('register');
               setError(null);
               setInfo(null);
+              clearRedirectError();
             }}
             className={`py-2 rounded-xl text-xs font-extrabold transition cursor-pointer ${
               subMode === 'register'
@@ -587,6 +618,7 @@ export function AccountLoginTab() {
               setSubMode('login');
               setError(null);
               setInfo(null);
+              clearRedirectError();
             }}
             className="text-xs font-bold text-indigo-600 dark:text-indigo-400 hover:underline cursor-pointer"
           >
@@ -595,9 +627,14 @@ export function AccountLoginTab() {
         </div>
       )}
 
-      {error && (
+      {activeError && (
         <div className="p-3 rounded-2xl bg-rose-100 dark:bg-rose-500/15 border border-rose-300 dark:border-rose-500/40 text-rose-800 dark:text-rose-200 text-xs font-bold animate-shake">
-          {error}
+          <div>{activeError.message}</div>
+          {activeError.code && (
+            <div className="mt-1 text-[10px] font-mono opacity-75">
+              Kod: {activeError.code}
+            </div>
+          )}
         </div>
       )}
 
@@ -610,15 +647,23 @@ export function AccountLoginTab() {
       {/* Tek Tık Google Butonu */}
       {subMode !== 'reset' && (
         <>
-          <button
-            type="button"
-            disabled={googleBusy || busy}
-            onClick={() => void handleGoogleClick()}
-            className="w-full py-3 px-4 rounded-full bg-white dark:bg-zinc-900 hover:bg-zinc-50 dark:hover:bg-zinc-800 border border-zinc-300 dark:border-zinc-700 text-zinc-900 dark:text-white font-extrabold text-sm flex items-center justify-center gap-2.5 shadow-xs bento-press transition cursor-pointer disabled:opacity-50"
-          >
-            <GoogleGIcon />
-            <span>{googleBusy ? 'Bağlanıyor...' : 'Google ile Devam Et'}</span>
-          </button>
+          <div className="space-y-1.5">
+            <button
+              type="button"
+              disabled={googleBusy || busy}
+              onClick={() => void handleGoogleClick()}
+              className="w-full py-3 px-4 rounded-full bg-white dark:bg-zinc-900 hover:bg-zinc-50 dark:hover:bg-zinc-800 border border-zinc-300 dark:border-zinc-700 text-zinc-900 dark:text-white font-extrabold text-sm flex items-center justify-center gap-2.5 shadow-xs bento-press transition cursor-pointer disabled:opacity-50"
+            >
+              <GoogleGIcon />
+              <span>{googleBusy ? 'Bağlanıyor...' : 'Google ile Devam Et'}</span>
+            </button>
+
+            {inAppBrowser && (
+              <p className="text-[11px] font-bold text-amber-700 dark:text-amber-300 text-center leading-snug">
+                Google girişi için sayfayı Chrome veya Safari'de açın.
+              </p>
+            )}
+          </div>
 
           <div className="relative flex items-center py-0.5">
             <div className="flex-grow border-t border-zinc-200 dark:border-zinc-800" />

@@ -1,6 +1,12 @@
 import { useEffect, useMemo, useState } from 'react';
 import type { GameConfigOverride, GlobalAppConfig } from '../core/configSchema';
-import { signInWithGoogle, signOutToGuest } from '../core/firebase';
+import {
+  formatFirebaseAuthError,
+  isInAppBrowser,
+  signInWithGoogle,
+  signOutToGuest,
+  type AuthErrorInfo,
+} from '../core/firebase';
 import { MATCH_SUMMARY_TONE_OPTIONS } from '../core/referee';
 import { applyTheme, getInitialTheme, type ThemeMode } from '../core/theme';
 import { useAdminAuth } from '../core/useAdminAuth';
@@ -66,7 +72,8 @@ export default function AdminDashboard({ onNavigateLobby }: AdminDashboardProps)
   const [hasLocalEdits, setHasLocalEdits] = useState(false);
   const [saving, setSaving] = useState(false);
   const [authBusy, setAuthBusy] = useState(false);
-  const [authError, setAuthError] = useState<string | null>(null);
+  const [authError, setAuthError] = useState<AuthErrorInfo | null>(null);
+  const inAppBrowser = useMemo(() => isInAppBrowser(), []);
   const [toast, setToast] = useState<ToastState | null>(null);
 
   const [rooms, setRooms] = useState<LiveRoomSummary[]>([]);
@@ -182,9 +189,7 @@ export default function AdminDashboard({ onNavigateLobby }: AdminDashboardProps)
     try {
       await signInWithGoogle();
     } catch (err: unknown) {
-      const msg =
-        err instanceof Error ? err.message : 'Google ile giriş tamamlanamadı.';
-      setAuthError(msg);
+      setAuthError(formatFirebaseAuthError(err));
     } finally {
       setAuthBusy(false);
     }
@@ -254,9 +259,14 @@ export default function AdminDashboard({ onNavigateLobby }: AdminDashboardProps)
             </div>
           )}
 
-          {authError && (
+          {(authError || authState.redirectError) && (
             <div className="p-3 rounded-2xl bg-amber-500/10 border border-amber-500/35 text-xs font-bold text-amber-800 dark:text-amber-200">
-              {authError}
+              <div>{(authError || authState.redirectError)?.message}</div>
+              {(authError || authState.redirectError)?.code && (
+                <div className="mt-1 text-[10px] font-mono opacity-75">
+                  Kod: {(authError || authState.redirectError)?.code}
+                </div>
+              )}
             </div>
           )}
 
@@ -270,6 +280,12 @@ export default function AdminDashboard({ onNavigateLobby }: AdminDashboardProps)
               <span>🔐</span>
               <span>{authBusy ? 'Bağlanıyor...' : 'Google ile Devam Et'}</span>
             </button>
+
+            {inAppBrowser && (
+              <p className="text-[11px] font-bold text-amber-700 dark:text-amber-300 text-center leading-snug">
+                Google girişi için sayfayı Chrome veya Safari'de açın.
+              </p>
+            )}
 
             <div className="flex items-center gap-2">
               <button

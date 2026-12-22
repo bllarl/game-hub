@@ -8,6 +8,7 @@ import {
   GoogleAuthProvider,
   linkWithCredential,
   linkWithPopup,
+  linkWithRedirect,
   sendEmailVerification,
   sendPasswordResetEmail,
   setPersistence,
@@ -24,17 +25,25 @@ import { getFirestore } from 'firebase/firestore';
 
 export const ROOT_ADMIN_EMAIL = 'bllarl54@gmail.com';
 
-const DEFAULT_AUTH_DOMAIN = 'game-hub-c0c21.firebaseapp.com';
-const CUSTOM_AUTH_DOMAIN = (
-  import.meta.env.VITE_CUSTOM_AUTH_DOMAIN || 'game-hub.bllarl.com.tr'
-).trim();
+const DEFAULT_AUTH_DOMAIN = 'game-hub-c02c1.firebaseapp.com';
 
-const resolvedAuthDomain =
-  typeof window !== 'undefined' &&
-  CUSTOM_AUTH_DOMAIN &&
-  window.location.hostname === CUSTOM_AUTH_DOMAIN
-    ? CUSTOM_AUTH_DOMAIN
-    : DEFAULT_AUTH_DOMAIN;
+function resolveAuthDomain(): string {
+  if (typeof window === 'undefined') return DEFAULT_AUTH_DOMAIN;
+  const hostname = window.location.hostname.toLowerCase();
+  if (
+    !hostname ||
+    hostname === 'localhost' ||
+    hostname === '127.0.0.1' ||
+    hostname === '::1' ||
+    hostname.endsWith('.local') ||
+    hostname.endsWith('.pages.dev')
+  ) {
+    return DEFAULT_AUTH_DOMAIN;
+  }
+  return window.location.hostname;
+}
+
+const resolvedAuthDomain = resolveAuthDomain();
 
 const firebaseConfig = {
   apiKey: import.meta.env.VITE_FIREBASE_API_KEY,
@@ -49,17 +58,69 @@ const app = initializeApp(firebaseConfig);
 export const auth = getAuth(app);
 export const db = getFirestore(app);
 
-// Oturum kalıcılığını açıkça yerel depolamaya sabitle (PWA ve sayfa yenilemede otomatik aktif kalsın)
-const persistenceReadyPromise = setPersistence(auth, browserLocalPersistence).catch(() => {
+// Oturum kalıcılığını yalnızca uygulama açılışında tek seferlik yerel depolamaya sabitle.
+// Tıklama handler'larında kesinlikle await edilmez (kullanıcı jestini korumak için).
+void setPersistence(auth, browserLocalPersistence).catch(() => {
   // Bazı kısıtlı gizli sekme ortamlarında fallback oturum kalıcılığı devralır
 });
 
 const googleProvider = new GoogleAuthProvider();
 googleProvider.setCustomParameters({ prompt: 'select_account' });
 
-let pendingAuthPromise: Promise<User> | null = null;
+export interface AuthErrorInfo {
+  message: string;
+  code: string | null;
+}
 
-function extractFirebaseErrorCode(err: unknown): string {
+export class AppAuthError extends Error {
+  readonly code: string | null;
+
+  constructor(message: string, code: string | null = null) {
+    super(message);
+    this.name = 'AppAuthError';
+    this.code = code;
+  }
+}
+
+export interface RedirectConsumeResult {
+  user: User | null;
+  error: AuthErrorInfo | null;
+}
+
+let pendingAuthPromise: Promise<User> | null = null;
+let redirectResultPromise: Promise<RedirectConsumeResult> | null = null;
+
+/**
+ * iOS Ana Ekrana Ekle (standalone PWA) modunu tespit eder.
+ * Yalnızca bu modda açılır pencere güvenilmez olduğundan same-origin redirect tercih edilir.
+ */
+export function isIosStandalonePwa(): boolean {
+  if (typeof window === 'undefined' || typeof navigator === 'undefined') return false;
+  const ua = navigator.userAgent || '';
+  const isIos =
+    /iPad|iPhone|iPod/i.test(ua) ||
+    (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
+  if (!isIos) return false;
+  const navStandalone =
+    (navigator as Navigator & { standalone?: boolean }).standalone === true;
+  const mediaStandalone =
+    typeof window.matchMedia === 'function' &&
+    window.matchMedia('(display-mode: standalone)').matches;
+  return navStandalone || mediaStandalone;
+}
+
+/**
+ * Instagram, Facebook, WhatsApp, Line vb. gömülü uygulama içi tarayıcıları tespit eder.
+ */
+export function isInAppBrowser(): boolean {
+  if (typeof navigator === 'undefined') return false;
+  const ua = navigator.userAgent || '';
+  return /Instagram|FBAN|FBAV|FB_IAB|FBIOS|WhatsApp|Line\/|MicroMessenger|Snapchat|TikTok|BytedanceWebview|Twitter|LinkedInApp|\bwv\)/i.test(
+    ua
+  );
+}
+
+export function extractFirebaseErrorCode(err: unknown): string {
   if (typeof err === 'object' && err !== null && 'code' in err) {
     return String((err as { code?: unknown }).code || '');
   }
@@ -92,6 +153,14 @@ export function mapFirebaseAuthError(err: unknown): string {
       return 'Önceki giriş isteği iptal edildi, lütfen tekrar tıkla.';
     case 'auth/popup-blocked':
       return 'Tarayıcı açılır pencereyi engelledi, yönlendirme ile devam ediliyor...';
+    case 'auth/operation-not-supported-in-this-environment':
+      return 'Bu ortamda açılır pencere desteklenmiyor, yönlendirme ile devam ediliyor...';
+    case 'auth/unauthorized-domain':
+      return 'Bu alan adı Google girişi için yetkilendirilmemiş.';
+    case 'auth/web-storage-unsupported':
+      return 'Tarayıcı depolama alanı kapalı. Gizli modu kapatıp veya çerezlere izin verip tekrar dene.';
+    case 'auth/missing-initial-state':
+      return 'Tarayıcı oturum bilgisi korunamadı. Sayfayı Chrome veya Safari\'de açıp tekrar dene.';
     case 'auth/network-request-failed':
       return 'İnternet bağlantısı kurulamadı. Bağlantını kontrol edip tekrar dene.';
     case 'auth/user-disabled':
@@ -110,12 +179,61 @@ export function mapFirebaseAuthError(err: unknown): string {
   }
 }
 
+export function formatFirebaseAuthError(err: unknown): AuthErrorInfo {
+  const code = extractFirebaseErrorCode(err) || null;
+  return {
+    message: mapFirebaseAuthError(err),
+    code,
+  };
+}
+
+/**
+ * Redirect dönüşünü uygulama genelinde tek seferlik tüketir ve sonucu paylaşır.
+ * Hataları asla sessizce yutmaz; `auth/credential-already-in-use` durumunda
+ * `GoogleAuthProvider.credentialFromError` ile `signInWithCredential` dener.
+ */
+export function consumeGoogleRedirectResult(): Promise<RedirectConsumeResult> {
+  if (!redirectResultPromise) {
+    redirectResultPromise = (async (): Promise<RedirectConsumeResult> => {
+      try {
+        const result = await getRedirectResult(auth);
+        return { user: result?.user ?? null, error: null };
+      } catch (err: unknown) {
+        const code = extractFirebaseErrorCode(err);
+        if (
+          code === 'auth/credential-already-in-use' ||
+          code === 'auth/email-already-in-use'
+        ) {
+          try {
+            const pendingCred = GoogleAuthProvider.credentialFromError(err as never);
+            if (pendingCred) {
+              const signedIn = await signInWithCredential(auth, pendingCred);
+              return { user: signedIn.user, error: null };
+            }
+          } catch (fallbackErr: unknown) {
+            return {
+              user: null,
+              error: formatFirebaseAuthError(fallbackErr),
+            };
+          }
+        }
+        return {
+          user: null,
+          error: formatFirebaseAuthError(err),
+        };
+      }
+    })();
+  }
+  return redirectResultPromise;
+}
+
 /**
  * Aktif bir oturum (Kayıtlı hesap veya Anonim) varsa doğrudan onu döndürür;
- * Kayıtlı kullanıcı oturumu asla anonim oturumla ezilmez.
+ * Redirect sonucu tamamlanmadan asla anonim oturum yarışına girmez,
+ * kayıtlı kullanıcı oturumu asla anonim oturumla ezilmez.
  */
 export async function ensureAuth(): Promise<User> {
-  await persistenceReadyPromise;
+  await consumeGoogleRedirectResult();
   await auth.authStateReady();
   if (auth.currentUser) return auth.currentUser;
   if (!pendingAuthPromise) {
@@ -129,16 +247,26 @@ export async function ensureAuth(): Promise<User> {
 }
 
 /**
- * Google ile giriş yapar (admin kapısı dahil):
- * - Misafir oturumu aktifse mevcut UID'yi koruyarak `linkWithPopup` dener.
- * - Hesap zaten kayıtlıysa (`auth/credential-already-in-use`) hata vermeden o mevcut hesaba geçer.
- * - Mobil PWA'da popup engellenirse güvenli `signInWithRedirect` yedeğine düşer.
+ * Google ile giriş yapar:
+ * - Çağrı öncesinde HİÇBİR `await` bulunmaz; böylece iOS Safari ve Android Chrome'da
+ *   kullanıcı jesti korunarak `signInWithPopup` doğrudan açılır.
+ * - Normal "Giriş Yap" akışında misafir hesaba `linkWithPopup` zorlanmaz; doğrudan
+ *   `signInWithPopup` kullanılır (`linkGuestAccount: true` yalnızca açık yükseltme içindir).
+ * - Yalnızca gerçek popup engeli/desteksiz ortam (`auth/popup-blocked`,
+ *   `auth/operation-not-supported-in-this-environment`) veya iOS standalone PWA modunda
+ *   same-origin `signInWithRedirect` yedeğine düşer.
  */
-export async function signInWithGoogle(): Promise<User | null> {
-  await persistenceReadyPromise;
+export async function signInWithGoogle(options?: {
+  linkGuestAccount?: boolean;
+}): Promise<User | null> {
+  const linkGuestAccount = options?.linkGuestAccount === true;
   const current = auth.currentUser;
 
-  if (current && current.isAnonymous) {
+  if (linkGuestAccount && current && current.isAnonymous) {
+    if (isIosStandalonePwa()) {
+      await linkWithRedirect(current, googleProvider);
+      return null;
+    }
     try {
       const linked = await linkWithPopup(current, googleProvider);
       return linked.user;
@@ -150,18 +278,22 @@ export async function signInWithGoogle(): Promise<User | null> {
           const signedIn = await signInWithCredential(auth, pendingCred);
           return signedIn.user;
         }
-        const signedIn = await signInWithPopup(auth, googleProvider);
-        return signedIn.user;
+        throw err;
       }
       if (
         code === 'auth/popup-blocked' ||
         code === 'auth/operation-not-supported-in-this-environment'
       ) {
-        await signInWithRedirect(auth, googleProvider);
+        await linkWithRedirect(current, googleProvider);
         return null;
       }
       throw err;
     }
+  }
+
+  if (isIosStandalonePwa()) {
+    await signInWithRedirect(auth, googleProvider);
+    return null;
   }
 
   try {
@@ -192,7 +324,6 @@ export async function registerWithEmailPassword(
   password: string,
   displayName?: string
 ): Promise<{ user: User; verificationSent: boolean; switchedToExisting: boolean }> {
-  await persistenceReadyPromise;
   const email = emailInput.trim().toLowerCase();
   const cleanName = (displayName || '').trim().slice(0, 20);
   const current = auth.currentUser;
@@ -261,7 +392,6 @@ export async function signInWithEmailPassword(
   emailInput: string,
   password: string
 ): Promise<User> {
-  await persistenceReadyPromise;
   const email = emailInput.trim().toLowerCase();
   const credential = await signInWithEmailAndPassword(auth, email, password);
   return credential.user;
@@ -271,7 +401,6 @@ export async function signInWithEmailPassword(
  * Şifre sıfırlama e-postası gönderir.
  */
 export async function sendPasswordReset(emailInput: string): Promise<void> {
-  await persistenceReadyPromise;
   const email = emailInput.trim().toLowerCase();
   await sendPasswordResetEmail(auth, email);
 }
@@ -285,19 +414,6 @@ export async function resendVerificationEmail(user?: User | null): Promise<void>
     throw new Error('Doğrulama maili göndermek için aktif bir hesap gerekli.');
   }
   await sendEmailVerification(target);
-}
-
-/**
- * Redirect dönüşünü sessizce tüketir (popup engellenmiş ortamlarda).
- */
-export async function consumeGoogleRedirectResult(): Promise<User | null> {
-  try {
-    await persistenceReadyPromise;
-    const result = await getRedirectResult(auth);
-    return result?.user ?? null;
-  } catch {
-    return null;
-  }
 }
 
 /**

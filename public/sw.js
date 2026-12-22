@@ -1,11 +1,26 @@
-const SW_VERSION = '2.9.6';
+const SW_VERSION = '2.9.7';
+const CACHE_NAME = 'gamehub-cache-v2.9.7';
 
 self.addEventListener('install', () => {
   // Yeni sürüm algılandı, kullanıcı "Güncelle" diyene kadar bekle
 });
 
 self.addEventListener('activate', (event) => {
-  event.waitUntil(self.clients.claim());
+  event.waitUntil(
+    Promise.all([
+      caches
+        .keys()
+        .then((keys) =>
+          Promise.all(
+            keys
+              .filter((key) => key !== CACHE_NAME)
+              .map((key) => caches.delete(key))
+          )
+        )
+        .catch(() => {}),
+      self.clients.claim(),
+    ])
+  );
 });
 
 self.addEventListener('message', (event) => {

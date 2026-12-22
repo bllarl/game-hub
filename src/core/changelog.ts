@@ -8,6 +8,18 @@ export interface ReleaseNote {
 
 export const RELEASES: ReleaseNote[] = [
 {
+    version: '2.9.7',
+    date: '22.12.2026',
+    title: '📱 Mobil Google Girişi & Oturum İyileştirmeleri',
+    highlights: [
+      '📱 Android ve iOS cihazlarda Google ile giriş akışı yenilendi — hesap seçiminin ardından oyuna kesintisiz ve tek seferde bağlanırsın.',
+    ],
+    fixes: [
+      '🔐 Mobil tarayıcılarda ve Ana Ekrana Ekle (PWA) modunda Google yönlendirme dönüşünde oturumun misafir olarak sıfırlanması sorunu giderildi.',
+      '🧭 Instagram, WhatsApp ve benzeri uygulama içi tarayıcılardan açıldığında Chrome veya Safari yönlendirme uyarısı eklendi.',
+    ],
+},
+{
     version: '2.9.6',
     date: '19.12.2026',
     title: '✨ Daha Ferah Üst Bar & Kompakt Lobi Oyuncu Kartları',

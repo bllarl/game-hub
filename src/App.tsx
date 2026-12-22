@@ -1042,6 +1042,13 @@ export default function App({
   const adminAuth = useAdminAuth(false);
   const userAuth = useAuth();
   const [entryTab, setEntryTab] = useState<'guest' | 'account'>('guest');
+
+  // Redirect dönüşünde hata oluştuysa kullanıcı hatayı doğrudan Hesapla Giriş sekmesinde görsün
+  useEffect(() => {
+    if (userAuth.redirectError) {
+      setEntryTab('account');
+    }
+  }, [userAuth.redirectError]);
   const [profileModalOpen, setProfileModalOpen] = useState(false);
   const [friendsModal, setFriendsModal] = useState<{
     open: boolean;

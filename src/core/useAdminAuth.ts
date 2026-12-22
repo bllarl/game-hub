@@ -6,6 +6,7 @@ import {
   consumeGoogleRedirectResult,
   db,
   ROOT_ADMIN_EMAIL,
+  type AuthErrorInfo,
 } from './firebase';
 
 export interface AdminAuthState {
@@ -15,6 +16,7 @@ export interface AdminAuthState {
   isRootAdmin: boolean;
   isAdmin: boolean;
   email: string | null;
+  redirectError: AuthErrorInfo | null;
 }
 
 /**
@@ -53,17 +55,17 @@ export function useAdminAuth(consumeRedirect = false): AdminAuthState {
     isRootAdmin: false,
     isAdmin: false,
     email: auth.currentUser?.email ?? null,
+    redirectError: null,
   });
 
   useEffect(() => {
     let active = true;
+    let redirectDone = !consumeRedirect;
+    let latestRedirectError: AuthErrorInfo | null = null;
+    let latestUser: User | null | undefined = undefined;
 
-    if (consumeRedirect) {
-      void consumeGoogleRedirectResult();
-    }
-
-    const unsubscribe = onAuthStateChanged(auth, async (user) => {
-      if (!active) return;
+    const evaluateUser = async (user: User | null) => {
+      if (!active || !redirectDone) return;
 
       if (!user || user.isAnonymous || !user.email || !user.emailVerified) {
         setState({
@@ -73,6 +75,7 @@ export function useAdminAuth(consumeRedirect = false): AdminAuthState {
           isRootAdmin: false,
           isAdmin: false,
           email: user?.email ?? null,
+          redirectError: latestRedirectError,
         });
         return;
       }
@@ -88,6 +91,7 @@ export function useAdminAuth(consumeRedirect = false): AdminAuthState {
           isRootAdmin: true,
           isAdmin: true,
           email: normalizedEmail,
+          redirectError: null,
         });
         return;
       }
@@ -98,6 +102,7 @@ export function useAdminAuth(consumeRedirect = false): AdminAuthState {
         checking: true,
         isGoogleSignedIn: true,
         email: normalizedEmail,
+        redirectError: null,
       }));
 
       try {
@@ -116,6 +121,7 @@ export function useAdminAuth(consumeRedirect = false): AdminAuthState {
           isRootAdmin: false,
           isAdmin: allowed,
           email: normalizedEmail,
+          redirectError: null,
         });
       } catch {
         // Yetkisiz Google hesabı veya ağ hatası: sessizce misafir olarak davran
@@ -127,8 +133,34 @@ export function useAdminAuth(consumeRedirect = false): AdminAuthState {
           isRootAdmin: false,
           isAdmin: false,
           email: normalizedEmail,
+          redirectError: null,
         });
       }
+    };
+
+    if (consumeRedirect) {
+      void consumeGoogleRedirectResult().then((res) => {
+        if (!active) return;
+        redirectDone = true;
+        if (res.user) {
+          latestRedirectError = null;
+          latestUser = res.user;
+          void evaluateUser(res.user);
+        } else {
+          latestRedirectError = res.error;
+          if (latestUser !== undefined) {
+            void evaluateUser(latestUser);
+          } else {
+            void evaluateUser(auth.currentUser);
+          }
+        }
+      });
+    }
+
+    const unsubscribe = onAuthStateChanged(auth, (user) => {
+      if (!active) return;
+      latestUser = user;
+      void evaluateUser(user);
     });
 
     return () => {

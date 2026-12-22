@@ -17,15 +17,18 @@ import {
   setDoc,
 } from 'firebase/firestore';
 import {
+  AppAuthError,
   auth,
   consumeGoogleRedirectResult,
   db,
+  formatFirebaseAuthError,
   mapFirebaseAuthError,
   registerWithEmailPassword,
   resendVerificationEmail,
   sendPasswordReset,
   signInWithEmailPassword,
   signInWithGoogle,
+  type AuthErrorInfo,
 } from './firebase';
 import { detachPushSubscriptionFromUser } from './pushNotifications';
 import { getMuted, setMuted } from './sound';
@@ -65,12 +68,15 @@ export const DEFAULT_USER_PRIVACY: UserPrivacySettings = {
 export interface AuthContextValue {
   firebaseUser: User | null;
   authLoading: boolean;
+  redirectChecking: boolean;
+  redirectError: AuthErrorInfo | null;
+  clearRedirectError: () => void;
   status: AuthStatus;
   isRegistered: boolean;
   profile: UserProfile | null;
   privateSync: UserPrivateSync | null;
   providers: AuthProviderKind[];
-  loginWithGoogle: () => Promise<void>;
+  loginWithGoogle: (options?: { linkGuestAccount?: boolean }) => Promise<void>;
   loginWithEmail: (email: string, password: string) => Promise<void>;
   registerWithEmail: (
     email: string,
@@ -236,6 +242,8 @@ const AuthContext = createContext<AuthContextValue | null>(null);
 export function AuthProvider({ children }: { children: ReactNode }) {
   const [firebaseUser, setFirebaseUser] = useState<User | null>(null);
   const [authReady, setAuthReady] = useState(false);
+  const [redirectChecking, setRedirectChecking] = useState(true);
+  const [redirectError, setRedirectError] = useState<AuthErrorInfo | null>(null);
   const [emailVerifiedTick, setEmailVerifiedTick] = useState(0);
   const [profile, setProfile] = useState<UserProfile | null>(null);
   const [profileLoadedForUid, setProfileLoadedForUid] = useState<string | null>(null);
@@ -244,10 +252,20 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   const applyingCloudSoundRef = useRef(false);
   const vakaMergedForUidRef = useRef<string | null>(null);
 
-  // 1. Firebase Auth durumunu ve mobil PWA redirect sonucunu dinle
+  // 1. Firebase Auth durumunu ve mobil redirect sonucunu yarışsız şekilde dinle
   useEffect(() => {
     let mounted = true;
-    void consumeGoogleRedirectResult();
+
+    void consumeGoogleRedirectResult().then((res) => {
+      if (!mounted) return;
+      if (res.user) {
+        setFirebaseUser(res.user);
+        setRedirectError(null);
+      } else if (res.error) {
+        setRedirectError(res.error);
+      }
+      setRedirectChecking(false);
+    });
 
     const unsubscribe = onAuthStateChanged(auth, (user) => {
       if (!mounted) return;
@@ -301,13 +319,13 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   }, [verifiedUid, emailVerifiedTick]);
 
   const status: AuthStatus = useMemo(() => {
-    if (!authReady) return 'loading';
+    if (!authReady || redirectChecking) return 'loading';
     if (!firebaseUser || firebaseUser.isAnonymous) return 'guest';
     if (!firebaseUser.emailVerified) return 'unverified_email';
     if (profileLoadedForUid !== firebaseUser.uid) return 'loading';
     if (!profile) return 'needs_handle';
     return 'registered';
-  }, [authReady, firebaseUser, profileLoadedForUid, profile, emailVerifiedTick]);
+  }, [authReady, redirectChecking, firebaseUser, profileLoadedForUid, profile, emailVerifiedTick]);
 
   const authLoading = status === 'loading';
   const isRegistered = status === 'registered';
@@ -449,13 +467,23 @@ export function AuthProvider({ children }: { children: ReactNode }) {
 
   // --- AUTH AKSIYONLARI ---
 
-  const loginWithGoogle = useCallback(async () => {
-    try {
-      await signInWithGoogle();
-    } catch (err) {
-      throw new Error(mapFirebaseAuthError(err));
-    }
+  const clearRedirectError = useCallback(() => {
+    setRedirectError(null);
   }, []);
+
+  const loginWithGoogle = useCallback(
+    async (options?: { linkGuestAccount?: boolean }) => {
+      setRedirectError(null);
+      try {
+        // signInWithGoogle çağrısı öncesinde HİÇBİR await yok: mobil kullanıcı jestini korur.
+        await signInWithGoogle(options);
+      } catch (err) {
+        const info = formatFirebaseAuthError(err);
+        throw new AppAuthError(info.message, info.code);
+      }
+    },
+    []
+  );
 
   const loginWithEmail = useCallback(async (email: string, password: string) => {
     try {
@@ -721,6 +749,9 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     () => ({
       firebaseUser,
       authLoading,
+      redirectChecking,
+      redirectError,
+      clearRedirectError,
       status,
       isRegistered,
       profile,
@@ -742,6 +773,9 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     [
       firebaseUser,
       authLoading,
+      redirectChecking,
+      redirectError,
+      clearRedirectError,
       status,
       isRegistered,
       profile,
